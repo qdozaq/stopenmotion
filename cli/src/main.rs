@@ -152,7 +152,7 @@ fn cmd_capture(args: &[String]) -> stopenmotion_core::Result<()> {
     let camera: Option<usize> = flag(&flags, "camera").and_then(|v| v.parse().ok());
     let jpeg = match camera {
         Some(_) => {
-            let backend = stopenmotion_core::capture::NativeBackend;
+            let backend = stopenmotion_core::capture::NativeBackend::default();
             backend.capture(camera.unwrap_or(0))?.jpeg
         }
         None => {

@@ -112,13 +112,20 @@ impl CameraBackend for MockBackend {
 
 /// Native backend using nokhwa (AVFoundation on macOS, V4L2/DirectShow/etc.).
 ///
-/// NOTE (perf S1): the camera would ideally be held open across captures to
-/// avoid the ~0.5-2s AVFoundation open per capture, but `nokhwa::Camera` is
-/// only `Send` under nokhwa's `camera-sync-impl` feature (not enabled by
-/// `input-native`), so it cannot live in a `Mutex` here. The camera is
-/// therefore opened and closed per capture; `release()` stays a no-op.
-#[derive(Debug, Default)]
-pub struct NativeBackend;
+/// The camera is opened once and held open across captures: AVFoundation's
+/// open costs ~0.5-2s, so reopening per capture would strobe the camera
+/// light when the UI polls previews every 500ms. `camera-sync-impl` makes
+/// `nokhwa::Camera: Send` so it can live in a `Mutex`; the unsafe impl is
+/// sound here because every access to the device is serialized behind this
+/// mutex, so there is never concurrent access. `release()` closes it.
+#[derive(Default)]
+pub struct NativeBackend {
+    /// Camera held open across captures, with the device index it was opened
+    /// for. `camera-sync-impl` makes `nokhwa::Camera: Send` so it can live in
+    /// a Mutex; all device access is serialized by this mutex, so the
+    /// `unsafe impl Send` nokhwa provides is sound here (no concurrent access).
+    held: Mutex<Option<(usize, nokhwa::Camera)>>,
+}
 
 /// Request camera permission (macOS AVFoundation) and fail with a descriptive
 /// error when access is not granted, instead of only logging it.
@@ -215,10 +222,43 @@ impl CameraBackend for NativeBackend {
 
     fn capture(&self, index: usize) -> crate::Result<CapturedImage> {
         ensure_camera_permission()?;
-        // Opened per capture: nokhwa::Camera is not Send without nokhwa's
-        // camera-sync-impl feature (see NOTE on NativeBackend).
-        let mut camera = open_camera(index)?;
-        grab_frame(&mut camera)
+        let mut held = self
+            .held
+            .lock()
+            .map_err(|_| crate::Error::Camera("native backend state poisoned".to_string()))?;
+        // Reuse the held camera when it was opened for the same index; a
+        // camera for a different index must be replaced first.
+        if !matches!(&*held, Some((held_index, _)) if *held_index == index) {
+            *held = None;
+            *held = Some((index, open_camera(index)?));
+        }
+        let (_, camera) = held.as_mut().expect("camera was just stored");
+        match grab_frame(camera) {
+            Ok(frame) => Ok(frame),
+            Err(first_err) => {
+                // Likely a stale device (e.g. unplugged since open): drop and
+                // reopen once, then retry.
+                *held = None;
+                let mut camera = open_camera(index)?;
+                let frame = grab_frame(&mut camera).map_err(|_| first_err)?;
+                *held = Some((index, camera));
+                Ok(frame)
+            }
+        }
+    }
+
+    fn release(&self) {
+        // Ignore poisoning: we just want the device released.
+        if let Ok(mut held) = self.held.lock() {
+            if let Some((_, camera)) = held.as_mut() {
+                // Explicitly stopping the stream guarantees the device light
+                // turns off on release even if nokhwa's Drop doesn't close it.
+                if camera.is_stream_open() {
+                    let _ = camera.stop_stream();
+                }
+            }
+            *held = None;
+        }
     }
 }
 
@@ -288,7 +328,7 @@ mod tests {
     #[test]
     #[ignore = "requires real camera hardware"]
     fn native_backend_lists_cameras() {
-        let backend = NativeBackend;
+        let backend = NativeBackend::default();
         let cameras = backend.list().expect("list should succeed");
         assert!(!cameras.is_empty(), "expected at least one camera");
     }
@@ -296,7 +336,7 @@ mod tests {
     #[test]
     #[ignore = "requires real camera hardware"]
     fn native_backend_captures_valid_jpeg() {
-        let backend = NativeBackend;
+        let backend = NativeBackend::default();
         let frame = backend.capture(0).expect("capture should succeed");
         assert!(frame.width > 0 && frame.height > 0);
         assert!(

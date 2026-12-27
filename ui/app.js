@@ -37,6 +37,7 @@ let selectedOverlayIndex = -1;
 let playing = false;
 let playTimer = null;
 let previewTimer = null;
+let previewOn = false; // preview toggle state (drives the opening-camera hint)
 let previewImage = null; // last decoded camera preview frame
 let previewBusy = false; // a preview_frame invoke is in flight
 let previewGen = 0; // increments on every toggle; stale responses are dropped
@@ -316,8 +317,17 @@ function render() {
   ctx.clearRect(0, 0, w, h);
 
   // Camera preview draws below the frame/onion layers.
-  if (previewImage) {
-    ctx.drawImage(previewImage, 0, 0, w, h);
+  if (previewOn) {
+    if (previewImage) {
+      ctx.drawImage(previewImage, 0, 0, w, h);
+    } else {
+      // First frame can take ~1s while the camera opens; hint the wait.
+      ctx.fillStyle = "#8b919c";
+      ctx.font = "14px system-ui";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("opening camera\u2026", w / 2, h / 2);
+    }
   }
 
   if (!state) return;
@@ -598,13 +608,15 @@ function setPlaying(on) {
 
 function setPreview(on) {
   previewGen++; // invalidate any in-flight responses
+  previewOn = on;
   if (previewTimer) { clearInterval(previewTimer); previewTimer = null; }
   if (on) {
     const gen = previewGen;
     const poll = () => {
-      // Skip this tick if the previous capture is still in flight — camera
-      // opens can take seconds, and overlapping opens make the camera light
-      // strobe and pile up queued work that survives toggling off.
+      // Skip this tick if the previous grab is still in flight — the camera
+      // open on the first poll can take seconds, and overlapping opens make
+      // the camera light strobe and pile up queued work that survives
+      // toggling off.
       if (previewBusy) return;
       const camera = $("cameras").selectedIndex;
       previewBusy = true;
@@ -623,7 +635,10 @@ function setPreview(on) {
         .finally(() => { previewBusy = false; });
     };
     poll();
-    previewTimer = setInterval(poll, 500);
+    // The camera is held open by the backend, so each grab after the first is
+    // fast (~10-30ms) and a 200ms poll gives a smooth live preview.
+    previewTimer = setInterval(poll, 200);
+    render(); // draw the "opening camera" hint while the first frame is in flight
   } else {
     previewImage = null;
     // Let the backend release the camera so the indicator light goes off.
@@ -631,6 +646,11 @@ function setPreview(on) {
     render();
   }
 }
+
+// Turn the camera light off when the window/tab closes. Backend release is
+// idempotent, so releasing when the camera was never opened (or already
+// released on toggle-off) is a safe no-op.
+window.addEventListener("pagehide", () => { invoke("release_camera", {}).catch(() => {}); });
 
 // ---------------------------------------------------------------------------
 // Events polling (debug panel)

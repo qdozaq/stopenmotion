@@ -580,7 +580,7 @@ fn main() {
     let state = AppState {
         project: Mutex::new(None),
         selected: Arc::new(Mutex::new(Some(0))),
-        backend: Arc::new(Mutex::new(Box::new(NativeBackend))),
+        backend: Arc::new(Mutex::new(Box::new(NativeBackend::default()))),
     };
     tauri::Builder::default()
         .manage(state)
