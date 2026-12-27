@@ -191,11 +191,20 @@ fn export_video(
         .clone()
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
 
-    let src_ext = project.frames[indices[0]]
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("jpg")
-        .to_lowercase();
+    let exts: Vec<String> = indices
+        .iter()
+        .map(|&i| {
+            project.frames[i]
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("jpg")
+                .to_lowercase()
+        })
+        .collect();
+    let uniform_ext = exts[0].clone();
+    // Mixed frame formats cannot share one image2 pattern; transcode every
+    // staged frame to .jpg instead of assuming the first frame's extension.
+    let mixed = exts.iter().any(|e| *e != uniform_ext);
     let tmp_dir = std::env::temp_dir().join(format!(
         "stopenmotion-export-{}-{}",
         std::process::id(),
@@ -205,11 +214,32 @@ fn export_video(
             .unwrap_or(0)
     ));
     std::fs::create_dir_all(&tmp_dir)?;
-    for (n, &i) in indices.iter().enumerate() {
-        std::fs::copy(&project.frames[i], tmp_dir.join(format!("frame_{n:05}.{src_ext}")))?;
+    let stage_ext;
+    if mixed {
+        for (n, &i) in indices.iter().enumerate() {
+            let dest = tmp_dir.join(format!("frame_{n:05}.jpg"));
+            run_ffmpeg(
+                &ffmpeg,
+                &[
+                    OsString::from("-y"),
+                    OsString::from("-i"),
+                    project.frames[i].as_os_str().to_os_string(),
+                    dest.as_os_str().to_os_string(),
+                ],
+            )?;
+        }
+        stage_ext = "jpg".to_string();
+    } else {
+        for (n, &i) in indices.iter().enumerate() {
+            std::fs::copy(
+                &project.frames[i],
+                tmp_dir.join(format!("frame_{n:05}.{uniform_ext}")),
+            )?;
+        }
+        stage_ext = uniform_ext;
     }
 
-    let pattern = tmp_dir.join(format!("frame_%05d.{src_ext}"));
+    let pattern = tmp_dir.join(format!("frame_%05d.{stage_ext}"));
     let args: Vec<OsString> = [
         OsString::from("-y"),
         OsString::from("-framerate"),

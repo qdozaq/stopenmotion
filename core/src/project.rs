@@ -44,25 +44,13 @@ pub fn onion_alpha(config: &OnionSkinConfig, distance: u32) -> f32 {
     a.clamp(0.0, 1.0)
 }
 
-/// Opacity profile for onion skinning, nearest frame first.
-/// Returns `[(distance, alpha); backward + forward]` ordered by distance.
-pub fn onion_layers(config: &OnionSkinConfig) -> Vec<(i32, f32)> {
-    let mut layers = Vec::new();
-    for d in 1..=config.frames_backward.max(config.frames_forward) {
-        if (d as i32) <= config.frames_backward as i32 {
-            layers.push((-(d as i32), onion_alpha(config, d)));
-        }
-        if (d as i32) <= config.frames_forward as i32 {
-            layers.push((d as i32, onion_alpha(config, d)));
-        }
-    }
-    layers
-}
-
 /// Speed profile used to distribute the perpendicular tick marks along a
 /// guide curve. Tick spacing encodes motion speed: a linear path gets evenly
 /// spaced ticks; easing functions compress/expand spacing along the curve.
+///
+/// Wire format: `"linear" | "quadratic" | "cubic" | {"power": k}`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum SpacingFn {
     /// Equal spacing between ticks.
     Linear,

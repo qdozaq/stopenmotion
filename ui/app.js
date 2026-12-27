@@ -20,12 +20,9 @@ function fileUrl(path) {
       return tauriCore.convertFileSrc(path);
     }
   } catch (e) { /* fall through to manual URL */ }
-  // Manual fallback: percent-encode each path segment, keep slashes.
-  const encoded = String(path)
-    .split("/")
-    .map(encodeURIComponent)
-    .join("/");
-  return "asset.localhost/" + encoded;
+  // Manual fallback (Tauri v2 on macOS/Linux): asset://localhost/<encoded>,
+  // where the whole path is percent-encoded (slashes included).
+  return "asset://localhost/" + encodeURIComponent(String(path));
 }
 
 // ---------------------------------------------------------------------------
@@ -41,6 +38,8 @@ let playing = false;
 let playTimer = null;
 let previewTimer = null;
 let previewImage = null; // last decoded camera preview frame
+let previewBusy = false; // a preview_frame invoke is in flight
+let previewGen = 0; // increments on every toggle; stale responses are dropped
 let eventsTimer = null;
 
 // Frame image cache: path -> { img, loaded, failed }
@@ -310,7 +309,7 @@ function render() {
   if (onion.enabled) {
     const frames = state.frames || [];
     const base = onion.base_opacity != null ? onion.base_opacity : 0.5;
-    const falloff = onion.falloff != null ? onion.falloff : 0.6;
+    const falloff = onion.falloff != null ? onion.falloff : 0.5;
     const backward = onion.frames_backward || 0;
     const forward = onion.frames_forward || 0;
     for (let d = -backward; d <= forward; d++) {
@@ -366,8 +365,8 @@ function syncControls() {
   $("onion-forward").value = onion.frames_forward != null ? onion.frames_forward : 1;
   $("onion-opacity").value = onion.base_opacity != null ? onion.base_opacity : 0.5;
   $("onion-opacity-val").textContent = Number(onion.base_opacity != null ? onion.base_opacity : 0.5).toFixed(2);
-  $("onion-falloff").value = onion.falloff != null ? onion.falloff : 0.6;
-  $("onion-falloff-val").textContent = Number(onion.falloff != null ? onion.falloff : 0.6).toFixed(2);
+  $("onion-falloff").value = onion.falloff != null ? onion.falloff : 0.5;
+  $("onion-falloff-val").textContent = Number(onion.falloff != null ? onion.falloff : 0.5).toFixed(2);
 
   const frames = state.frames || [];
   $("frame-counter").textContent = (frames.length ? state.cursor + 1 : 0) + " / " + frames.length;
@@ -429,9 +428,9 @@ function renderGuideList() {
         opt.value = s; opt.textContent = s;
         spacingSel.appendChild(opt);
       });
-      spacingSel.value = g.spacing || "linear";
+      spacingSel.value = spacingKind(g);
       spacingSel.addEventListener("change", () => {
-        g.spacing = spacingSel.value;
+        g.spacing = spacingSel.value === "power" ? { power: spacingK(g) } : spacingSel.value;
         persistGuide(i);
         renderGuideList(); // refresh power-k visibility
       });
@@ -440,15 +439,15 @@ function renderGuideList() {
       body.appendChild(tickRow);
       body.appendChild(spacingRow);
 
-      if (g.spacing === "power") {
+      if (spacingKind(g) === "power") {
         const kRow = document.createElement("label");
         kRow.className = "row";
         kRow.innerHTML = "<span>k</span>";
         const kInput = document.createElement("input");
         kInput.type = "number"; kInput.step = "0.1"; kInput.min = "0.1";
-        kInput.value = g.k != null ? g.k : 2;
+        kInput.value = spacingK(g);
         kInput.addEventListener("change", () => {
-          g.k = parseFloat(kInput.value) || 2;
+          g.spacing = { power: parseFloat(kInput.value) || 2 };
           persistGuide(i);
         });
         kRow.appendChild(kInput);
@@ -460,6 +459,19 @@ function renderGuideList() {
       list.appendChild(item);
     });
   }
+}
+
+// Guide spacing lives on the wire as a lowercase string ("linear" |
+// "quadratic" | "cubic") or, for a custom power curve, as { "power": k }.
+function spacingKind(g) {
+  const s = g.spacing;
+  if (s && typeof s === "object" && typeof s.power === "number") return "power";
+  if (typeof s === "string") return s;
+  return "linear";
+}
+function spacingK(g) {
+  const s = g.spacing;
+  return s && typeof s === "object" && typeof s.power === "number" ? s.power : 2;
 }
 
 // Push the edited guide object back to the backend (full replacement).
@@ -539,13 +551,17 @@ function setPlaying(on) {
   $("btn-play").innerHTML = on ? "&#x275A;&#x275A;" : "&#x25B6;";
   if (playTimer) { clearInterval(playTimer); playTimer = null; }
   if (on) {
-    // Advance at the project fps, looping forever.
+    // Advance at the project fps, looping forever. The cursor advances
+    // LOCALLY (no backend round-trip per frame) and is persisted once on
+    // stop, so playback doesn't spam the event log or rewrite project.json.
     const fps = (state && state.fps) || 12;
     playTimer = setInterval(() => {
       if (!state || !state.frames || state.frames.length === 0) return;
-      const next = (state.cursor + 1) % state.frames.length;
-      invokeAndSetState("set_cursor", { index: next });
+      state.cursor = (state.cursor + 1) % state.frames.length;
+      render();
     }, 1000 / fps);
+  } else if (state && state.frames && state.frames.length > 0) {
+    invokeAndSetState("set_cursor", { index: state.cursor });
   }
 }
 
@@ -554,22 +570,37 @@ function setPlaying(on) {
 // ---------------------------------------------------------------------------
 
 function setPreview(on) {
+  previewGen++; // invalidate any in-flight responses
   if (previewTimer) { clearInterval(previewTimer); previewTimer = null; }
   if (on) {
+    const gen = previewGen;
     const poll = () => {
+      // Skip this tick if the previous capture is still in flight — camera
+      // opens can take seconds, and overlapping opens make the camera light
+      // strobe and pile up queued work that survives toggling off.
+      if (previewBusy) return;
       const camera = $("cameras").selectedIndex;
+      previewBusy = true;
       invoke("preview_frame", { camera: camera >= 0 ? camera : 0 })
         .then((b64) => {
+          if (gen !== previewGen) return; // toggled off while capturing
           const img = new Image();
-          img.onload = () => { previewImage = img; render(); };
+          img.onload = () => {
+            if (gen !== previewGen) return;
+            previewImage = img;
+            render();
+          };
           img.src = "data:image/jpeg;base64," + b64;
         })
-        .catch((err) => console.error("preview_frame failed:", err));
+        .catch((err) => console.error("preview_frame failed:", err))
+        .finally(() => { previewBusy = false; });
     };
     poll();
     previewTimer = setInterval(poll, 500);
   } else {
     previewImage = null;
+    // Let the backend release the camera so the indicator light goes off.
+    invoke("release_camera", {}).catch(() => {});
     render();
   }
 }
@@ -768,7 +799,10 @@ $("btn-cam-refresh").addEventListener("click", refreshCameras);
 
 $("cameras").addEventListener("change", () => {
   const index = parseInt($("cameras").value, 10);
-  if (!Number.isNaN(index)) invokeAndSetState("select_camera", { index });
+  if (!Number.isNaN(index)) {
+    // Camera selection is UI-side state; works with no project open.
+    invoke("select_camera", { index }).catch((err) => console.error("select_camera failed:", err));
+  }
 });
 
 $("preview-toggle").addEventListener("change", (e) => setPreview(e.target.checked));
@@ -801,6 +835,33 @@ function pushOnionSkin() {
 ["onion-enabled", "onion-backward", "onion-forward", "onion-opacity", "onion-falloff"].forEach((id) => {
   $(id).addEventListener("input", pushOnionSkin);
   $(id).addEventListener("change", pushOnionSkin);
+});
+
+// ---------------------------------------------------------------------------
+// Frames wiring (import / delete)
+// ---------------------------------------------------------------------------
+
+$("btn-import-frames").addEventListener("click", () => {
+  if (!state) return;
+  // Accept newline- or comma-separated image paths.
+  const paths = $("import-paths").value
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (paths.length === 0) return;
+  $("import-status").textContent = "Importing...";
+  invokeAndSetState("import_frames", { paths })
+    .then(() => { $("import-status").textContent = "Imported " + paths.length + " frame(s)"; })
+    .catch((err) => {
+      console.error("import_frames failed:", err);
+      $("import-status").textContent = "Import failed: " + err;
+    });
+});
+
+$("btn-delete-frame").addEventListener("click", () => {
+  if (!state || !state.frames || state.frames.length === 0) return;
+  invokeAndSetState("remove_frame", { index: state.cursor }).catch((err) =>
+    console.error("remove_frame failed:", err));
 });
 
 // ---------------------------------------------------------------------------
@@ -882,7 +943,7 @@ $("btn-export").addEventListener("click", async () => {
       format,
       range,
       fps: state.fps,
-      out_dir: state.project_dir,
+      outDir: state.project_dir,
     });
     $("export-output").textContent =
       (result && result.output ? result.output : "(no output path)") +

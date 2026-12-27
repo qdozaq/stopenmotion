@@ -21,6 +21,9 @@ pub trait CameraBackend: Send + Sync {
     fn list(&self) -> crate::Result<Vec<CameraInfo>>;
     /// Capture a single still from camera `index`.
     fn capture(&self, index: usize) -> crate::Result<CapturedImage>;
+    /// Release any native camera state held by this backend.
+    /// Default: no-op (stateless backends need no release).
+    fn release(&self) {}
 }
 
 /// Build a tiny synthetic JPEG of a solid color, used by [`MockBackend::default`].

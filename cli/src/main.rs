@@ -110,7 +110,7 @@ fn cmd_new(args: &[String]) -> stopenmotion_core::Result<()> {
         .ok_or_else(|| stopenmotion_core::Error::Other("new: <dir> required".into()))?;
     let name = flag(&flags, "name").unwrap_or("untitled").to_string();
     let fps: u32 = flag(&flags, "fps").and_then(|v| v.parse().ok()).unwrap_or(12);
-    let mut project = Project::new(&name, Path::new(&dir), fps)?;
+    let project = Project::new(&name, Path::new(&dir), fps)?;
     let log = EventLog::open(&project.project_dir);
     log.append(&stopenmotion_core::events::Event::ProjectCreated {
         name: name.clone(),
@@ -293,15 +293,28 @@ fn cmd_export(args: &[String]) -> stopenmotion_core::Result<()> {
         ffmpeg: None,
         out_dir,
     };
+    let target = format.ext().to_string();
     log.append(&stopenmotion_core::events::Event::ExportStarted {
-        target: format.ext().to_string(),
+        target: target.clone(),
         range,
     })?;
-    let report = export::export(&project, &opts)?;
-    log.append(&stopenmotion_core::events::Event::ExportFinished {
-        target: format.ext().to_string(),
-        ok: true,
-    })?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(())
+    match export::export(&project, &opts) {
+        Ok(report) => {
+            log.append(&stopenmotion_core::events::Event::ExportFinished {
+                target,
+                ok: true,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
+        Err(e) => {
+            // Always close the ExportStarted pair so the event log is never
+            // left with an orphaned start event.
+            log.append(&stopenmotion_core::events::Event::ExportFinished {
+                target,
+                ok: false,
+            })?;
+            Err(e)
+        }
+    }
 }

@@ -11,7 +11,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use stopenmotion_core::capture::{CameraBackend, CameraInfo, MockBackend, NativeBackend};
 use stopenmotion_core::events::{Event, EventLog};
 use stopenmotion_core::export::{self, ExportFormat, ExportOptions};
@@ -23,10 +23,11 @@ struct AppState {
     /// The currently open project, if any.
     project: Mutex<Option<Project>>,
     /// Index of the camera selected in the UI (default 0).
-    selected: Mutex<Option<usize>>,
-    /// Camera backend. Native by default; falls back to [`MockBackend`] on
-    /// capture failure so the app keeps working on headless machines.
-    backend: Mutex<Box<dyn CameraBackend>>,
+    selected: Arc<Mutex<Option<usize>>>,
+    /// Camera backend. Native by default; a single mock frame is used for a
+    /// capture when the native backend fails, so headless machines keep
+    /// working without replacing the live backend.
+    backend: Arc<Mutex<Box<dyn CameraBackend>>>,
 }
 
 /// Lock the project state, mapping poisoning to a frontend-visible error.
@@ -51,43 +52,50 @@ where
     let project = guard
         .as_mut()
         .ok_or_else(|| "no project open".to_string())?;
+    // Rollback snapshot: if the log append or save below fails, live state
+    // must not diverge from the event log / project.json.
+    let backup = project.clone();
     let events = f(project).map_err(|e| e.to_string())?;
     let log = EventLog::open(&project.project_dir);
     for event in &events {
-        log.append(event)
-            .map_err(|e| format!("event log append failed: {e}"))?;
+        if let Err(e) = log.append(event) {
+            *project = backup;
+            return Err(format!("event log append failed: {e}"));
+        }
     }
-    project.save().map_err(|e| format!("save failed: {e}"))?;
+    if let Err(e) = project.save() {
+        *project = backup;
+        return Err(format!("save failed: {e}"));
+    }
     Ok(project.clone())
 }
 
 /// Capture one JPEG frame from camera `index_override` (or the currently
-/// selected camera, or camera 0), falling back to the mock backend once if
-/// native capture fails.
+/// selected camera, or camera 0). If native capture fails, one frame is
+/// captured from a fresh [`MockBackend`] for this call only; the live
+/// backend is never replaced.
 fn capture_jpeg(
-    state: &tauri::State<'_, AppState>,
+    selected: &Arc<Mutex<Option<usize>>>,
+    backend: &Arc<Mutex<Box<dyn CameraBackend>>>,
     index_override: Option<usize>,
 ) -> Result<Vec<u8>, String> {
     let index = index_override
         .or_else(|| {
-            state
-                .selected
+            selected
                 .lock()
                 .ok()
                 .and_then(|sel| *sel)
         })
         .unwrap_or(0);
-    let mut backend = state
-        .backend
+    let guard = backend
         .lock()
         .map_err(|_| "internal error: camera backend lock poisoned".to_string())?;
-    match backend.capture(index) {
+    match guard.capture(index) {
         Ok(image) => Ok(image.jpeg),
         Err(e) => {
-            eprintln!("camera {index} capture failed ({e}); falling back to MockBackend");
-            *backend = Box::new(MockBackend::default());
-            backend
-                .capture(index)
+            eprintln!("camera {index} capture failed ({e}); capturing one mock frame for this call only");
+            let mock = MockBackend::default();
+            mock.capture(index)
                 .map(|image| image.jpeg)
                 .map_err(|e| format!("camera capture failed: {e}"))
         }
@@ -109,7 +117,13 @@ fn new_project(
     // to a per-project directory under the system temp dir so headless flows
     // still work.
     let dir = dir.filter(|d| !d.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| {
-        let fallback = std::env::temp_dir().join("stopenmotion").join(&name);
+        // Sanitize the name so it cannot escape the fallback root via `/`,
+        // `\`, or `..` segments.
+        let safe_name = name
+            .replace('/', "_")
+            .replace('\\', "_")
+            .replace("..", "_");
+        let fallback = std::env::temp_dir().join("stopenmotion").join(safe_name);
         eprintln!("new_project: no directory given; using fallback {:?}", fallback);
         fallback
     });
@@ -161,7 +175,7 @@ fn get_state(state: tauri::State<'_, AppState>) -> Result<Project, String> {
 
 #[tauri::command]
 fn capture_frame(state: tauri::State<'_, AppState>) -> Result<Project, String> {
-    let jpeg = capture_jpeg(&state, None)?;
+    let jpeg = capture_jpeg(&state.selected, &state.backend, None)?;
     mutate(&state, move |project| {
         let path = project.store_frame(&jpeg)?;
         Ok(vec![Event::FrameCaptured { path }])
@@ -184,16 +198,24 @@ fn list_cameras(state: tauri::State<'_, AppState>) -> Vec<CameraInfo> {
 }
 
 #[tauri::command]
-fn select_camera(state: tauri::State<'_, AppState>, index: usize) -> Result<Project, String> {
+fn select_camera(state: tauri::State<'_, AppState>, index: usize) -> Result<(), String> {
     *state
         .selected
         .lock()
         .map_err(|_| "internal error: camera selection lock poisoned".to_string())? = Some(index);
-    let guard = lock_project(&state)?;
-    guard
-        .as_ref()
-        .cloned()
-        .ok_or_else(|| "no project open".to_string())
+    Ok(())
+}
+
+/// Release any native camera state held by the backend (no-op for
+/// stateless backends). Invoked by the UI when preview is toggled off.
+#[tauri::command]
+fn release_camera(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let backend = state
+        .backend
+        .lock()
+        .map_err(|_| "internal error: camera backend lock poisoned".to_string())?;
+    backend.release();
+    Ok(())
 }
 
 #[tauri::command]
@@ -416,21 +438,16 @@ async fn export(
 }
 
 #[tauri::command]
-fn download_youtube(state: tauri::State<'_, AppState>, url: String) -> Result<String, String> {
-    // Download into `<project_dir>/overlays/`, or the temp dir if no project
-    // is open yet.
-    let dir = {
-        let guard = lock_project(&state)?;
-        guard
-            .as_ref()
-            .map(|p| p.project_dir.join("overlays"))
-            .unwrap_or_else(|| std::env::temp_dir())
-    };
+fn download_youtube(url: String) -> Result<String, String> {
+    // Always download into a dedicated dir under the system temp dir so
+    // yt-dlp output never lands in the raw temp dir.
+    let dir = std::env::temp_dir().join("stopenmotion").join("overlays");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create download dir failed: {e}"))?;
     let output = Command::new("yt-dlp")
         .arg("-P")
         .arg(&dir)
         .arg("--no-playlist")
+        .arg("--restrict-filenames")
         .arg("-o")
         .arg("%(title).60s.%(ext)s")
         .arg(&url)
@@ -446,7 +463,8 @@ fn download_youtube(state: tauri::State<'_, AppState>, url: String) -> Result<St
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("yt-dlp failed: {}", stderr.trim()));
     }
-    // Find the newest .mp4 in the download dir (yt-dlp may merge formats).
+    // Find the newest .mp4 in the dedicated download dir (yt-dlp may merge
+    // formats); never scan the raw temp dir.
     let newest = std::fs::read_dir(&dir)
         .map_err(|e| format!("read download dir failed: {e}"))?
         .filter_map(|entry| entry.ok())
@@ -483,16 +501,23 @@ fn get_events(state: tauri::State<'_, AppState>) -> Result<Vec<Event>, String> {
 }
 
 #[tauri::command]
-fn preview_frame(state: tauri::State<'_, AppState>, camera: Option<usize>) -> Result<String, String> {
-    let jpeg = capture_jpeg(&state, camera)?;
+async fn preview_frame(state: tauri::State<'_, AppState>, camera: Option<usize>) -> Result<String, String> {
+    // Camera open can take seconds; keep it off the IPC thread.
+    let selected = state.selected.clone();
+    let backend = state.backend.clone();
+    let jpeg = tauri::async_runtime::spawn_blocking(move || {
+        capture_jpeg(&selected, &backend, camera)
+    })
+    .await
+    .map_err(|e| format!("preview task failed: {e}"))??;
     Ok(base64::engine::general_purpose::STANDARD.encode(jpeg))
 }
 
 fn main() {
     let state = AppState {
         project: Mutex::new(None),
-        selected: Mutex::new(Some(0)),
-        backend: Mutex::new(Box::new(NativeBackend)),
+        selected: Arc::new(Mutex::new(Some(0))),
+        backend: Arc::new(Mutex::new(Box::new(NativeBackend))),
     };
     tauri::Builder::default()
         .manage(state)
@@ -504,6 +529,7 @@ fn main() {
             capture_frame,
             list_cameras,
             select_camera,
+            release_camera,
             import_frames,
             remove_frame,
             set_cursor,
