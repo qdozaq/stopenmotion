@@ -127,6 +127,16 @@ impl EventLog {
         }
         Ok(events)
     }
+
+    /// Read the LAST `n` events in order. Missing file => empty log (Ok).
+    /// Malformed lines get the same error treatment as [`read_all`].
+    pub fn read_tail(&self, n: usize) -> crate::Result<Vec<Event>> {
+        let events = self.read_all()?;
+        if events.len() <= n {
+            return Ok(events);
+        }
+        Ok(events[events.len() - n..].to_vec())
+    }
 }
 
 
@@ -280,6 +290,37 @@ mod tests {
     }
 
     #[test]
+    fn read_tail_returns_last_n_events_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("tail");
+        let log = EventLog::open(&dir);
+        let events = all_variant_events(&dir);
+        for e in &events {
+            log.append(e).unwrap();
+        }
+        assert_eq!(log.read_tail(3).unwrap(), &events[events.len() - 3..]);
+        assert_eq!(log.read_tail(0).unwrap(), Vec::<Event>::new());
+        // n > len: same as read_all.
+        assert_eq!(log.read_tail(events.len() + 10).unwrap(), events);
+    }
+
+    #[test]
+    fn read_tail_missing_file_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = EventLog::open(&tmp.path().join("nope"));
+        assert_eq!(log.read_tail(5).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn read_tail_malformed_line_reports_line_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = EventLog::open(tmp.path());
+        fs::write(log.path(), "{\"type\":\"fps_changed\",\"fps\":8}\nnot json\n").unwrap();
+        let err = log.read_tail(1).unwrap_err();
+        assert!(err.to_string().contains("line 2"), "{err}");
+    }
+
+    #[test]
     fn replay_reconstructs_project() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("reproj");
@@ -291,14 +332,21 @@ mod tests {
             dir: dir.clone(),
             fps: 12,
         }];
+        // Replay drops frame paths that do not resolve inside `frames/`, so
+        // the replayed frames must exist on disk to survive containment.
+        let frame_paths = vec![
+            p.frames_dir().join("00000.jpg"),
+            p.frames_dir().join("00001.jpg"),
+            p.frames_dir().join("00002.jpg"),
+        ];
+        for path in &frame_paths {
+            fs::write(path, b"fake-bytes").unwrap();
+        }
         events.push(Event::FrameCaptured {
-            path: p.frames_dir().join("00000.jpg"),
+            path: frame_paths[0].clone(),
         });
         events.push(Event::FramesImported {
-            paths: vec![
-                p.frames_dir().join("00001.jpg"),
-                p.frames_dir().join("00002.jpg"),
-            ],
+            paths: vec![frame_paths[1].clone(), frame_paths[2].clone()],
         });
         events.push(Event::CursorMoved { cursor: 2 });
         events.push(Event::FpsChanged { fps: 24 });

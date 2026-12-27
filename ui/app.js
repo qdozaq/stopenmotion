@@ -46,6 +46,17 @@ let eventsTimer = null;
 const imageCache = new Map();
 // Tinted onion-skin canvases: path + "|" + color -> HTMLCanvasElement
 const tintCache = new Map();
+// LRU cap for the caches above: a decoded 1080p image is ~8MB, so bound the
+// number of retained entries. Maps preserve insertion order, so the first
+// key is the least recently used/inserted.
+const CACHE_CAP = 24;
+function cacheSet(map, key, value) {
+  if (map.has(key)) map.delete(key); // re-insert to refresh recency
+  map.set(key, value);
+  while (map.size > CACHE_CAP) {
+    map.delete(map.keys().next().value);
+  }
+}
 // Guide tick marks: guide index -> { key, ticks } (key invalidates on guide edit)
 const tickCache = new Map();
 
@@ -71,6 +82,10 @@ function getImage(path) {
     entry.img.onload = () => { entry.loaded = true; render(); };
     entry.img.onerror = () => { entry.failed = true; render(); };
     entry.img.src = fileUrl(path);
+    cacheSet(imageCache, path, entry);
+  } else {
+    // Hit: refresh LRU recency.
+    imageCache.delete(path);
     imageCache.set(path, entry);
   }
   return entry;
@@ -81,7 +96,12 @@ function getImage(path) {
 function getTinted(path, color) {
   const key = path + "|" + color;
   let tinted = tintCache.get(key);
-  if (tinted) return tinted;
+  if (tinted) {
+    // Hit: refresh LRU recency.
+    tintCache.delete(key);
+    tintCache.set(key, tinted);
+    return tinted;
+  }
   const entry = getImage(path);
   if (!entry.loaded) return null;
   tinted = document.createElement("canvas");
@@ -92,7 +112,7 @@ function getTinted(path, color) {
   tctx.globalCompositeOperation = "source-atop";
   tctx.fillStyle = color;
   tctx.fillRect(0, 0, tinted.width, tinted.height);
-  tintCache.set(key, tinted);
+  cacheSet(tintCache, key, tinted);
   return tinted;
 }
 
@@ -343,7 +363,10 @@ function render() {
 
   drawGuides();
   syncOverlayVideos();
-  refreshGuideTicks();
+  // Skip tick refresh while dragging: every mousemove would re-stringify
+  // guides and re-invoke guide_ticks over IPC, with responses landing out
+  // of order. Ticks are refreshed once on mouseup instead.
+  if (!drag) refreshGuideTicks();
   syncControls();
 }
 
@@ -412,7 +435,7 @@ function renderGuideList() {
       tickRow.className = "row";
       tickRow.innerHTML = "<span>Tick count</span>";
       const tickInput = document.createElement("input");
-      tickInput.type = "number"; tickInput.min = "0"; tickInput.value = g.tick_count != null ? g.tick_count : 0;
+      tickInput.type = "number"; tickInput.min = "0"; tickInput.max = "10000"; tickInput.value = g.tick_count != null ? g.tick_count : 0;
       tickInput.addEventListener("change", () => {
         g.tick_count = Math.max(0, parseInt(tickInput.value, 10) || 0);
         persistGuide(i);
@@ -493,7 +516,11 @@ function renderOverlayList() {
       const head = document.createElement("div");
       head.className = "item-head";
       const name = o.path.split("/").pop() || o.path;
-      head.innerHTML = "<span>Overlay " + (i + 1) + ": " + name + "</span>";
+      // textContent, not innerHTML: the overlay path comes from project.json
+      // (untrusted) and must not be parsed as HTML.
+      const headSpan = document.createElement("span");
+      headSpan.textContent = "Overlay " + (i + 1) + ": " + name;
+      head.appendChild(headSpan);
       const del = document.createElement("button");
       del.className = "btn-danger";
       del.textContent = "Delete";
@@ -609,20 +636,33 @@ function setPreview(on) {
 // Events polling (debug panel)
 // ---------------------------------------------------------------------------
 
-function startEventsPolling() {
-  const poll = () => {
-    invoke("get_events", {})
-      .then((events) => {
-        const list = (events || []).slice(-50);
-        $("events").textContent = list
-          .map((e) => (typeof e === "string" ? e : JSON.stringify(e)))
-          .join("\n");
-      })
-      .catch(() => { /* backend may not be ready */ });
-  };
-  poll();
-  eventsTimer = setInterval(poll, 2000);
+function fetchEvents() {
+  invoke("get_events", { tail: 50 })
+    .then((events) => {
+      const list = events || [];
+      $("events").textContent = list
+        .map((e) => (typeof e === "string" ? e : JSON.stringify(e)))
+        .join("\n");
+    })
+    .catch(() => { /* backend may not be ready */ });
 }
+
+function startEventsPolling() {
+  if (eventsTimer) return;
+  fetchEvents();
+  eventsTimer = setInterval(fetchEvents, 2000);
+}
+
+function stopEventsPolling() {
+  if (eventsTimer) { clearInterval(eventsTimer); eventsTimer = null; }
+}
+
+// Only poll while the Events panel is open; fetch immediately on open.
+const eventsPanel = $("events-panel");
+eventsPanel.addEventListener("toggle", () => {
+  if (eventsPanel.open) startEventsPolling();
+  else stopEventsPolling();
+});
 
 // ---------------------------------------------------------------------------
 // Canvas mouse interaction: guide handle dragging + overlay dragging
@@ -709,6 +749,8 @@ window.addEventListener("mouseup", () => {
   const d = drag;
   drag = null;
   if (!d.moved) return;
+  // Ticks were skipped during the drag; refresh once now.
+  refreshGuideTicks();
   if (d.kind === "handle") {
     persistGuide(d.guide);
   } else if (d.kind === "overlay") {
@@ -860,8 +902,15 @@ $("btn-import-frames").addEventListener("click", () => {
 
 $("btn-delete-frame").addEventListener("click", () => {
   if (!state || !state.frames || state.frames.length === 0) return;
-  invokeAndSetState("remove_frame", { index: state.cursor }).catch((err) =>
-    console.error("remove_frame failed:", err));
+  const removedPath = state.frames[state.cursor];
+  invokeAndSetState("remove_frame", { index: state.cursor }).then((after) => {
+    // Drop cache entries for the removed frame if it is really gone.
+    if (after && after.frames && after.frames.indexOf(removedPath) !== -1) return;
+    imageCache.delete(removedPath);
+    for (const key of [...tintCache.keys()]) {
+      if (key.startsWith(removedPath + "|")) tintCache.delete(key);
+    }
+  }).catch((err) => console.error("remove_frame failed:", err));
 });
 
 // ---------------------------------------------------------------------------
@@ -962,10 +1011,27 @@ $("btn-prev").addEventListener("click", () => invokeAndSetState("step_frame", { 
 $("btn-next").addEventListener("click", () => invokeAndSetState("step_frame", { delta: 1 }));
 $("btn-play").addEventListener("click", () => setPlaying(!playing));
 
+// Debounce set_cursor during slider drags: each backend mutate appends an
+// event, rewrites project.json, and clones the project twice over IPC.
+let cursorTimer = null;
 $("cursor-slider").addEventListener("input", (e) => {
   const index = parseInt(e.target.value, 10);
   if (state && !Number.isNaN(index)) {
-    // Optimistic local move; persist immediately.
+    // Optimistic local move; persist after a short idle period.
+    state.cursor = index;
+    render();
+    if (cursorTimer) clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(() => {
+      cursorTimer = null;
+      invokeAndSetState("set_cursor", { index });
+    }, 150);
+  }
+});
+$("cursor-slider").addEventListener("change", (e) => {
+  // Drag end (or keyboard step): flush any pending persist immediately.
+  const index = parseInt(e.target.value, 10);
+  if (state && !Number.isNaN(index)) {
+    if (cursorTimer) { clearTimeout(cursorTimer); cursorTimer = null; }
     state.cursor = index;
     invokeAndSetState("set_cursor", { index });
   }
@@ -980,7 +1046,7 @@ new ResizeObserver(render).observe(stage);
 
 async function boot() {
   refreshCameras();
-  startEventsPolling();
+  // Events polling is driven by the Events panel's toggle event.
   // Try to resume the last project; a fresh app may have none.
   try {
     state = await invoke("get_state", {});

@@ -1,11 +1,10 @@
 //! Export: image sequences and video files via bundled/system ffmpeg.
 
-use crate::project::Project;
+use crate::project::{filename_slug, Project};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -146,7 +145,10 @@ fn export_image_sequence(
             .unwrap_or("")
             .to_lowercase();
         if src_ext == target_ext {
-            std::fs::copy(src, &dest)?;
+            // Same-volume fast path: a hard link avoids copying the bytes.
+            if std::fs::hard_link(src, &dest).is_err() {
+                std::fs::copy(src, &dest)?;
+            }
         } else {
             let ffmpeg = opts
                 .ffmpeg
@@ -185,7 +187,9 @@ fn export_video(
     }
     let out_dir = output_dir(project, opts)?;
     let fps = if opts.fps > 0 { opts.fps } else { project.fps };
-    let out_path = out_dir.join(format!("{}.{}", project.name, opts.format.ext()));
+    // Re-sanitize the project name at the join site: a loaded project.json
+    // can carry a hostile name that would escape out_dir.
+    let out_path = out_dir.join(format!("{}.{}", filename_slug(&project.name), opts.format.ext()));
     let ffmpeg = opts
         .ffmpeg
         .clone()
@@ -205,15 +209,11 @@ fn export_video(
     // Mixed frame formats cannot share one image2 pattern; transcode every
     // staged frame to .jpg instead of assuming the first frame's extension.
     let mixed = exts.iter().any(|e| *e != uniform_ext);
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "stopenmotion-export-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    std::fs::create_dir_all(&tmp_dir)?;
+    // Unpredictable, OS-managed staging directory (auto-removed on drop).
+    let staging = tempfile::Builder::new()
+        .prefix("stopenmotion-export-")
+        .tempdir()?;
+    let tmp_dir = staging.path();
     let stage_ext;
     if mixed {
         for (n, &i) in indices.iter().enumerate() {
@@ -256,7 +256,8 @@ fn export_video(
     ]
     .to_vec();
     let result = run_ffmpeg(&ffmpeg, &args);
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    // `staging` (a tempfile::TempDir) is removed here on drop.
+    drop(staging);
     result?;
 
     Ok(ExportReport {

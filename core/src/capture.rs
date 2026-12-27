@@ -1,6 +1,7 @@
 //! Camera capture behind a trait so tests/simulation can use a mock.
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -110,16 +111,93 @@ impl CameraBackend for MockBackend {
 }
 
 /// Native backend using nokhwa (AVFoundation on macOS, V4L2/DirectShow/etc.).
+///
+/// NOTE (perf S1): the camera would ideally be held open across captures to
+/// avoid the ~0.5-2s AVFoundation open per capture, but `nokhwa::Camera` is
+/// only `Send` under nokhwa's `camera-sync-impl` feature (not enabled by
+/// `input-native`), so it cannot live in a `Mutex` here. The camera is
+/// therefore opened and closed per capture; `release()` stays a no-op.
 #[derive(Debug, Default)]
 pub struct NativeBackend;
 
+/// Request camera permission (macOS AVFoundation) and fail with a descriptive
+/// error when access is not granted, instead of only logging it.
+fn ensure_camera_permission() -> crate::Result<()> {
+    // nokhwa's callback must be 'static, so the granted flag lives in a
+    // function-local static; the macOS callback fires synchronously before
+    // nokhwa_initialize returns.
+    static GRANTED: AtomicBool = AtomicBool::new(true);
+    GRANTED.store(true, Ordering::SeqCst);
+    nokhwa::nokhwa_initialize(|g| GRANTED.store(g, Ordering::SeqCst));
+    if !GRANTED.load(Ordering::SeqCst) {
+        return Err(crate::Error::Camera(
+            "camera permission was not granted; allow camera access for this app \
+             (e.g. System Settings > Privacy & Security > Camera on macOS)"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Open a camera for `index`, preferring a 1920x1080 MJPEG frame and falling
+/// back to the best available format.
+fn open_camera(index: usize) -> crate::Result<nokhwa::Camera> {
+    let camera_index = nokhwa::utils::CameraIndex::Index(index as u32);
+    let preferred = nokhwa::utils::RequestedFormat::new::<nokhwa::pixel_format::RgbFormat>(
+        nokhwa::utils::RequestedFormatType::Closest(nokhwa::utils::CameraFormat::new_from(
+            1920,
+            1080,
+            nokhwa::utils::FrameFormat::MJPEG,
+            30,
+        )),
+    );
+    match nokhwa::Camera::new(camera_index.clone(), preferred) {
+        Ok(camera) => Ok(camera),
+        Err(_) => {
+            nokhwa::Camera::new(
+                camera_index,
+                nokhwa::utils::RequestedFormat::new::<nokhwa::pixel_format::RgbFormat>(
+                    nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
+                ),
+            )
+            .map_err(|e| crate::Error::Camera(e.to_string()))
+        }
+    }
+}
+
+/// Grab one frame from an open camera. MJPEG frames are stored as-is — the
+/// wire bytes are already JPEG — while other formats are decoded to RGB and
+/// re-encoded as JPEG.
+fn grab_frame(camera: &mut nokhwa::Camera) -> crate::Result<CapturedImage> {
+    if !camera.is_stream_open() {
+        camera
+            .open_stream()
+            .map_err(|e| crate::Error::Camera(e.to_string()))?;
+    }
+    let frame = camera.frame().map_err(|e| crate::Error::Camera(e.to_string()))?;
+    let resolution = frame.resolution();
+    let jpeg = if camera.frame_format() == nokhwa::utils::FrameFormat::MJPEG {
+        frame.buffer().to_vec()
+    } else {
+        let rgb = frame
+            .decode_image::<nokhwa::pixel_format::RgbFormat>()
+            .map_err(|e| crate::Error::Camera(e.to_string()))?;
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .map_err(|e| crate::Error::Camera(format!("JPEG encode failed: {e}")))?;
+        jpeg
+    };
+    Ok(CapturedImage {
+        width: resolution.width(),
+        height: resolution.height(),
+        jpeg,
+    })
+}
+
 impl CameraBackend for NativeBackend {
     fn list(&self) -> crate::Result<Vec<CameraInfo>> {
-        nokhwa::nokhwa_initialize(|granted| {
-            if !granted {
-                eprintln!("camera permission was not granted");
-            }
-        });
+        ensure_camera_permission()?;
         let api = nokhwa::native_api_backend()
             .ok_or_else(|| crate::Error::Camera("no native camera backend on this platform".into()))?;
         let devices = nokhwa::query(api).map_err(|e| crate::Error::Camera(e.to_string()))?;
@@ -136,54 +214,11 @@ impl CameraBackend for NativeBackend {
     }
 
     fn capture(&self, index: usize) -> crate::Result<CapturedImage> {
-        nokhwa::nokhwa_initialize(|granted| {
-            if !granted {
-                eprintln!("camera permission was not granted");
-            }
-        });
-        let camera_index = nokhwa::utils::CameraIndex::Index(index as u32);
-        // Prefer a 1920x1080 MJPEG frame; fall back to the best available format.
-        let preferred = nokhwa::utils::RequestedFormat::new::<nokhwa::pixel_format::RgbFormat>(
-            nokhwa::utils::RequestedFormatType::Closest(nokhwa::utils::CameraFormat::new_from(
-                1920,
-                1080,
-                nokhwa::utils::FrameFormat::MJPEG,
-                30,
-            )),
-        );
-        let mut camera = match nokhwa::Camera::new(camera_index.clone(), preferred) {
-            Ok(camera) => camera,
-            Err(_) => {
-                nokhwa::Camera::new(
-                    camera_index,
-                    nokhwa::utils::RequestedFormat::new::<nokhwa::pixel_format::RgbFormat>(
-                        nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
-                    ),
-                )
-                .map_err(|e| crate::Error::Camera(e.to_string()))?
-            }
-        };
-
-        camera
-            .open_stream()
-            .map_err(|e| crate::Error::Camera(e.to_string()))?;
-        let frame = camera.frame().map_err(|e| crate::Error::Camera(e.to_string()))?;
-        let _ = camera.stop_stream();
-
-        let resolution = frame.resolution();
-        let rgb = frame
-            .decode_image::<nokhwa::pixel_format::RgbFormat>()
-            .map_err(|e| crate::Error::Camera(e.to_string()))?;
-        let mut jpeg = Vec::new();
-        image::DynamicImage::ImageRgb8(rgb)
-            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
-            .map_err(|e| crate::Error::Camera(format!("JPEG encode failed: {e}")))?;
-
-        Ok(CapturedImage {
-            width: resolution.width(),
-            height: resolution.height(),
-            jpeg,
-        })
+        ensure_camera_permission()?;
+        // Opened per capture: nokhwa::Camera is not Send without nokhwa's
+        // camera-sync-impl feature (see NOTE on NativeBackend).
+        let mut camera = open_camera(index)?;
+        grab_frame(&mut camera)
     }
 }
 

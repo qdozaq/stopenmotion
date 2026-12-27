@@ -93,7 +93,7 @@ fn capture_jpeg(
     match guard.capture(index) {
         Ok(image) => Ok(image.jpeg),
         Err(e) => {
-            eprintln!("camera {index} capture failed ({e}); capturing one mock frame for this call only");
+            eprintln!("camera {index} capture failed ({e}); the frame returned below is SYNTHETIC (mock), not from a real camera");
             let mock = MockBackend::default();
             mock.capture(index)
                 .map(|image| image.jpeg)
@@ -281,9 +281,22 @@ fn set_onion_skin(
 // Guide commands
 // ---------------------------------------------------------------------------
 
+/// Hostile or typo tick counts cause unbounded allocation in `guide_ticks`;
+/// clamp before applying a guide from the frontend.
+const MAX_TICK_COUNT: usize = 10_000;
+
+/// Return `guide` with `tick_count` clamped to [`MAX_TICK_COUNT`].
+fn clamp_guide_ticks(guide: GuideLine) -> GuideLine {
+    GuideLine {
+        tick_count: guide.tick_count.min(MAX_TICK_COUNT),
+        ..guide
+    }
+}
+
 #[tauri::command]
 fn add_guide(state: tauri::State<'_, AppState>, guide: GuideLine) -> Result<Project, String> {
     mutate(&state, move |project| {
+        let guide = clamp_guide_ticks(guide);
         project.guides.push(guide.clone());
         Ok(vec![Event::GuideAdded { guide }])
     })
@@ -310,7 +323,8 @@ fn update_guide(
         if index >= project.guides.len() {
             return Err(stopenmotion_core::Error::IndexOutOfRange { index });
         }
-        project.guides[index] = guide.clone();
+        project.guides[index] = clamp_guide_ticks(guide.clone());
+        let guide = project.guides[index].clone();
         Ok(vec![Event::GuideChanged { index, guide }])
     })
 }
@@ -437,36 +451,19 @@ async fn export(
     serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn download_youtube(url: String) -> Result<String, String> {
-    // Always download into a dedicated dir under the system temp dir so
-    // yt-dlp output never lands in the raw temp dir.
-    let dir = std::env::temp_dir().join("stopenmotion").join("overlays");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create download dir failed: {e}"))?;
-    let output = Command::new("yt-dlp")
-        .arg("-P")
-        .arg(&dir)
-        .arg("--no-playlist")
-        .arg("--restrict-filenames")
-        .arg("-o")
-        .arg("%(title).60s.%(ext)s")
-        .arg(&url)
-        .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "yt-dlp not found; install yt-dlp and ensure it is on PATH".to_string()
-            } else {
-                format!("failed to run yt-dlp: {e}")
-            }
-        })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("yt-dlp failed: {}", stderr.trim()));
+/// Map a spawn failure of yt-dlp to a user-facing error string.
+fn yt_dlp_spawn_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "yt-dlp not found; install yt-dlp and ensure it is on PATH".to_string()
+    } else {
+        format!("failed to run yt-dlp: {e}")
     }
-    // Find the newest .mp4 in the dedicated download dir (yt-dlp may merge
-    // formats); never scan the raw temp dir.
-    let newest = std::fs::read_dir(&dir)
-        .map_err(|e| format!("read download dir failed: {e}"))?
+}
+
+/// Last-resort fallback: newest .mp4 in the dedicated download dir.
+fn newest_mp4_in(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
             entry
@@ -482,20 +479,86 @@ fn download_youtube(url: String) -> Result<String, String> {
         })
         .max_by_key(|(m, _)| *m)
         .map(|(_, path)| path)
-        .ok_or_else(|| {
-            "yt-dlp finished but no .mp4 was found in the download directory".to_string()
-        })?;
+}
+
+#[tauri::command]
+fn download_youtube(url: String) -> Result<String, String> {
+    // Always download into a dedicated dir under the system temp dir so
+    // yt-dlp output never lands in the raw temp dir.
+    let dir = std::env::temp_dir().join("stopenmotion").join("overlays");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create download dir failed: {e}"))?;
+    let dir_str = dir.display().to_string();
+    // The URL is passed after "--" so a pasted value like "--exec=..." is
+    // treated as a positional argument, never as a yt-dlp option.
+    let mut output = Command::new("yt-dlp")
+        .arg("-P")
+        .arg(&dir_str)
+        .arg("--no-playlist")
+        .arg("--restrict-filenames")
+        .arg("-o")
+        .arg("%(title).60s.%(ext)s")
+        .arg("--print")
+        .arg("after_move:filepath")
+        .arg("--")
+        .arg(&url)
+        .output()
+        .map_err(yt_dlp_spawn_error)?;
+    if !output.status.success() {
+        // Older yt-dlp builds reject the after_move stage; retry with a plain
+        // template. --no-simulate is required there because a bare --print
+        // implies --simulate (no download would happen).
+        output = Command::new("yt-dlp")
+            .arg("-P")
+            .arg(&dir_str)
+            .arg("--no-playlist")
+            .arg("--restrict-filenames")
+            .arg("-o")
+            .arg("%(title).60s.%(ext)s")
+            .arg("--print")
+            .arg("filepath")
+            .arg("--no-simulate")
+            .arg("--")
+            .arg(&url)
+            .output()
+            .map_err(yt_dlp_spawn_error)?;
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("yt-dlp failed: {}", stderr.trim()));
+    }
+    // The printed path is the exact downloaded file. Only fall back to a dir
+    // scan when stdout did not yield a usable path.
+    if let Some(path) = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        let absolute = std::fs::canonicalize(&path).unwrap_or(path);
+        return Ok(absolute.display().to_string());
+    }
+    let newest = newest_mp4_in(&dir).ok_or_else(|| {
+        "yt-dlp finished but no .mp4 was found in the download directory".to_string()
+    })?;
     let absolute = std::fs::canonicalize(&newest).unwrap_or(newest);
     Ok(absolute.display().to_string())
 }
 
 #[tauri::command]
-fn get_events(state: tauri::State<'_, AppState>) -> Result<Vec<Event>, String> {
+fn get_events(
+    state: tauri::State<'_, AppState>,
+    tail: Option<usize>,
+) -> Result<Vec<Event>, String> {
     let guard = lock_project(&state)?;
     match guard.as_ref() {
-        Some(project) => EventLog::open(&project.project_dir)
-            .read_all()
-            .map_err(|e| e.to_string()),
+        Some(project) => {
+            let log = EventLog::open(&project.project_dir);
+            match tail {
+                Some(n) => log.read_tail(n).map_err(|e| e.to_string()),
+                None => log.read_all().map_err(|e| e.to_string()),
+            }
+        }
         None => Ok(Vec::new()),
     }
 }

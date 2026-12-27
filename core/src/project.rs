@@ -118,6 +118,43 @@ impl Default for VideoOverlay {
     }
 }
 
+/// Reduce `name` to a filename-safe slug: keep alphanumerics, `-`, and `_`,
+/// map spaces to `_`, and drop everything else (path separators, `.`, control
+/// characters). Falls back to `"untitled"` when nothing survives.
+///
+/// Used for project names, which are joined into output paths (export
+/// filenames), so path-escaping segments like `..` or `/` must never survive.
+pub fn filename_slug(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            c if c.is_alphanumeric() || c == '-' || c == '_' => out.push(c),
+            ' ' => out.push('_'),
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        out.push_str("untitled");
+    }
+    out
+}
+
+/// True when `path` resolves inside `frames_dir`. Prefers canonicalization
+/// (symlink-safe); falls back to a lexical prefix check rejecting `..`
+/// components when either path cannot be canonicalized, so containment is
+/// still enforced for entries that cannot be stat-ed.
+fn is_frame_contained(path: &Path, frames_dir: &Path) -> bool {
+    match (path.canonicalize(), frames_dir.canonicalize()) {
+        (Ok(p), Ok(d)) => p.starts_with(&d),
+        _ => {
+            path.starts_with(frames_dir)
+                && !path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+        }
+    }
+}
+
 /// The full project state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -142,7 +179,7 @@ impl Project {
         let frames_dir = dir.join("frames");
         fs::create_dir_all(&frames_dir)?;
         Ok(Self {
-            name: name.to_string(),
+            name: filename_slug(name),
             fps: fps.clamp(1, 120),
             project_dir: dir.to_path_buf(),
             frames: Vec::new(),
@@ -165,19 +202,24 @@ impl Project {
         self.frames.get(self.cursor).map(|v| v.as_path())
     }
 
-    /// Save `project.json` into the project directory.
+    /// Save `project.json` into the project directory. Compact JSON: this
+    /// file is rewritten on every mutation and human formatting is not a
+    /// contract.
     pub fn save(&self) -> crate::Result<()> {
         let path = self.project_dir.join("project.json");
-        let json = serde_json::to_string_pretty(self)?;
+        let json = serde_json::to_string(self)?;
         fs::write(path, json)?;
         Ok(())
     }
 
-    /// Load a project from its directory.
+    /// Load a project from its directory. Frame paths are filtered to those
+    /// contained in `frames/` (a hostile project.json must not be able to
+    /// point at, or later delete, arbitrary files).
     pub fn load(dir: &Path) -> crate::Result<Project> {
         let path = dir.join("project.json");
         let json = fs::read_to_string(&path)?;
-        let project: Project = serde_json::from_str(&json)?;
+        let mut project: Project = serde_json::from_str(&json)?;
+        filter_frames_to_dir(&mut project);
         Ok(project)
     }
 
@@ -191,13 +233,25 @@ impl Project {
     }
 
     /// Import an existing image file into the project as the next frame
-    /// (copied into `frames/` with the sequential name).
+    /// (copied into `frames/` with the sequential name). Only image
+    /// extensions are accepted; anything else is rejected with an error
+    /// naming the file.
     pub fn import_frame(&mut self, source: &Path) -> crate::Result<PathBuf> {
-        let ext = source
+        const IMAGE_EXTS: [&str; 8] = ["jpg", "jpeg", "png", "tiff", "tif", "bmp", "webp", "gif"];
+        let ext = match source
             .extension()
             .and_then(|e| e.to_str())
-            .unwrap_or("png")
-            .to_lowercase();
+            .map(|e| e.to_lowercase())
+        {
+            Some(e) if IMAGE_EXTS.contains(&e.as_str()) => e,
+            _ => {
+                return Err(crate::Error::Other(format!(
+                    "unsupported frame file: {} (allowed extensions: {})",
+                    source.display(),
+                    IMAGE_EXTS.join(", ")
+                )))
+            }
+        };
         let index = self.frames.len();
         let path = self.frames_dir().join(format!("{index:05}.{ext}"));
         fs::copy(source, &path)?;
@@ -210,7 +264,10 @@ impl Project {
         if index >= self.frames.len() {
             return Err(crate::Error::IndexOutOfRange { index });
         }
-        fs::remove_file(&self.frames[index])?;
+        // Never delete files outside `frames/`, even if state says so.
+        if is_frame_contained(&self.frames[index], &self.frames_dir()) {
+            fs::remove_file(&self.frames[index])?;
+        }
         self.frames.remove(index);
         if self.cursor >= self.frames.len() && !self.frames.is_empty() {
             self.cursor = self.frames.len() - 1;
@@ -257,12 +314,17 @@ impl Project {
                 if index >= self.frames.len() {
                     return Err(crate::Error::IndexOutOfRange { index });
                 }
-                // The file may already be gone (replay of an externally
-                // modified directory); a missing file is not an error here.
-                match fs::remove_file(&self.frames[index]) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
+                // Only ever delete files inside `frames/`: a hostile or
+                // corrupted project state must not delete arbitrary files.
+                let path = self.frames[index].clone();
+                if is_frame_contained(&path, &self.frames_dir()) {
+                    // The file may already be gone (replay of an externally
+                    // modified directory); a missing file is not an error here.
+                    match fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
                 }
                 self.frames.remove(index);
                 if self.frames.is_empty() {
@@ -346,7 +408,50 @@ impl Project {
         for event in events {
             project.apply(event)?;
         }
+        filter_frames_to_dir(&mut project);
         Ok(project)
+    }
+}
+
+/// Drop frame entries that do not resolve inside `frames/` (hostile or stale
+/// project.json / event-log entries), warning on each dropped path, and clamp
+/// the cursor to the surviving frames.
+fn filter_frames_to_dir(project: &mut Project) {
+    let frames_dir = project.frames_dir();
+    let canonical_frames = match frames_dir.canonicalize() {
+        Ok(d) => d,
+        Err(_) => {
+            // No frames dir on disk: no entry can be verified as contained.
+            if !project.frames.is_empty() {
+                eprintln!(
+                    "warning: dropping {} frame path(s): frames dir {:?} is unavailable",
+                    project.frames.len(),
+                    frames_dir
+                );
+            }
+            project.frames.clear();
+            project.cursor = 0;
+            return;
+        }
+    };
+    project.frames.retain(|path| {
+        // Relative paths in a hostile file resolve against the project dir.
+        let resolved = if path.is_relative() {
+            project.project_dir.join(path)
+        } else {
+            path.clone()
+        };
+        let contained = resolved
+            .canonicalize()
+            .map(|c| c.starts_with(&canonical_frames))
+            .unwrap_or(false);
+        if !contained {
+            eprintln!("warning: dropping frame path outside frames dir: {}", resolved.display());
+        }
+        contained
+    });
+    if project.cursor >= project.frames.len() {
+        project.cursor = project.frames.len().saturating_sub(1);
     }
 }
 
@@ -385,6 +490,82 @@ mod tests {
         assert_eq!(p.cursor, 0);
         p.step(5);
         assert_eq!(p.cursor, 1);
+    }
+
+    #[test]
+    fn new_project_sanitizes_name_to_slug() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::new("My Shot!!", &tmp.path().join("p"), 12).unwrap();
+        assert_eq!(p.name, "My_Shot");
+        let p = Project::new("../../../../etc/passwd", &tmp.path().join("p2"), 12).unwrap();
+        assert!(!p.name.contains('/') && !p.name.contains('.') && !p.name.contains(".."));
+        let p = Project::new("...", &tmp.path().join("p3"), 12).unwrap();
+        assert_eq!(p.name, "untitled");
+        let p = Project::new("", &tmp.path().join("p4"), 12).unwrap();
+        assert_eq!(p.name, "untitled");
+    }
+
+    #[test]
+    fn filename_slug_keeps_safe_chars() {
+        assert_eq!(filename_slug("a-b_c 1"), "a-b_c_1");
+        assert_eq!(filename_slug("a/../b\\c.txt"), "abctxt");
+        assert_eq!(filename_slug(""), "untitled");
+        assert_eq!(filename_slug(".."), "untitled");
+    }
+
+    #[test]
+    fn load_drops_frame_paths_outside_frames_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("proj");
+        let mut p = Project::new("t", &dir, 12).unwrap();
+        p.store_frame(b"a").unwrap(); // contained, exists on disk
+        // A real file outside frames/ that a hostile project.json lists.
+        let outsider = tmp.path().join("evil.jpg");
+        fs::write(&outsider, b"x").unwrap();
+        p.frames.push(outsider.clone());
+        p.save().unwrap();
+        // Tamper: ensure the saved json lists both frames.
+        let q = Project::load(&dir).unwrap();
+        assert_eq!(q.frames.len(), 1, "outside frame path must be dropped");
+        assert!(q.frames[0].starts_with(p.frames_dir()));
+        assert!(outsider.exists(), "load must not touch the outsider file");
+    }
+
+    #[test]
+    fn frame_removed_skips_delete_outside_frames_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("proj");
+        let mut p = Project::new("t", &dir, 12).unwrap();
+        let outsider = tmp.path().join("victim.jpg");
+        fs::write(&outsider, b"x").unwrap();
+        p.frames.push(outsider.clone());
+        p.apply(Event::FrameRemoved { index: 0 }).unwrap();
+        assert!(p.frames.is_empty(), "entry is removed from state");
+        assert!(outsider.exists(), "file outside frames_dir must not be deleted");
+    }
+
+    #[test]
+    fn import_frame_rejects_non_image_extensions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("notes.txt");
+        fs::write(&src, b"hello").unwrap();
+        let mut p = Project::new("t", &tmp.path().join("p"), 12).unwrap();
+        let err = p.import_frame(&src).unwrap_err();
+        match err {
+            crate::Error::Other(msg) => {
+                assert!(msg.contains("notes.txt"), "error must name the file: {msg}")
+            }
+            other => panic!("expected Other error, got {other:?}"),
+        }
+        let src = tmp.path().join("clip.mp4");
+        fs::write(&src, b"x").unwrap();
+        assert!(p.import_frame(&src).is_err());
+        // Allowed extensions still work.
+        let src = tmp.path().join("pic.PNG");
+        fs::write(&src, b"x").unwrap();
+        let path = p.import_frame(&src).unwrap();
+        assert_eq!(path.extension().unwrap(), "png");
+        assert!(p.frames_dir().join("00000.png").is_file());
     }
 
     #[test]

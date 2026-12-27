@@ -10,6 +10,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 nokhwa = { version = "0.10", features = ["input-native"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-
-[dev-dependencies]
+# Promoted from dev-dependency: export.rs stages frames through
+# tempfile::Builder for unpredictable staging directories.
 tempfile = "3"
