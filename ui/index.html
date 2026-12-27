@@ -21,6 +21,13 @@
     <button id="btn-capture">Capture (Space)</button>
   </header>
 
+  <!-- Capture-session banner: shown only when an unsaved session is active -->
+  <div id="session-banner" hidden>
+    <span id="session-banner-text">&#x25cf; Session &mdash; 0 frames (unsaved)</span>
+    <button id="btn-session-save">Save as project&hellip;</button>
+    <button id="btn-session-discard">Discard</button>
+  </div>
+
   <!-- Main area: canvas + overlay videos + sidebar -->
   <div id="main">
     <div id="stage">

@@ -63,6 +63,27 @@ label.inline {
 
 #fps { width: 56px; }
 
+/* ---------- capture-session banner ---------- */
+
+#session-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #b8860b;
+  color: #1a1400;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+
+#session-banner[hidden] { display: none; }
+
+#session-banner button {
+  background: #1a1400;
+  color: #ffd76a;
+  border-color: #1a1400;
+}
+
 /* ---------- main area ---------- */
 
 #main {

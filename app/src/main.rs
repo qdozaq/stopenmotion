@@ -8,7 +8,7 @@
 //! the updated project to the frontend.
 
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,10 @@ use stopenmotion_core::project::{GuideLine, OnionSkinConfig, Project, VideoOverl
 struct AppState {
     /// The currently open project, if any.
     project: Mutex<Option<Project>>,
+    /// Directory of the pre-project "capture session" project, if any.
+    /// A session is a real [`Project`] living in a temp dir; when this is
+    /// `Some`, the project in `project` IS the session project.
+    session: Mutex<Option<PathBuf>>,
     /// Index of the camera selected in the UI (default 0).
     selected: Arc<Mutex<Option<usize>>>,
     /// Camera backend. Native by default; a single mock frame is used for a
@@ -68,6 +72,33 @@ where
         return Err(format!("save failed: {e}"));
     }
     Ok(project.clone())
+}
+
+/// Directory of the capture-session project (frames captured before any
+/// real project exists live here until saved or discarded).
+fn session_dir() -> PathBuf {
+    std::env::temp_dir().join("stopenmotion").join("session")
+}
+
+/// Create the capture-session project if no session is active. Clears a
+/// stale session dir from a prior run (frames, event log, project.json)
+/// so old captures never mix into the new session.
+fn ensure_session_project(state: &tauri::State<'_, AppState>) -> Result<(), String> {
+    let dir = session_dir();
+    if dir.exists() {
+        eprintln!("capture session: clearing stale session dir {dir:?}");
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| format!("clearing stale session dir failed: {e}"))?;
+    }
+    let project = Project::new("session", &dir, 12).map_err(|e| e.to_string())?;
+    let mut project_guard = lock_project(state)?;
+    let mut session_guard = state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())?;
+    *project_guard = Some(project);
+    *session_guard = Some(dir);
+    Ok(())
 }
 
 /// Capture one JPEG frame from camera `index_override` (or the currently
@@ -139,6 +170,11 @@ fn new_project(
     project.save().map_err(|e| format!("save failed: {e}"))?;
     let mut guard = lock_project(&state)?;
     *guard = Some(project.clone());
+    // A freshly created/opened project is never a capture session.
+    *state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())? = None;
     Ok(project)
 }
 
@@ -147,6 +183,13 @@ fn open_project(state: tauri::State<'_, AppState>, dir: String) -> Result<Projec
     let project = Project::load(Path::new(&dir)).map_err(|e| e.to_string())?;
     let mut guard = lock_project(&state)?;
     *guard = Some(project.clone());
+    // Opening a project ends any capture session (the session marker is
+    // cleared, but an orphaned session temp dir is intentionally left in
+    // place to avoid data loss).
+    *state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())? = None;
     Ok(project)
 }
 
@@ -173,13 +216,162 @@ fn get_state(state: tauri::State<'_, AppState>) -> Result<Project, String> {
 // Capture / camera commands
 // ---------------------------------------------------------------------------
 
+/// Info about the active capture session, as sent to the UI.
+#[derive(Serialize)]
+struct SessionInfo {
+    pub dir: String,
+    pub frames: usize,
+}
+
+/// Whether a capture session is currently active.
+fn session_active(state: &tauri::State<'_, AppState>) -> Result<bool, String> {
+    Ok(state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())?
+        .is_some())
+}
+
 #[tauri::command]
 fn capture_frame(state: tauri::State<'_, AppState>) -> Result<Project, String> {
+    if !session_active(&state)? {
+        // Without a session: capture into the open project when there is
+        // one; otherwise start a capture session first.
+        let project_open = lock_project(&state)?.is_some();
+        if !project_open {
+            ensure_session_project(&state)?;
+        }
+    }
     let jpeg = capture_jpeg(&state.selected, &state.backend, None)?;
     mutate(&state, move |project| {
         let path = project.store_frame(&jpeg)?;
         Ok(vec![Event::FrameCaptured { path }])
     })
+}
+
+#[tauri::command]
+fn session_state(state: tauri::State<'_, AppState>) -> Result<Option<SessionInfo>, String> {
+    let dir = state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())?
+        .clone();
+    match dir {
+        Some(dir) => {
+            let frames = lock_project(&state)?.as_ref().map(|p| p.frame_count()).unwrap_or(0);
+            Ok(Some(SessionInfo {
+                dir: dir.display().to_string(),
+                frames,
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn save_session_as_project(
+    state: tauri::State<'_, AppState>,
+    name: String,
+    dir: String,
+    fps: u32,
+) -> Result<Project, String> {
+    let session_dir = state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())?
+        .clone()
+        .ok_or_else(|| "no capture session".to_string())?;
+    let session_project = {
+        let guard = lock_project(&state)?;
+        guard
+            .as_ref()
+            .ok_or_else(|| "no capture session".to_string())?
+            .clone()
+    };
+    let mut project = Project::new(&name, Path::new(&dir), fps).map_err(|e| e.to_string())?;
+    // Carry the session's frames over by re-encoding each stored JPEG into
+    // the new project (store_frame renumbers sequentially).
+    let mut events = vec![Event::ProjectCreated {
+        name: project.name.clone(),
+        dir: project.project_dir.clone(),
+        fps: project.fps,
+    }];
+    for frame in &session_project.frames {
+        let jpeg = std::fs::read(frame)
+            .map_err(|e| format!("reading session frame {} failed: {e}", frame.display()))?;
+        let path = project.store_frame(&jpeg).map_err(|e| e.to_string())?;
+        events.push(Event::FrameCaptured { path });
+    }
+    // Carry guides/overlays/onion-skin config over. Overlay paths stay
+    // absolute, so they keep pointing at the original video files.
+    project.guides = session_project.guides.clone();
+    project.overlays = session_project.overlays.clone();
+    project.onion_skin = session_project.onion_skin.clone();
+    for guide in &project.guides {
+        events.push(Event::GuideAdded {
+            guide: guide.clone(),
+        });
+    }
+    for overlay in &project.overlays {
+        events.push(Event::OverlayAdded {
+            overlay: overlay.clone(),
+        });
+    }
+    events.push(Event::OnionSkinChanged {
+        config: project.onion_skin.clone(),
+    });
+    let log = EventLog::open(&project.project_dir);
+    for event in &events {
+        log.append(event)
+            .map_err(|e| format!("event log append failed: {e}"))?;
+    }
+    project.save().map_err(|e| format!("save failed: {e}"))?;
+    {
+        let mut guard = lock_project(&state)?;
+        *guard = Some(project.clone());
+        *state
+            .session
+            .lock()
+            .map_err(|_| "internal error: session lock poisoned".to_string())? = None;
+    }
+    // The session dir has served its purpose; a removal failure must not
+    // fail the save (the new project is already complete on disk).
+    if let Err(e) = std::fs::remove_dir_all(&session_dir) {
+        eprintln!("save_session_as_project: removing session dir {session_dir:?} failed: {e}");
+    }
+    Ok(project)
+}
+
+#[tauri::command]
+fn discard_session(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let dir = state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())?
+        .clone();
+    if let Some(dir) = dir {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            eprintln!("discard_session: removing session dir {dir:?} failed: {e}");
+        }
+    }
+    *lock_project(&state)? = None;
+    *state
+        .session
+        .lock()
+        .map_err(|_| "internal error: session lock poisoned".to_string())? = None;
+    Ok(())
+}
+
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    // The dialog API is callback/blocking-only; run the blocking picker off
+    // the async IPC thread. None means the user cancelled or it failed.
+    let path = tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .ok()
+        .flatten();
+    path.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
 }
 
 #[tauri::command]
@@ -579,10 +771,12 @@ async fn preview_frame(state: tauri::State<'_, AppState>, camera: Option<usize>)
 fn main() {
     let state = AppState {
         project: Mutex::new(None),
+        session: Mutex::new(None),
         selected: Arc::new(Mutex::new(Some(0))),
         backend: Arc::new(Mutex::new(Box::new(NativeBackend::default()))),
     };
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             new_project,
@@ -590,6 +784,10 @@ fn main() {
             save_project,
             get_state,
             capture_frame,
+            session_state,
+            save_session_as_project,
+            discard_session,
+            pick_folder,
             list_cameras,
             select_camera,
             release_camera,

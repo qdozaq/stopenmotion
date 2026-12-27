@@ -36,10 +36,8 @@ let selectedGuideIndex = -1;
 let selectedOverlayIndex = -1;
 let playing = false;
 let playTimer = null;
-let previewTimer = null;
 let previewOn = false; // preview toggle state (drives the opening-camera hint)
 let previewImage = null; // last decoded camera preview frame
-let previewBusy = false; // a preview_frame invoke is in flight
 let previewGen = 0; // increments on every toggle; stale responses are dropped
 let eventsTimer = null;
 
@@ -603,41 +601,52 @@ function setPlaying(on) {
 }
 
 // ---------------------------------------------------------------------------
-// Camera preview polling
+// Camera preview: self-paced loop
 // ---------------------------------------------------------------------------
 
+// Safety floor: a pathological instant-return (e.g. a stale buffer) must not
+// spin the CPU/IPC. Normally the backend frame() blocks ~33ms, so this never
+// triggers.
+const PREVIEW_MIN_FRAME_MS = 16;
+
 function setPreview(on) {
-  previewGen++; // invalidate any in-flight responses
+  previewGen++; // invalidate any in-flight responses / loop iterations
   previewOn = on;
-  if (previewTimer) { clearInterval(previewTimer); previewTimer = null; }
   if (on) {
     const gen = previewGen;
-    const poll = () => {
-      // Skip this tick if the previous grab is still in flight — the camera
-      // open on the first poll can take seconds, and overlapping opens make
-      // the camera light strobe and pile up queued work that survives
-      // toggling off.
-      if (previewBusy) return;
-      const camera = $("cameras").selectedIndex;
-      previewBusy = true;
-      invoke("preview_frame", { camera: camera >= 0 ? camera : 0 })
-        .then((b64) => {
+    // Self-paced loop: after each frame is drawn, immediately request the
+    // next one. The backend's blocking frame() call paces the loop at the
+    // camera's native rate, so the preview is NOT tied to a timer or the
+    // project fps.
+    (async () => {
+      while (previewOn && gen === previewGen) {
+        const startedAt = performance.now();
+        try {
+          const camera = $("cameras").selectedIndex;
+          const b64 = await invoke("preview_frame", { camera: camera >= 0 ? camera : 0 });
           if (gen !== previewGen) return; // toggled off while capturing
           const img = new Image();
-          img.onload = () => {
-            if (gen !== previewGen) return;
-            previewImage = img;
-            render();
-          };
-          img.src = "data:image/jpeg;base64," + b64;
-        })
-        .catch((err) => console.error("preview_frame failed:", err))
-        .finally(() => { previewBusy = false; });
-    };
-    poll();
-    // The camera is held open by the backend, so each grab after the first is
-    // fast (~10-30ms) and a 200ms poll gives a smooth live preview.
-    previewTimer = setInterval(poll, 200);
+          await new Promise((resolve) => {
+            img.onload = resolve;
+            img.onerror = resolve;
+            img.src = "data:image/jpeg;base64," + b64;
+          });
+          if (gen !== previewGen) return; // toggled off while decoding
+          previewImage = img;
+          render();
+        } catch (err) {
+          console.error("preview_frame failed:", err);
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          continue; // back off and keep the loop alive
+        }
+        // Safety floor: if the frame came back suspiciously fast, sleep the
+        // remainder so we can't spin.
+        const elapsed = performance.now() - startedAt;
+        if (elapsed < PREVIEW_MIN_FRAME_MS) {
+          await new Promise((resolve) => setTimeout(resolve, PREVIEW_MIN_FRAME_MS - elapsed));
+        }
+      }
+    })();
     render(); // draw the "opening camera" hint while the first frame is in flight
   } else {
     previewImage = null;
@@ -794,7 +803,7 @@ window.addEventListener("keydown", (e) => {
   switch (e.key) {
     case " ":
       e.preventDefault(); // don't re-trigger the focused button
-      invokeAndSetState("capture_frame", {});
+      captureFrame();
       break;
     case "ArrowLeft":
       e.preventDefault();
@@ -832,7 +841,12 @@ $("btn-open").addEventListener("click", () => {
   invokeAndSetState("open_project", { dir });
 });
 
-$("btn-save").addEventListener("click", () => invokeAndSetState("save_project", {}));
+$("btn-save").addEventListener("click", () => {
+  // If a capture-session is active, Save runs the "save as project" flow
+  // rather than the plain in-place save.
+  if (sessionActive) { saveSessionAsProject(); return; }
+  invokeAndSetState("save_project", {});
+});
 
 $("fps").addEventListener("change", () => {
   const fps = Math.max(1, parseInt($("fps").value, 10) || 12);
@@ -869,7 +883,7 @@ $("cameras").addEventListener("change", () => {
 
 $("preview-toggle").addEventListener("change", (e) => setPreview(e.target.checked));
 
-$("btn-capture").addEventListener("click", () => invokeAndSetState("capture_frame", {}));
+$("btn-capture").addEventListener("click", () => captureFrame());
 
 // ---------------------------------------------------------------------------
 // Onion skin wiring
@@ -1058,6 +1072,77 @@ $("cursor-slider").addEventListener("change", (e) => {
 });
 
 // ---------------------------------------------------------------------------
+// Capture session (unsaved frames captured before a project exists)
+// ---------------------------------------------------------------------------
+
+// True while the backend reports an unsaved capture-session is active.
+let sessionActive = false;
+
+// Capture a frame, then refresh the session banner (capture_frame now
+// auto-creates a session when no project is open and still returns a Project).
+async function captureFrame() {
+  await invokeAndSetState("capture_frame", {});
+  await refreshSessionBanner();
+}
+
+// Query session_state and show/hide the banner accordingly. session_state is
+// NOT a Project, so it uses a plain invoke (not invokeAndSetState).
+async function refreshSessionBanner() {
+  const banner = $("session-banner");
+  try {
+    const session = await invoke("session_state", {});
+    if (session) {
+      sessionActive = true;
+      $("session-banner-text").textContent =
+        "\u25cf Session \u2014 " + session.frames + " frames (unsaved)";
+      banner.hidden = false;
+    } else {
+      sessionActive = false;
+      banner.hidden = true;
+    }
+  } catch (err) {
+    console.error("session_state failed:", err);
+    sessionActive = false;
+    banner.hidden = true;
+  }
+}
+
+// Save the active capture-session as a project. Prefer the native folder
+// picker; fall back to a prompt when it returns null (cancelled/unavailable).
+async function saveSessionAsProject() {
+  const name = $("proj-name").value.trim() || "Untitled";
+  const fps = parseInt($("fps").value, 10) || 12;
+  let dir = null;
+  try {
+    dir = await invoke("pick_folder", {});
+  } catch (err) {
+    console.error("pick_folder failed:", err);
+    dir = null;
+  }
+  if (!dir) {
+    dir = prompt("Project directory:", "");
+  }
+  if (!dir) return; // user cancelled both the picker and the prompt
+  await invokeAndSetState("save_session_as_project", { name, dir, fps });
+  await refreshSessionBanner();
+}
+
+$("btn-session-save").addEventListener("click", () => saveSessionAsProject());
+
+$("btn-session-discard").addEventListener("click", async () => {
+  if (!confirm("Discard the unsaved capture session? This cannot be undone.")) return;
+  try {
+    await invoke("discard_session", {});
+  } catch (err) {
+    console.error("discard_session failed:", err);
+    return;
+  }
+  state = null;
+  render();
+  await refreshSessionBanner();
+});
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 
@@ -1075,6 +1160,7 @@ async function boot() {
     state = null;
   }
   render();
+  await refreshSessionBanner();
 }
 
 boot();
