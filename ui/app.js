@@ -314,7 +314,12 @@ function render() {
   const w = stage.clientWidth, h = stage.clientHeight;
   ctx.clearRect(0, 0, w, h);
 
-  // Camera preview draws below the frame/onion layers.
+  const frames = state ? state.frames || [] : [];
+
+  // Base layer. While previewing, the live camera IS the base — the current
+  // frame is deliberately NOT drawn on top of it, because an opaque frame
+  // would hide the live view and the onion skins drawn over it. When not
+  // previewing, the current frame (timeline view) is the base.
   if (previewOn) {
     if (previewImage) {
       ctx.drawImage(previewImage, 0, 0, w, h);
@@ -326,23 +331,37 @@ function render() {
       ctx.textBaseline = "middle";
       ctx.fillText("opening camera\u2026", w / 2, h / 2);
     }
+  } else if (state) {
+    if (state.cursor >= 0 && state.cursor < frames.length) {
+      const entry = getImage(frames[state.cursor]);
+      if (entry.loaded) {
+        drawImageScaled(entry.img);
+      } else {
+        drawPlaceholder(); // still loading or failed
+      }
+    } else {
+      drawPlaceholder();
+    }
   }
 
   if (!state) return;
 
-  // Onion skins first (behind the current frame): distance -backward..-1 and
-  // 1..forward, alpha = base_opacity * falloff^|distance|. Previous frames are
-  // tinted red, next frames blue.
+  // Onion skins are drawn ON TOP of the base (live preview or current frame)
+  // so they read as translucent ghosts. Previous frames are tinted red, next
+  // frames blue; alpha = base_opacity * falloff^|distance|. While previewing
+  // the skins anchor to the NEXT capture position (frames.length) — the frame
+  // you're about to take — so the most recently captured frames show as
+  // ghosts to align against. In the timeline view they anchor to the cursor.
   const onion = state.onion_skin || {};
   if (onion.enabled) {
-    const frames = state.frames || [];
+    const anchor = previewOn ? frames.length : state.cursor;
     const base = onion.base_opacity != null ? onion.base_opacity : 0.5;
     const falloff = onion.falloff != null ? onion.falloff : 0.5;
     const backward = onion.frames_backward || 0;
     const forward = onion.frames_forward || 0;
     for (let d = -backward; d <= forward; d++) {
       if (d === 0) continue;
-      const idx = state.cursor + d;
+      const idx = anchor + d;
       if (idx < 0 || idx >= frames.length) continue;
       const alpha = base * Math.pow(falloff, Math.abs(d));
       const tinted = getTinted(frames[idx], d < 0 ? "rgba(255,60,60,0.55)" : "rgba(60,120,255,0.55)");
@@ -352,21 +371,6 @@ function render() {
       drawImageScaled(tinted);
       ctx.restore();
     }
-  }
-
-  // Current frame.
-  const frames = state.frames || [];
-  if (state.cursor >= 0 && state.cursor < frames.length) {
-    const entry = getImage(frames[state.cursor]);
-    if (entry.loaded) {
-      drawImageScaled(entry.img);
-    } else if (entry.failed) {
-      drawPlaceholder();
-    } else {
-      drawPlaceholder(); // still loading
-    }
-  } else {
-    drawPlaceholder();
   }
 
   drawGuides();
