@@ -7,10 +7,16 @@ use crate::action::Action;
 use crate::engine::{Engine, count};
 use eframe::egui::{self, Align, Button, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use egui_phosphor::regular as icon;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use stopenmotion_core::Slot;
 
-pub const HEIGHT: f32 = 46.0;
+const HEIGHT: f32 = 46.0;
+const BIG: f32 = 128.0;
+
+pub fn height(engine: &Engine) -> f32 {
+    if engine.ui.big { BIG } else { HEIGHT }
+}
+
 /// For how long it says that a picture was taken.
 const TAKEN: Duration = Duration::from_millis(1500);
 
@@ -18,13 +24,19 @@ const TAKEN: Duration = Duration::from_millis(1500);
 pub struct Now {
     /// Whether the button that shows the picture before is held down.
     pub flip: bool,
+    /// Seconds typed for the timer.
+    every: Option<f64>,
 }
 
 impl Now {
     pub fn show(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-        let wide = ui.available_width() > 820.0;
+        if engine.ui.big {
+            self.flip = false;
+            return big(ui, engine, out);
+        }
+        let wide = ui.available_width() > 860.0;
         ui.horizontal_centered(|ui| {
-            headline(ui, engine);
+            headline(ui, engine, 1.0, out);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let bar = Bar { wide };
@@ -45,6 +57,13 @@ impl Now {
     fn live(&mut self, ui: &mut Ui, bar: &Bar, engine: &Engine, out: &mut Actions) {
         let project = &engine.project;
         let last = project.live_at.checked_sub(1);
+        if engine.timer_at.is_some() {
+            if bar.button(ui, icon::STOP, "Stop the timer", "Esc", "Ends taking pictures by itself", true) {
+                out.push(Action::SetTimer { seconds: None });
+            }
+            return;
+        }
+        self.timer(ui, engine, out);
         if engine.retaking() {
             let tip = "Puts back the picture you were going to replace";
             if bar.button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Keep the old one", "Esc", tip, true) {
@@ -65,16 +84,65 @@ impl Now {
             out.push(Action::PlayEnd);
         }
         let tip = if engine.retaking() {
-            "Hold it down to see the picture you are replacing"
+            "Hold it down to see the picture you are replacing. Tap it to blink between the two."
         } else {
-            "Hold it down to see the last picture, let go to see the camera"
+            "Hold it down to see the last picture instead of the camera. Tap it to blink between the two, until you tap again."
         };
         let r = bar.add(ui, icon::SWAP, "Flip", "F", tip, engine.can_flip());
         self.flip = r.is_pointer_button_down_on();
     }
 }
 
-fn headline(ui: &mut Ui, engine: &Engine) {
+impl Now {
+    /// Takes pictures by itself: for hands that are full, and for flowers that open.
+    fn timer(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+        let button = Button::new(RichText::new(icon::TIMER).size(17.0)).min_size(vec2(36.0, 30.0));
+        let menu = egui::containers::menu::MenuButton::from_button(button)
+            .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
+        let (r, _) = menu.ui(ui, |ui| {
+            ui.set_width(230.0);
+            ui.strong("Timer");
+            ui.weak("Takes a picture by itself again and again, so that your hands stay free. You hear a click for each.");
+            let every = self.every.get_or_insert(engine.settings.timer);
+            ui.horizontal(|ui| {
+                ui.label("Every");
+                let field = egui::DragValue::new(every).range(1.0..=86_400.0).speed(0.1).max_decimals(1).suffix(" seconds");
+                ui.add(field).accessible_name("Seconds between pictures");
+            });
+            let start = Button::new(format!("{}  Start", icon::PLAY)).min_size(vec2(90.0, 28.0));
+            if ui.add_enabled(engine.can_capture(), start).accessible_name("Start the timer").clicked() {
+                out.push(Action::SetTimer { seconds: Some(*every) });
+                ui.close();
+            }
+        });
+        r.on_hover_text("Timer\nTakes a picture by itself every few seconds").accessible_name("Timer");
+    }
+}
+
+/// Where one is, for someone who stands at the set, and nothing else.
+fn big(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    ui.horizontal_centered(|ui| {
+        headline(ui, engine, 4.0, out);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = Button::new(RichText::new(format!("{}  Leave", icon::ARROWS_IN)).size(15.0)).shortcut_text("Z");
+            if ui.add(button).on_hover_text("Back to everything else").accessible_name("Leave the big view").clicked() {
+                out.push(Action::Ui { ui: crate::action::UiState { big: false, ..engine.ui.clone() } });
+            }
+        });
+    });
+}
+
+/// How the line is coloured in the big view, so that one sees at a glance whether it is live.
+pub fn big_color(engine: &Engine) -> egui::Color32 {
+    match engine.slot() {
+        Slot::Live if engine.flipped() => egui::Color32::from_rgb(28, 44, 74),
+        Slot::Live => egui::Color32::from_rgb(92, 22, 18),
+        _ => egui::Color32::from_rgb(28, 44, 74),
+    }
+}
+
+/// `scale` is 1 for the ordinary line.
+fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
     let project = &engine.project;
     let (slot, n) = (engine.slot(), project.frames.len());
     let taken = engine.taken_at.is_some_and(|at| at.elapsed() < TAKEN);
@@ -85,6 +153,12 @@ fn headline(ui: &mut Ui, engine: &Engine) {
         _ if engine.exposing() => {
             dot = Some(ACCENT);
             ("Keep still".to_owned(), "taking the picture".to_owned())
+        }
+        Slot::Live if engine.timer_at.is_some() && !taken => {
+            let left = engine.timer_at.unwrap_or_else(Instant::now).saturating_duration_since(Instant::now()).as_secs_f64();
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            dot = Some(LIVE);
+            (format!("{:.0}", left.ceil()), "seconds until the next picture".to_owned())
         }
         Slot::Live if engine.retaking() => {
             dot = Some(LIVE);
@@ -115,11 +189,31 @@ fn headline(ui: &mut Ui, engine: &Engine) {
         Slot::Empty(time) => (format!("Frame {}", time + 1), "no picture yet".to_owned()),
     };
     if let Some(color) = dot {
-        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 5.5, color);
+        let side = 12.0 * scale.min(3.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+        ui.painter().circle_filled(rect.center(), side * 0.46, color);
     }
-    ui.label(RichText::new(text).size(21.0).color(TEXT).strong());
-    ui.add(egui::Label::new(RichText::new(more).size(15.0).color(WEAK)).truncate());
+    let size = 21.0 * scale;
+    // The number of a frame can be typed, to go there.
+    match slot {
+        Slot::Frame(i) if !engine.flipped() && !engine.playing() && scale == 1.0 => {
+            ui.label(RichText::new("Frame").size(size).color(TEXT).strong());
+            let mut number = i + 1;
+            ui.scope(|ui| {
+                ui.style_mut().override_font_id = Some(egui::FontId::proportional(size));
+                let field = egui::DragValue::new(&mut number).range(1..=n).speed(0.1).update_while_editing(false);
+                let tip = "Click and type a number to go to that frame";
+                if ui.add(field).on_hover_text(tip).accessible_name("Frame number").changed() {
+                    out.push(Action::GotoFrame { frame: number.clamp(1, n) - 1 });
+                }
+            });
+        }
+        _ => {
+            ui.label(RichText::new(text).size(size).color(TEXT).strong());
+        }
+    }
+    let more = RichText::new(more).size(if scale > 1.0 { 34.0 } else { 15.0 }).color(if scale > 1.0 { TEXT } else { WEAK });
+    ui.add(egui::Label::new(more).truncate());
 }
 
 fn frame(ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, out: &mut Actions) {

@@ -354,6 +354,21 @@ impl Engine {
 
     // ---- Taking pictures ----
 
+    /// Takes a picture when the timer says so. Not while the film plays: someone is looking at that.
+    pub(super) fn run_timer(&mut self) {
+        let Some(at) = self.timer_at.filter(|at| *at <= Instant::now()) else { return };
+        let every = Duration::from_secs_f64(self.settings.timer);
+        if self.playing() || !self.shots.is_empty() {
+            self.timer_at = Some(Instant::now() + Duration::from_secs(1).min(every));
+            return;
+        }
+        // From when it was due, so that it does not fall behind.
+        self.timer_at = Some((at + every).max(Instant::now() + every / 2));
+        if self.dispatch(Action::Capture).is_err() {
+            self.timer_at = None;
+        }
+    }
+
     /// Takes a picture with every camera that is on. If one of them is not ready nothing is taken:
     /// once the scene has moved on, a missing angle cannot be made up for.
     pub(super) fn capture(&mut self) -> Outcome {
@@ -469,6 +484,7 @@ impl Engine {
                     // One camera that stops can fail many at once.
                     if !self.notices.iter().any(|n| n.text == text) {
                         self.notify(Level::Error, "camera", "nothing captured", text, None);
+                        self.sound_out(sound::failed());
                     }
                 }
             } else if shot.epoch != self.epoch {
@@ -503,6 +519,7 @@ impl Engine {
             self.project.live_at = retake.live_at.min(self.project.frames.len());
         }
         self.taken_at = Some(Instant::now());
+        self.sound_out(sound::click());
         // What went wrong before has been overcome.
         self.notices.retain(|n| n.level != Level::Error || n.text != STARTING);
         self.picked = None;

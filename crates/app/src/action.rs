@@ -22,6 +22,10 @@ pub enum Action {
     RenameAngle { angle: u64, name: String },
     /// Its pictures stay on disk, and undo brings it back.
     RemoveAngle { angle: u64 },
+    /// Takes a picture by itself every so many seconds, until it is told null.
+    SetTimer { seconds: Option<f64> },
+    /// Whether the app clicks when a picture is taken, and beeps when it was not.
+    SetClick { on: bool },
     /// For the angle that is shown. `id: null` turns the camera off.
     SelectCamera { id: Option<String> },
     Capture,
@@ -150,10 +154,17 @@ pub enum Action {
     SetTool { tool: Tool },
 
     // Project
+    /// Begins a film in a new folder: at `path`, or with this name where films are kept.
     NewProject {
         #[serde(default)]
         path: Option<PathBuf>,
+        #[serde(default)]
+        name: Option<String>,
     },
+    /// Looks for the user's films, for the shelf.
+    ListFilms,
+    /// Moves a film's folder to the Trash. Not the one that is open.
+    TrashFilm { path: PathBuf },
     OpenProject { path: PathBuf },
     /// Copies the project to a new folder and goes on there.
     SaveAs { path: PathBuf },
@@ -214,6 +225,10 @@ pub enum Tool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dialog {
+    /// The shelf of films.
+    Films,
+    /// Asks for the name of a new film.
+    NewFilm,
     Export,
     /// How to connect phones, DSLRs and others.
     Cameras,
@@ -228,13 +243,15 @@ pub struct UiState {
     pub dialog: Option<Dialog>,
     pub dev_tools: bool,
     pub inspector: bool,
+    /// Only the picture, and in huge type where one is: for looking from across the room.
+    pub big: bool,
     /// Width of a frame in the timeline, in points.
     pub timeline_zoom: f32,
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        UiState { dialog: None, dev_tools: false, inspector: true, timeline_zoom: 108.0 }
+        UiState { dialog: None, dev_tools: false, inspector: true, big: false, timeline_zoom: 108.0 }
     }
 }
 
@@ -297,6 +314,8 @@ pub const EXAMPLES: &str = r#"[
 {"type":"rename_angle","angle":0,"name":"Front"},
 {"type":"remove_angle","angle":7},
 {"type":"capture"},
+{"type":"set_timer","seconds":10},
+{"type":"set_click","on":true},
 {"type":"goto","pos":3},
 {"type":"goto_frame","frame":0},
 {"type":"goto_live"},
@@ -343,7 +362,9 @@ pub const EXAMPLES: &str = r#"[
 {"type":"delete_overlay","id":6},
 {"type":"select","item":{"guide":5}},
 {"type":"set_tool","tool":"pen"},
-{"type":"new_project"},
+{"type":"new_project","name":"The red goat"},
+{"type":"list_films"},
+{"type":"trash_film","path":"/path/to/project"},
 {"type":"open_project","path":"/path/to/project"},
 {"type":"save_as","path":"/path/to/copy"},
 {"type":"rename","name":"My film"},

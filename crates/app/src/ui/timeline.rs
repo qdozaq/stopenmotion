@@ -183,7 +183,8 @@ impl Timeline {
             let now = Some((engine.epoch, engine.pos, cell.to_bits()));
             if self.shown != now && !dragging {
                 let zoomed = self.shown.is_some_and(|s| s.2 != cell.to_bits());
-                let margin = if engine.playing() { cell * 2.0 } else { cell * 0.6 };
+                // With some of what is around it, on both sides.
+                let margin = (cell * if engine.playing() { 2.0 } else { 3.0 }).min(ui.clip_rect().width() * 0.3);
                 let around = Rect::from_x_y_ranges(x_of(engine.pos) - margin..=x_of(engine.pos) + cell + margin, cells.y_range());
                 let align = zoomed.then_some(Align::Center);
                 ui.scroll_to_rect_animation(around, align, egui::style::ScrollAnimation::none());
@@ -479,7 +480,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.label("Speed");
         let mut fps = project.fps;
         let field = DragValue::new(&mut fps).range(MIN_FPS..=MAX_FPS).speed(0.1).max_decimals(3).suffix(" fps").update_while_editing(false);
-        if ui.add(field).on_hover_text(
+        if ui.add_sized([68.0, 24.0], field).on_hover_text(
             "How many of your frames play per second, from 1 to 60. Fewer looks choppier and needs fewer \
              pictures; 12 is common for stop motion. Drag, or click to type.",
         ).accessible_name("Speed").changed() {

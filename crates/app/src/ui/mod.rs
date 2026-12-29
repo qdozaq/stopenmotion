@@ -6,6 +6,7 @@ mod canvas;
 mod clips;
 mod dev;
 mod dialogs;
+mod films;
 mod inspector;
 mod now;
 mod theme;
@@ -41,8 +42,22 @@ pub struct App {
     dev: dev::DevTools,
     title: String,
     now: now::Now,
-    /// Whether the key or button to flip to the picture before is down.
-    flipping: bool,
+    flip: Flip,
+}
+
+/// Looking at the picture before.
+#[derive(Default)]
+struct Flip {
+    /// Since when the key or button is down.
+    down: Option<f64>,
+    /// Since when it blinks between the two by itself.
+    blinking: Option<f64>,
+    /// This press only ended the blinking.
+    stop: bool,
+    /// What the engine was told last.
+    on: bool,
+    /// How many frames there were; a new one ends the blinking.
+    shots: usize,
 }
 
 impl App {
@@ -66,7 +81,7 @@ impl App {
             dev: Default::default(),
             title: String::new(),
             now: Default::default(),
-            flipping: false,
+            flip: Default::default(),
         }
     }
 
@@ -101,40 +116,22 @@ impl App {
         let ctx = ui.ctx().clone();
         self.images.begin(self.engine.epoch);
         let mut out = Actions::new();
-        self.keys(&ctx, &mut out);
+        // First, as the other one takes the keys away.
         self.flip(&ctx, &mut out);
+        self.keys(&ctx, &mut out);
         self.dropped_files(&ctx, &mut out);
 
         let panel = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6));
-        Panel::top("top").frame(panel).exact_size(42.0).show(ui, |ui| self.top_bar(ui, &mut out));
-        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height(&self.engine)).show(ui, |ui| {
-            self.timeline.show(ui, &self.engine, &mut self.images, &mut out);
-        });
-        if self.engine.ui.dev_tools {
-            Panel::left("dev").frame(panel).default_size(330.0).size_range(260.0..=560.0).show(ui, |ui| {
-                self.dev.show(ui, &self.engine, &mut out);
+        if self.engine.ui.big {
+            let line = panel.fill(now::big_color(&self.engine)).inner_margin(Margin::symmetric(24, 6));
+            Panel::bottom("now").frame(line).exact_size(now::height(&self.engine)).resizable(false).show(ui, |ui| {
+                self.now.show(ui, &self.engine, &mut out);
             });
+            self.picture(ui, &mut out);
+        } else {
+            self.panels(ui, panel, &mut out);
         }
-        if self.engine.ui.inspector {
-            Panel::right("inspector").frame(panel).exact_size(294.0).show(ui, |ui| {
-                inspector::show(ui, &self.engine, &mut out);
-            });
-        }
-        if !self.engine.project.angles.is_empty() {
-            Panel::left("angles").frame(panel).exact_size(angles::WIDTH).resizable(false).show(ui, |ui| {
-                if let Some(angle) = self.angles.show(ui, &self.engine, &mut self.images, &mut out) {
-                    self.dialogs.rename_angle(angle, self.engine.project.angle_name(angle));
-                }
-            });
-        }
-        Panel::bottom("now").frame(panel).exact_size(now::HEIGHT).resizable(false).show(ui, |ui| {
-            self.now.show(ui, &self.engine, &mut out);
-        });
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BACKDROP)).show(ui, |ui| {
-            self.canvas.show(ui, &self.engine, &mut self.images, &mut out);
-            self.messages(ui, &mut out);
-        });
-        self.dialogs.show(&ctx, &self.engine, self.headless, &mut out);
+        self.dialogs.show(&ctx, &self.engine, &mut self.images, self.headless, &mut out);
 
         for action in out {
             // Failures are shown to the user by the engine.
@@ -148,10 +145,49 @@ impl App {
         }
     }
 
+    fn panels(&mut self, ui: &mut Ui, panel: Frame, out: &mut Actions) {
+        Panel::top("top").frame(panel).exact_size(42.0).show(ui, |ui| self.top_bar(ui, out));
+        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height(&self.engine)).show(ui, |ui| {
+            self.timeline.show(ui, &self.engine, &mut self.images, out);
+        });
+        if self.engine.ui.dev_tools {
+            Panel::left("dev").frame(panel).default_size(330.0).size_range(260.0..=560.0).show(ui, |ui| {
+                self.dev.show(ui, &self.engine, out);
+            });
+        }
+        if self.engine.ui.inspector {
+            Panel::right("inspector").frame(panel).exact_size(294.0).show(ui, |ui| {
+                inspector::show(ui, &self.engine, out);
+            });
+        }
+        if !self.engine.project.angles.is_empty() {
+            Panel::left("angles").frame(panel).exact_size(angles::WIDTH).resizable(false).show(ui, |ui| {
+                if let Some(angle) = self.angles.show(ui, &self.engine, &mut self.images, out) {
+                    self.dialogs.rename_angle(angle, self.engine.project.angle_name(angle));
+                }
+            });
+        }
+        Panel::bottom("now").frame(panel).exact_size(now::height(&self.engine)).resizable(false).show(ui, |ui| {
+            self.now.show(ui, &self.engine, out);
+        });
+        self.picture(ui, out);
+    }
+
+    fn picture(&mut self, ui: &mut Ui, out: &mut Actions) {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BACKDROP)).show(ui, |ui| {
+            self.canvas.show(ui, &self.engine, &mut self.images, out);
+            self.messages(ui, out);
+        });
+    }
+
     fn top_bar(&mut self, ui: &mut Ui, out: &mut Actions) {
         let engine = &self.engine;
         ui.horizontal_centered(|ui| {
-            let name = format!("{}  {}", icon::FILM_STRIP, shorten(&engine.project.name, 24));
+            let films = Button::new(format!("{}  Films", icon::SQUARES_FOUR));
+            if ui.add(films).on_hover_text("All your films, and a new one").accessible_name("Films").clicked() {
+                out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Films), ..engine.ui.clone() } });
+            }
+            let name = format!("{}  {}", shorten(&engine.project.name, 24), icon::CARET_DOWN);
             ui.menu_button(RichText::new(name).strong(), |ui| project_menu(ui, engine, &mut self.dialogs, self.headless, out))
                 .response
                 .accessible_name("Project menu");
@@ -183,6 +219,9 @@ impl App {
                 };
                 if icon_button(ui, icon::SIDEBAR_SIMPLE, "Show or hide the side panel", state.inspector, true).clicked() {
                     out.push(toggle(&|s| s.inspector = !s.inspector));
+                }
+                if icon_button(ui, icon::ARROWS_OUT, "Big view: only the picture, to see from across the room (Z)", false, true).clicked() {
+                    out.push(toggle(&|s| s.big = true));
                 }
                 if icon_button(ui, icon::GEAR_SIX, "Settings", false, true).clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Settings)));
@@ -328,13 +367,44 @@ impl App {
         }
     }
 
-    /// Shows the picture before for as long as F is held down.
+    /// Shows the picture before for as long as F is held down. A tap on it blinks between the two
+    /// slowly, until the next tap: for putting something back where it was with both hands.
     fn flip(&mut self, ctx: &egui::Context, out: &mut Actions) {
+        // Slower than what can harm anyone, which begins at three a second.
+        const BLINK: f64 = 0.8;
+        const TAP: f64 = 0.3;
+        let now = ctx.input(|i| i.time);
         let quiet = self.engine.ui.dialog.is_none() && !self.dialogs.renaming() && !ctx.text_edit_focused();
         let down = quiet && (ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command) || self.now.flip);
-        if down != self.flipping {
-            self.flipping = down;
-            out.push(Action::Flip { on: down });
+        let tapped = ctx.input(|i| i.key_pressed(Key::F));
+        match (self.flip.down, down) {
+            (None, true) => {
+                self.flip.down = Some(now);
+                self.flip.stop = self.flip.blinking.take().is_some();
+            }
+            (Some(since), false) => {
+                self.flip.down = None;
+                if now - since < TAP && !self.flip.stop {
+                    self.flip.blinking = Some(now);
+                }
+            }
+            // Pressed and let go within one UI frame.
+            (None, false) if tapped && quiet => {
+                self.flip.blinking = if self.flip.blinking.is_some() { None } else { Some(now) };
+            }
+            _ => {}
+        }
+        if self.engine.playing() || !self.engine.can_flip() || self.flip.shots != self.engine.project.frames.len() {
+            self.flip.blinking = None;
+        }
+        self.flip.shots = self.engine.project.frames.len();
+        let on = down || self.flip.blinking.is_some_and(|since| ((now - since) / BLINK) as u64 % 2 == 0);
+        if self.flip.blinking.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if on != self.flip.on {
+            self.flip.on = on;
+            out.push(Action::Flip { on });
         }
     }
 
@@ -351,8 +421,8 @@ impl App {
                 Key::Z if modifiers.shift => out.push(Action::Redo),
                 Key::Z => out.push(Action::Undo),
                 Key::Y => out.push(Action::Redo),
-                Key::N if !repeat => out.push(Action::NewProject { path: None }),
-                Key::O if !repeat => self.dialogs.pick_project(self.headless, out),
+                Key::N if !repeat => out.push(open(Dialog::NewFilm)),
+                Key::O if !repeat => out.push(open(Dialog::Films)),
                 Key::I if !repeat => self.dialogs.pick_pictures(self.headless, false, out),
                 Key::E if !repeat && !project.frames.is_empty() => out.push(open(Dialog::Export)),
                 Key::D => {
@@ -385,6 +455,9 @@ impl App {
                 }
             }
             Key::N if !repeat => out.push(Action::NextPin),
+            Key::Z if !repeat => out.push(Action::Ui { ui: UiState { big: !engine.ui.big, ..engine.ui.clone() } }),
+            Key::Escape if engine.ui.big => out.push(Action::Ui { ui: UiState { big: false, ..engine.ui.clone() } }),
+            Key::Escape if engine.timer_at.is_some() => out.push(Action::SetTimer { seconds: None }),
             Key::Escape if engine.retaking() => out.push(Action::KeepOld),
             Key::L if !repeat => out.push(Action::GotoLive),
             Key::S if !repeat => {
@@ -465,22 +538,12 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
         let button = if key.is_empty() { button } else { button.shortcut_text(format!("{command}{key}")) };
         ui.add(button).clicked()
     };
-    if item(ui, "New project", "N") {
-        out.push(Action::NewProject { path: None });
+    let open = |dialog| Action::Ui { ui: UiState { dialog: Some(dialog), ..engine.ui.clone() } };
+    if item(ui, "New film…", "N") {
+        out.push(open(Dialog::NewFilm));
     }
-    if item(ui, "Open project…", "O") {
-        dialogs.pick_project(headless, out);
-    }
-    let recent: Vec<_> = engine.settings.recent.iter().filter(|p| **p != engine.dir).collect();
-    if !recent.is_empty() {
-        ui.menu_button("Open recent", |ui| {
-            for path in recent {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if ui.button(name).on_hover_text(path.to_string_lossy()).clicked() {
-                    out.push(Action::OpenProject { path: path.clone() });
-                }
-            }
-        });
+    if item(ui, "Your films…", "O") {
+        out.push(open(Dialog::Films));
     }
     ui.separator();
     if item(ui, "Rename…", "") {
@@ -489,7 +552,7 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
     if item(ui, "Make a copy…", "") {
         dialogs.save_as(headless, &engine.project.name, out);
     }
-    if engine.dir.exists() && item(ui, "Show the project folder", "") {
+    if engine.dir.exists() && item(ui, "Show the film's folder", "") {
         reveal(&engine.dir);
     }
     ui.separator();
@@ -500,10 +563,10 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
         dialogs.pick_pictures(headless, true, out);
     }
     if ui.add_enabled_ui(!engine.project.frames.is_empty(), |ui| item(ui, "Export…", "E")).inner {
-        out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Export), ..engine.ui.clone() } });
+        out.push(open(Dialog::Export));
     }
     ui.separator();
-    ui.weak("Changes are saved as you make them");
+    ui.weak("Everything is saved as you make it");
 }
 
 fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {

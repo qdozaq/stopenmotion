@@ -16,6 +16,10 @@ pub struct Settings {
     pub speech_model: String,
     /// Projects opened lately, newest first.
     pub recent: Vec<PathBuf>,
+    /// Click when a picture is taken, and beep when it was not.
+    pub click: bool,
+    /// Seconds between pictures that the timer takes.
+    pub timer: f64,
     pub inspector: bool,
     pub timeline_zoom: f32,
 }
@@ -28,6 +32,8 @@ impl Default for Settings {
             network_cameras: Vec::new(),
             speech_model: stopenmotion_speech::models()[0].id.into(),
             recent: Vec::new(),
+            click: true,
+            timer: 10.0,
             inspector: true,
             timeline_zoom: 108.0,
         }
@@ -43,6 +49,7 @@ impl Settings {
         if !known(&settings.speech_model) {
             settings.speech_model = Settings::default().speech_model;
         }
+        settings.timer = if settings.timer.is_finite() { settings.timer.clamp(1.0, 86_400.0) } else { 10.0 };
         settings.timeline_zoom = settings.timeline_zoom.clamp(6.0, 240.0);
         settings
     }

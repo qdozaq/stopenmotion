@@ -516,6 +516,71 @@ fn films_never_share_a_name() {
     assert_eq!(state["project"]["name"], "Lions 2");
 }
 
+#[test]
+fn the_shelf_shows_films_and_begins_new_ones() {
+    let app = App::start();
+    app.input(json!({ "key": "Space" }));
+    // Typing replaces the suggested name, and Enter is enough.
+    app.input(json!([{ "key": "N", "modifiers": ["command"] }, { "text": "Red goat" }, { "key": "Enter" }]));
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    assert_eq!((state["project"]["name"].as_str(), frames(&state)), (Some("Red goat"), 2));
+    app.input(json!([{ "key": "N", "modifiers": ["command"] }, { "key": "Enter" }]));
+    app.input(json!({ "click": "Films" }));
+    app.until("the films are listed", |_| app.get("/ui").to_string().contains("Open Red goat"));
+    let state = app.input(json!({ "click": "Open Red goat" }));
+    assert_eq!((state["project"]["name"].as_str(), frames(&state), &state["ui"]["dialog"]), (Some("Red goat"), 2, &Value::Null));
+    assert!(app.fail(json!({ "type": "trash_film", "path": state["dir"] })).contains("Open another film first"));
+    assert!(app.fail(json!({ "type": "trash_film", "path": "/usr" })).contains("not a film"));
+}
+
+#[test]
+fn the_timer_takes_pictures_by_itself() {
+    let app = App::start();
+    let state = app.act(json!({ "type": "set_timer", "seconds": 1 }));
+    assert!(state["timer"].as_f64().unwrap() > 0.0);
+    app.until("it took some", |s| frames(s) >= 2);
+    let state = app.input(json!({ "key": "Escape" }));
+    assert_eq!(state["timer"], Value::Null);
+    let n = frames(&state);
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(frames(&app.state()), n);
+    assert!(app.fail(json!({ "type": "set_timer", "seconds": 0 })).contains("1 second"));
+    // One that cannot take anything stops instead of complaining for ever.
+    app.act(json!([{ "type": "set_timer", "seconds": 1 }, { "type": "simulate_camera_error", "message": "Gone" }]));
+    app.until("it gave up", |s| s["timer"].is_null());
+}
+
+#[test]
+fn the_big_view_shows_only_the_picture() {
+    let app = App::start();
+    app.input(json!([{ "key": "Space" }, { "key": "Z" }]));
+    let labels = app.get("/ui").to_string();
+    assert!(labels.contains("Leave the big view") && !labels.contains("Scrubber"));
+    // The keys go on working.
+    let state = app.input(json!([{ "key": "Space" }, { "key": "ArrowLeft" }]));
+    assert_eq!((frames(&state), state["playhead"]["pos"].as_u64()), (2, Some(1)));
+    assert_eq!(app.input(json!({ "key": "Escape" }))["ui"]["big"], false);
+}
+
+#[test]
+fn a_tap_on_f_blinks_until_the_next_one() {
+    let app = App::start();
+    app.input(json!([{ "key": "Space" }, { "key": "F" }]));
+    let mut seen = std::collections::BTreeSet::new();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(2200) {
+        seen.insert(app.state()["flipped"].is_null());
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert_eq!(seen.len(), 2, "it shows both in turn");
+    app.input(json!({ "key": "F" }));
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1200) {
+        assert!(app.state()["flipped"].is_null());
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
 /// Mean brightness of a square of the screenshot around a canvas point.
 fn look(image: &image::RgbImage, at: [f64; 2]) -> [f64; 3] {
     let mut sum = [0.0; 3];

@@ -22,7 +22,7 @@ impl Size {
     const ALL: [Size; 3] = [Size::Thumb, Size::View, Size::Full];
     fn max_side(self) -> u32 {
         match self {
-            Size::Thumb => 256,
+            Size::Thumb => 384,
             Size::View => 1280,
             Size::Full => 4096,
         }
@@ -30,7 +30,7 @@ impl Size {
     /// Bytes to keep.
     fn budget(self) -> usize {
         match self {
-            Size::Thumb => 150 << 20,
+            Size::Thumb => 200 << 20,
             Size::View => 800 << 20,
             Size::Full => 300 << 20,
         }

@@ -6,6 +6,7 @@ mod filming;
 use filming::{Eye, Picture, Place, Saved, Shot, start_saver};
 use crate::action::{Action, Selected, Simulated, Tool, UiState};
 use crate::files;
+use crate::films::{self, Film};
 use crate::log::{EventLog, Level};
 use crate::settings::{Places, Settings};
 use crate::sim;
@@ -117,6 +118,7 @@ enum Done {
 
 enum Message {
     Cameras(Vec<CameraInfo>),
+    Films(Vec<Film>),
     Captured { place: Place, result: Saved },
     Job { id: u64, result: Result<Done, String> },
     Measured { run: u64, file: String, level: Option<Arc<[f32]>> },
@@ -188,6 +190,8 @@ pub struct Engine {
     pub notices: Vec<Notice>,
     pub jobs: Vec<Job>,
 
+    /// On the shelf, as last looked for.
+    pub films: Vec<Film>,
     pub cameras: Vec<CameraInfo>,
     /// To open first, once it is known which there are.
     first_camera: Option<String>,
@@ -195,6 +199,8 @@ pub struct Engine {
     eyes: BTreeMap<u64, Eye>,
     shots: VecDeque<Shot>,
     pub shutter_at: Option<Instant>,
+    /// When the timer takes the next picture, if it is on.
+    pub timer_at: Option<Instant>,
     /// When the last picture was safely in the timeline.
     pub taken_at: Option<Instant>,
     opener: Arc<Cameras>,
@@ -257,11 +263,13 @@ impl Engine {
             log: EventLog::new(Some(&places.data.join("logs"))),
             notices: Vec::new(),
             jobs: Vec::new(),
+            films: Vec::new(),
             cameras: Vec::new(),
             first_camera: camera.or_else(|| settings.camera.clone()),
             eyes: BTreeMap::new(),
             shots: VecDeque::new(),
             shutter_at: None,
+            timer_at: None,
             taken_at: None,
             opener: Arc::default(),
             phones: Vec::new(),
@@ -436,6 +444,7 @@ impl Engine {
             "playing": self.playing(),
             "flipped": self.flipped_to(),
             "retaking": self.retaking(),
+            "timer": self.timer_at.map(|at| at.saturating_duration_since(Instant::now()).as_secs_f64()),
             "plays": self.project.play_span().map(|(a, b)| [a, b]),
             "picked": self.picked.map(|(a, b)| [a, b]),
             "selected": self.selected,
@@ -548,7 +557,28 @@ impl Engine {
                 self.project.remove_angle(angle);
                 self.angle_changed();
             }
-            Action::Capture => return self.capture(),
+            Action::Capture => {
+                let result = self.capture();
+                if result.is_err() {
+                    self.sound_out(sound::failed());
+                }
+                return result;
+            }
+            Action::SetTimer { seconds: None } => self.timer_at = None,
+            Action::SetTimer { seconds: Some(seconds) } => {
+                if !(1.0..=86_400.0).contains(&seconds) {
+                    return Err("The timer goes from 1 second to a day".into());
+                }
+                self.settings.timer = seconds;
+                self.settings_dirty = Some(Instant::now());
+                self.go(self.project.live_at);
+                self.timer_at = Some(Instant::now() + Duration::from_secs_f64(seconds));
+            }
+            Action::SetClick { on } => {
+                self.settings.click = on;
+                self.settings_dirty = Some(Instant::now());
+                self.sound_out(sound::click());
+            }
 
             Action::Goto { pos } => self.go(pos),
             Action::GotoFrame { frame } => {
@@ -875,15 +905,48 @@ impl Engine {
                 }
             }
 
-            Action::NewProject { path } => {
+            Action::ListFilms => {
+                // With what was just done to this one.
+                let _ = self.save_now();
+                let (folder, recent) = (self.places.projects.clone(), self.settings.recent.clone());
+                let (tx, wake) = (self.tx.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(Message::Films(films::find(&folder, &recent)));
+                    wake();
+                });
+            }
+            Action::TrashFilm { path } => {
+                if path == self.dir {
+                    return Err("Open another film first".into());
+                }
+                if !path.join(store::FILE).is_file() {
+                    return Err(format!("{} is not a film", path.display()));
+                }
+                // Another window may be working on it.
+                drop(store::lock(&path)?);
+                let mut trash = trash::TrashContext::new();
+                #[cfg(target_os = "macos")]
+                {
+                    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+                    // The other way asks for the right to control the Finder.
+                    trash.set_delete_method(DeleteMethod::NsFileManager);
+                }
+                trash.delete(&path).map_err(|e| format!("It could not be moved to the Trash: {e}"))?;
+                self.settings.recent.retain(|p| *p != path);
+                self.settings_dirty = Some(Instant::now());
+                self.films.retain(|f| f.path != path);
+                self.notify(Level::Info, "project", "film trashed", format!("{} is in the Trash", folder_name(&path)), None);
+            }
+            Action::NewProject { path, name } => {
                 let path = path.map(|p| files::expand(&p));
                 if let Some(path) = path.as_ref().filter(|p| !is_vacant(p)) {
                     return Err(format!("{} already exists", path.display()));
                 }
                 self.leave_project()?;
                 // Only now, because leaving may have taken a name.
-                let dir = path.unwrap_or_else(|| files::free_path(&self.places.projects, "Untitled"));
-                let name = folder_name(&dir);
+                let wanted = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or("Untitled".into());
+                let dir = path.unwrap_or_else(|| files::free_path(&self.places.projects, &wanted));
+                let name = named(&wanted, &dir);
                 let fps = self.project.fps;
                 self.enter_project(dir, Project { name, fps, per_picture: self.project.per_picture, onion: self.project.onion, ..Default::default() }, None);
             }
@@ -963,7 +1026,7 @@ impl Engine {
 
             Action::SetCaptureKey { key } => {
                 let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
-                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
+                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Z", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
                     .contains(&known.name())
                     || known.name().starts_with("Arrow")
                 {
@@ -1075,6 +1138,7 @@ impl Engine {
         }
         self.watch_cameras();
         self.watch_eyes();
+        self.run_timer();
         self.take_pictures();
         self.advance();
         self.even_out();
@@ -1095,14 +1159,20 @@ impl Engine {
         }
         let undone = self.undo.len();
         self.notices.retain(|n| n.undo.is_none_or(|at| at == undone));
-        let brief = |n: &Notice| n.level == Level::Info && n.path.is_none() && n.undo.is_none();
-        self.notices.retain(|n| n.at.elapsed() < Duration::from_secs(if brief(n) { 4 } else { 12 }));
+        // Whoever exports a long film is elsewhere when it is done, and wants to know where it is.
+        let stays = |n: &Notice| match (n.level, &n.path, n.undo) {
+            (_, Some(_), _) => 3600,
+            (Level::Info, None, None) => 4,
+            _ => 12,
+        };
+        self.notices.retain(|n| n.at.elapsed() < Duration::from_secs(stays(n)));
         self.log.tick();
     }
 
     fn receive(&mut self, message: Message) {
         match message {
             Message::Cameras(list) => self.found_cameras(list),
+            Message::Films(films) => self.films = films,
             Message::Measured { run, file, level } => {
                 if run == self.evening.run {
                     self.evening.measuring.remove(&file);
@@ -1485,6 +1555,25 @@ impl Engine {
         Value::Object(words.collect())
     }
 
+    /// Lets a noise of the app itself be heard, unless the film is playing or that is not wanted.
+    fn sound_out(&self, samples: Vec<i16>) {
+        if !self.settings.click || self.playing() {
+            return;
+        }
+        let seconds = samples.len() as f64 / stopenmotion_sound::RATE as f64;
+        let clip = Clip {
+            samples: samples.into(),
+            start: 0.0,
+            end: seconds,
+            from: 0.0,
+            loop_start: 0.0,
+            loop_end: None,
+            speed: 1.0,
+            volume: 1.0,
+        };
+        self.player.blip(vec![clip], 0.0, seconds);
+    }
+
     // ---- Playback ----
 
     fn play(&mut self) -> Outcome {
@@ -1718,6 +1807,7 @@ impl Engine {
         self.picked = None;
         self.selected = Selected::None;
         self.tool = Tool::Select;
+        self.timer_at = None;
         (self.undo, self.redo, self.undo_key) = (Vec::new(), Vec::new(), None);
         self.dirty = None;
         self.log.add(Level::Info, "project", "project opened", json!({ "dir": self.dir }));
@@ -1751,9 +1841,7 @@ impl Engine {
         if self.on_disk {
             self.remember();
         }
-        // With the number that keeps it apart from another of the same name.
-        let folder = folder_name(&self.dir);
-        self.project.name = if folder == files::safe_name(name) { name.to_owned() } else { folder };
+        self.project.name = named(name, &self.dir);
         self.changed();
         Ok(())
     }
@@ -2093,6 +2181,13 @@ fn is_vacant(path: &Path) -> bool {
 
 fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The name for a film in this folder: as it was typed, or with the number that keeps it apart from
+/// another film of the same name.
+fn named(typed: &str, dir: &Path) -> String {
+    let folder = folder_name(dir);
+    if folder == files::safe_name(typed) { typed.to_owned() } else { folder }
 }
 
 pub fn count(n: usize, one: &str, many: &str) -> String {

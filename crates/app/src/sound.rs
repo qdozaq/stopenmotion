@@ -97,6 +97,41 @@ pub fn mixed(clips: &[stopenmotion_sound::Clip], at: f64, seconds: f64) -> Vec<i
     heard.iter().map(|s| (s / loudest * f32::from(i16::MAX)) as i16).collect()
 }
 
+/// The sound of a shutter: two soft clicks.
+pub fn click() -> Vec<i16> {
+    let rate = stopenmotion_sound::RATE as usize;
+    let mut noise = 1_u32;
+    let clicks = [(0, 0.5), (rate * 45 / 1000, 0.35)];
+    (0..rate * 80 / 1000)
+        .map(|i| {
+            // A xorshift generator is random enough for a noise.
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let hiss = noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            let loud: f32 = clicks
+                .iter()
+                .filter(|(at, _)| i >= *at)
+                .map(|(at, loud)| loud * (-((i - at) as f32) / (rate as f32 * 0.004)).exp())
+                .sum();
+            (hiss * loud * 12_000.0) as i16
+        })
+        .collect()
+}
+
+/// Two low notes: nothing was taken. Unlike the click, as one may not be looking.
+pub fn failed() -> Vec<i16> {
+    let rate = stopenmotion_sound::RATE as f32;
+    let note = |hertz: f32| {
+        let length = (rate * 0.16) as usize;
+        (0..length).map(move |i| {
+            let swell = (i as f32 / length as f32 * std::f32::consts::PI).sin();
+            ((i as f32 / rate * hertz * std::f32::consts::TAU).sin() * swell * 11_000.0) as i16
+        })
+    };
+    note(330.0).chain(note(220.0)).collect()
+}
+
 /// Samples at the rate speech recognition takes: a third of ours.
 pub fn for_speech(samples: &[i16]) -> Vec<f32> {
     const { assert!(stopenmotion_sound::RATE == 3 * stopenmotion_speech::RATE) };

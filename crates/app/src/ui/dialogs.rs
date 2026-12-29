@@ -2,6 +2,8 @@
 
 use super::theme::{ACCENT, LIVE, WEAK, primary_button};
 use super::cameras::Connect;
+use super::films::{self, Wish};
+use crate::images::Images;
 use super::inspector::{speech_download, speech_model};
 use super::{Actions, reveal};
 use crate::action::{Action, Dialog, UiState};
@@ -22,6 +24,8 @@ pub struct Dialogs {
     cameras: Connect,
     /// The angle to rename, or None for the project, and the new name.
     rename: Option<(Option<u64>, String)>,
+    /// Of the film about to be begun.
+    new_name: Option<String>,
     waiting_for_key: bool,
     /// Files dropped on the window, for the reference dialog about to open.
     offered: Vec<PathBuf>,
@@ -120,7 +124,7 @@ impl Export {
 }
 
 impl Dialogs {
-    pub fn show(&mut self, ctx: &Context, engine: &Engine, headless: bool, out: &mut Actions) {
+    pub fn show(&mut self, ctx: &Context, engine: &Engine, images: &mut Images, headless: bool, out: &mut Actions) {
         let open = engine.ui.dialog;
         if matches!(open, Some(Dialog::ImportOverlay | Dialog::AddSound)) && !self.offered.is_empty() {
             if self.open != open {
@@ -136,14 +140,33 @@ impl Dialogs {
                 Some(Dialog::Export) => self.prepare_export(engine),
                 Some(Dialog::ImportOverlay | Dialog::AddSound) => self.reference = Reference::new(engine),
                 Some(Dialog::Cameras) => self.cameras = Connect::default(),
+                Some(Dialog::Films) => out.push(Action::ListFilms),
+                Some(Dialog::NewFilm) => {
+                    let free = files::free_path(&engine.places.projects, "Untitled");
+                    self.new_name = Some(free.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                }
                 _ => {}
             }
         }
         let mut close = false;
         if let Some(dialog) = open {
             let shown = modal(ctx, ("dialog", dialog as u8), |ui| {
-                ui.set_width(430.0);
+                let shelf = (ctx.content_rect().width() - 90.0).min(1050.0);
+                ui.set_width(if dialog == Dialog::Films { shelf } else { 430.0 });
                 match dialog {
+                    Dialog::Films => match films::show(ui, engine, images, out) {
+                        None => false,
+                        Some(Wish::Close) => true,
+                        Some(Wish::New) => {
+                            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::NewFilm), ..engine.ui.clone() } });
+                            false
+                        }
+                        Some(Wish::Browse) => {
+                            self.pick_project(headless, out);
+                            true
+                        }
+                    },
+                    Dialog::NewFilm => self.new_film(ui, engine, out),
                     Dialog::Export => self.export(ui, engine, headless, out),
                     Dialog::ImportOverlay => self.reference(ui, engine, headless, false, out),
                     Dialog::AddSound => self.reference(ui, engine, headless, true, out),
@@ -163,6 +186,21 @@ impl Dialogs {
             out.push(Action::Ui { ui: UiState { dialog: None, ..engine.ui.clone() } });
         }
         self.show_rename(ctx, out);
+    }
+
+    /// Asks for a name first: a shelf of films called Untitled helps nobody. Enter is enough.
+    fn new_film(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
+        let name = self.new_name.get_or_insert_default();
+        ui.heading("New film");
+        ui.weak(format!("{} is saved. You find it under Films.", engine.project.name));
+        ui.add_space(6.0);
+        ui.label("What is it called?");
+        let entered = name_box(ui, name, "Film name");
+        let go = if entered { Some(true) } else { buttons(ui, "Start", !name.trim().is_empty()) };
+        if go == Some(true) {
+            out.push(Action::NewProject { path: None, name: Some(name.clone()) });
+        }
+        go.is_some()
     }
 
     fn prepare_export(&mut self, engine: &Engine) {
@@ -483,6 +521,10 @@ impl Dialogs {
                 self.waiting_for_key = !self.waiting_for_key;
             }
         });
+        let mut click = engine.settings.click;
+        if ui.checkbox(&mut click, "Click when a picture is taken").on_hover_text("And two low notes when it was not").changed() {
+            out.push(Action::SetClick { on: click });
+        }
         ui.add_space(8.0);
         ui.strong("Other keys");
         let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
@@ -519,7 +561,7 @@ impl Dialogs {
         ui.weak(speech_download(engine).unwrap_or_else(|| "Runs on this computer. Your sounds are not sent anywhere.".into()));
         ui.add_space(8.0);
         ui.strong("Folders");
-        for (name, path) in [("New projects", &engine.places.projects), ("Settings and logs", &engine.places.data)] {
+        for (name, path) in [("Your films", &engine.places.projects), ("Settings and logs", &engine.places.data)] {
             ui.horizontal(|ui| {
                 ui.label(name);
                 ui.weak(short(path));
@@ -580,16 +622,12 @@ impl Dialogs {
         let Some((angle, name)) = &mut self.rename else { return };
         let (title, label) = match angle {
             Some(_) => ("Rename angle", "Angle name"),
-            None => ("Rename project", "Project name"),
+            None => ("Rename film", "Film name"),
         };
         let shown = modal(ctx, "rename", |ui| {
             ui.set_width(320.0);
             ui.heading(title);
-            let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).accessible_name(label);
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !name.trim().is_empty();
-            if !field.has_focus() && !entered {
-                field.request_focus();
-            }
+            let entered = name_box(ui, name, label);
             if entered { Some(true) } else { buttons(ui, "Rename", !name.trim().is_empty()) }
         });
         match shown.inner {
@@ -617,7 +655,7 @@ impl Dialogs {
     }
 
     pub fn pick_project(&self, headless: bool, out: &mut Actions) {
-        if let Some(path) = pick(headless, |d| d.set_title("Open a project folder").pick_folder()) {
+        if let Some(path) = pick(headless, |d| d.set_title("Open the folder of a film").pick_folder()) {
             out.push(Action::OpenProject { path });
         }
     }
@@ -636,6 +674,21 @@ fn pick<T>(headless: bool, run: impl FnOnce(rfd::FileDialog) -> Option<T>) -> Op
         return None;
     }
     run(rfd::FileDialog::new())
+}
+
+/// A field for a name, with all of it selected so that typing replaces it. True on Enter.
+fn name_box(ui: &mut Ui, name: &mut String, label: &str) -> bool {
+    let shown = egui::TextEdit::singleline(name).desired_width(f32::INFINITY).char_limit(80).show(ui);
+    let field = shown.response.response.accessible_name(label);
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !name.trim().is_empty();
+    if !field.has_focus() && !entered {
+        field.request_focus();
+        let mut state = shown.state;
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()));
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), field.id);
+    }
+    entered
 }
 
 /// Cancel and the main button. Some(true) = go, Some(false) = cancel.

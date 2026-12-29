@@ -588,6 +588,14 @@ pub fn paint_fitted(painter: &Painter, texture: &TextureHandle, rect: Rect, tint
     painter.image(texture.id(), Rect::from_center_size(rect.center(), size), uv, tint);
 }
 
+/// Paints the middle of a picture so that it fills `rect`.
+pub fn paint_cover(painter: &Painter, texture: &TextureHandle, rect: Rect, radius: f32) {
+    let part = rect.aspect_ratio() / texture.aspect_ratio();
+    let size = if part < 1.0 { vec2(part, 1.0) } else { vec2(1.0, 1.0 / part) };
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), size);
+    painter.add(eframe::egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture.id(), uv));
+}
+
 fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Images) {
     let p = &engine.project;
     // While a picture is taken again, the old one is what to line up with, and only that.

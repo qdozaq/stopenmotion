@@ -7,6 +7,7 @@ pub mod action;
 pub mod control;
 pub mod engine;
 pub mod files;
+pub mod films;
 pub mod headless;
 pub mod images;
 pub mod log;

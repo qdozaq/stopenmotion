@@ -4601,6 +4601,7 @@ dependencies = [
  "stopenmotion-speech",
  "tempfile",
  "tiny_http",
+ "trash",
 ]
 
 [[package]]
@@ -5067,6 +5068,18 @@ name = "transcribe-cpp-types"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
+
+[[package]]
+name = "trash"
+version = "5.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e1720ba5e47e99caccf9c4ffa27fff6721ef3739be724bca9f1cff22e6a4e79"
+dependencies = [
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "windows",
+]
 
 [[package]]
 name = "tree_magic_mini"
