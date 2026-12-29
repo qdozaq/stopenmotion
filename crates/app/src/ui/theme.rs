@@ -44,6 +44,7 @@ pub fn apply(ctx: &egui::Context) {
         s.interact_size.y = 24.0;
         s.slider_width = 118.0;
         s.combo_height = 340.0;
+        s.tooltip_width = 270.0;
         s.window_margin = Margin::same(16);
         s.menu_margin = Margin::same(6);
         // A plain mouse wheel should scroll the timeline.

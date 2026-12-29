@@ -697,6 +697,36 @@ fn the_brightness_number_never_moves_the_panel() {
 }
 
 #[test]
+fn every_slider_explains_itself() {
+    let app = App::start();
+    let line = json!({ "id": 0, "anchors": [{ "p": [0.2, 0.5] }, { "p": [1.0, 0.5] }] });
+    let state = app.post("/simulate", json!({ "frames": 4, "overlay_frames": 24, "pos": 3 }));
+    let overlay = state["project"]["overlays"][0]["id"].clone();
+    let explains = |name: &str, words: &str| {
+        app.input(json!([{ "move": [5, 5] }]));
+        let ui = app.get("/ui");
+        let r = ui.as_array().unwrap().iter().find(|e| e["label"] == name).unwrap_or_else(|| panic!("no {name}"));
+        let r: [f64; 4] = serde_json::from_value(r["rect"].clone()).unwrap();
+        app.input(json!({ "move": [r[0] + 10.0, (r[1] + r[3]) / 2.0] }));
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while !app.get("/ui").to_string().contains(words) {
+            assert!(Instant::now() < give_up, "{name} does not say {words:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    app.act(json!({ "type": "set_onion", "onion": { "before": 2, "opacity": 0.4, "falloff": 0.5 } }));
+    explains("Frames before", "How many earlier frames");
+    explains("Frames after", "How many later frames");
+    explains("Onion opacity", "How strongly the nearest frame");
+    explains("Onion falloff", "from the nearest: 40%, 20%");
+    explains("Timeline zoom", "How wide each frame is");
+    app.act(json!({ "type": "select", "item": { "overlay": overlay } }));
+    explains("Reference opacity", "never part of an export");
+    app.act(json!({ "type": "put_guide", "guide": line }));
+    explains("Mark size", "now 5% of the height");
+}
+
+#[test]
 fn passing_over_a_point_does_not_pick_it() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 2 }));

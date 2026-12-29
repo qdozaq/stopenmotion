@@ -363,7 +363,10 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.label("Speed");
         let mut fps = project.fps;
         let field = DragValue::new(&mut fps).range(MIN_FPS..=MAX_FPS).speed(0.1).max_decimals(3).suffix(" fps").update_while_editing(false);
-        if ui.add(field).on_hover_text("Frames per second. Drag, or click to type.").accessible_name("Speed").changed() {
+        if ui.add(field).on_hover_text(
+            "How many of your frames play per second, from 1 to 60. Fewer looks choppier and needs fewer \
+             pictures; 12 is common for stop motion. Drag, or click to type.",
+        ).accessible_name("Speed").changed() {
             out.push(Action::SetFps { fps });
         }
         for preset in [8.0, 12.0, 15.0, 24.0] {
@@ -413,7 +416,9 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let mut zoom = engine.ui.timeline_zoom;
         ui.spacing_mut().slider_width = 90.0;
         let slider = egui::Slider::new(&mut zoom, 6.0..=240.0).logarithmic(true).show_value(false);
-        if ui.add(slider).on_hover_text("Size of the frames below").accessible_name("Timeline zoom").changed() {
+        let tip = "How wide each frame is in the timeline. Left fits more of the film, right shows each \
+                   picture larger. This only changes the view, not the speed.";
+        if ui.add(slider).on_hover_text(tip).accessible_name("Timeline zoom").changed() {
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
         ui.separator();

@@ -11,7 +11,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use stopenmotion_core::guide::MAX_TICKS;
 use stopenmotion_core::pt::pt;
-use stopenmotion_core::{Easing, Guide, Overlay, Slot, Timing};
+use stopenmotion_core::{Easing, Guide, Onion, Overlay, Slot, Timing};
 
 const LABEL: f32 = 78.0;
 
@@ -29,10 +29,17 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     });
 }
 
-/// A labelled row. The label also names the control for screen readers.
 fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    tipped_row(ui, label, "", |ui, _| add(ui));
+}
+
+/// A labelled row. Hovering the label shows `tip`, which `add` gets to put on the control as well.
+fn tipped_row(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui, &str)) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(LABEL, 22.0), Sense::hover());
+        let (rect, name) = ui.allocate_exact_size(vec2(LABEL, 22.0), Sense::hover());
+        if !tip.is_empty() {
+            name.on_hover_text(tip);
+        }
         ui.painter().text(
             rect.left_center(),
             egui::Align2::LEFT_CENTER,
@@ -40,7 +47,7 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
             egui::TextStyle::Body.resolve(ui.style()),
             WEAK,
         );
-        add(ui);
+        add(ui, tip);
     });
 }
 
@@ -63,27 +70,47 @@ fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         }
     });
     ui.add_enabled_ui(o.enabled, |ui| {
-        row(ui, "Before", |ui| {
-            ui.add(Slider::new(&mut o.before, 0..=10)).accessible_name("Frames before");
+        let tip = "How many earlier frames to show through the picture, up to 10. On the live view \
+                   these are the frames just before the one you are about to take. 0 shows none.";
+        tipped_row(ui, "Before", tip, |ui, tip| {
+            ui.add(Slider::new(&mut o.before, 0..=10)).on_hover_text(tip).accessible_name("Frames before");
         });
-        row(ui, "After", |ui| {
-            ui.add(Slider::new(&mut o.after, 0..=10)).accessible_name("Frames after");
+        let tip = "How many later frames to show through the picture, up to 10. On the live view \
+                   there are only later frames when you take pictures in the middle of the film.";
+        tipped_row(ui, "After", tip, |ui, tip| {
+            ui.add(Slider::new(&mut o.after, 0..=10)).on_hover_text(tip).accessible_name("Frames after");
         });
-        row(ui, "Opacity", |ui| {
-            ui.add(percent(&mut o.opacity)).accessible_name("Onion opacity");
+        let tip = "How strongly the nearest frame shows through. At 0% you see none of it, at 100% \
+                   it hides the picture. Frames further away are fainter, as set by the falloff.";
+        tipped_row(ui, "Opacity", tip, |ui, tip| {
+            ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Onion opacity");
         });
-        row(ui, "Falloff", |ui| {
-            ui.add(percent(&mut o.falloff))
-                .on_hover_text("How much fainter each further frame is than the one before it")
-                .accessible_name("Onion falloff");
+        let tip = falloff_tip(&o);
+        tipped_row(ui, "Falloff", &tip, |ui, tip| {
+            ui.add(percent(&mut o.falloff)).on_hover_text(tip).accessible_name("Onion falloff");
         });
-        row(ui, "Colour", |ui| {
-            ui.checkbox(&mut o.tint, "Red before, blue after");
+        let tip = "Colours the frames that show through, so you can tell earlier ones from later ones.";
+        tipped_row(ui, "Colour", tip, |ui, tip| {
+            ui.checkbox(&mut o.tint, "Red before, blue after").on_hover_text(tip);
         });
     });
     if o != engine.project.onion {
         out.push(Action::SetOnion { onion: o });
     }
+}
+
+fn falloff_tip(o: &Onion) -> String {
+    let mut tip = "How much fainter each frame is than the one before it, going away from the current \
+                   frame. At 0% all are equally strong, at 100% only the nearest one shows."
+        .to_owned();
+    let shown = o.before.max(o.after);
+    if shown > 1 {
+        let strengths: Vec<_> =
+            (1..=shown.min(5)).map(|d| format!("{:.0}%", o.opacity_at(d) * 100.0)).collect();
+        let more = if shown > 5 { ", …" } else { "" };
+        tip += &format!("\n\nNow, from the nearest: {}{more}", strengths.join(", "));
+    }
+    tip
 }
 
 /// Always one line high: it changes with every frame during playback.
@@ -200,9 +227,11 @@ fn name_field(ui: &mut Ui, name: &mut String) {
 
 fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
     name_field(ui, &mut g.name);
-    row(ui, "Marks", |ui| {
+    let tip = "How many pictures the movement takes: one mark for each, both ends included. More \
+               marks make it slower. The time next to it is at the current speed.";
+    tipped_row(ui, "Marks", tip, |ui, tip| {
         ui.add(DragValue::new(&mut g.ticks).range(2..=MAX_TICKS).speed(0.2))
-            .on_hover_text("One mark for each picture, both ends included")
+            .on_hover_text(tip)
             .accessible_name("Marks");
         let seconds = g.ticks as f64 / engine.project.fps;
         ui.weak(format!("{seconds:.2} s"));
@@ -219,11 +248,13 @@ fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
         });
     });
     curve_editor(ui, &mut g.easing);
-    row(ui, "First mark", |ui| {
+    let tip = "The frame the first mark belongs to; each later mark is one frame on. The mark for \
+               the frame you are on is highlighted.";
+    tipped_row(ui, "First mark", tip, |ui, tip| {
         let mut frame = g.start + 1;
         if ui
             .add(DragValue::new(&mut frame).speed(0.2).prefix("frame "))
-            .on_hover_text("The frame the movement starts at. The mark for the current frame is highlighted.")
+            .on_hover_text(tip)
             .accessible_name("First mark")
             .changed()
         {
@@ -233,8 +264,15 @@ fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
             g.start = engine.project.time_of(engine.slot()) as i64;
         }
     });
-    row(ui, "Mark size", |ui| {
-        ui.add(Slider::new(&mut g.tick_length, 0.01..=0.3).show_value(false)).accessible_name("Mark size");
+    let tip = format!(
+        "How long the marks across the path are, now {:.0}% of the height of the picture. This only \
+         changes how they look, not where they are.",
+        g.tick_length * 100.0
+    );
+    tipped_row(ui, "Mark size", &tip, |ui, tip| {
+        ui.add(Slider::new(&mut g.tick_length, 0.01..=0.3).show_value(false))
+            .on_hover_text(tip)
+            .accessible_name("Mark size");
     });
     row(ui, "Colour", |ui| {
         ui.color_edit_button_srgb(&mut g.color);
@@ -322,14 +360,22 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
 fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
     let fps = engine.project.fps;
     name_field(ui, &mut o.name);
-    row(ui, "Opacity", |ui| {
-        ui.add(percent(&mut o.opacity)).accessible_name("Reference opacity");
+    let tip = "How strongly the reference shows over the picture. At 0% you see none of it, at 100% \
+               it hides the picture. It is never part of an export.";
+    tipped_row(ui, "Opacity", tip, |ui, tip| {
+        ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Reference opacity");
     });
-    row(ui, "Position", |ui| {
-        ui.add(DragValue::new(&mut o.center.x).speed(0.002).max_decimals(3).prefix("x ")).accessible_name("Position x");
-        ui.add(DragValue::new(&mut o.center.y).speed(0.002).max_decimals(3).prefix("y ")).accessible_name("Position y");
+    let tip = "Where the middle of the reference is, counted in picture heights from the top left \
+               corner: y 0.5 is halfway down. You can also drag it in the picture.";
+    tipped_row(ui, "Position", tip, |ui, tip| {
+        for (value, prefix, name) in [(&mut o.center.x, "x ", "Position x"), (&mut o.center.y, "y ", "Position y")] {
+            let field = DragValue::new(value).speed(0.002).max_decimals(3).prefix(prefix);
+            ui.add(field).on_hover_text(tip).accessible_name(name);
+        }
     });
-    row(ui, "Scale", |ui| {
+    let tip = "Width (x) and height (y) of the reference. At 100% it just fits inside the picture. \
+               You can also drag a corner in the picture; hold Alt to scale x and y separately.";
+    tipped_row(ui, "Scale", tip, |ui, tip| {
         for (value, prefix, name) in [(&mut o.scale.x, "x ", "Scale x"), (&mut o.scale.y, "y ", "Scale y")] {
             let field = DragValue::new(value)
                 .range(0.02..=50.0)
@@ -338,19 +384,26 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                 .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
             ui.add(field)
-                .on_hover_text("Or drag a corner in the picture. Hold Alt to scale x and y separately.")
+                .on_hover_text(tip)
                 .accessible_name(name);
         }
     });
-    row(ui, "Rotation", |ui| {
-        ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°")).accessible_name("Rotation");
+    let tip = "How far the reference is turned clockwise, in degrees. You can also drag the round \
+               handle in the picture; hold Shift to turn in steps of 15°.";
+    tipped_row(ui, "Rotation", tip, |ui, tip| {
+        ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
+            .on_hover_text(tip)
+            .accessible_name("Rotation");
         if ui.small_button("Reset placement").clicked() {
             (o.center, o.scale, o.rotation) = (pt(engine.project.aspect() / 2.0, 0.5), pt(1.0, 1.0), 0.0);
         }
     });
-    row(ui, "Starts at", |ui| {
+    let tip = "The frame of your film that shows the start of the clip. Below 1, the clip is already \
+               under way when your film begins.";
+    tipped_row(ui, "Starts at", tip, |ui, tip| {
         let mut frame = o.start + 1;
-        if ui.add(DragValue::new(&mut frame).speed(0.2).prefix("frame ")).accessible_name("Starts at").changed() {
+        let field = DragValue::new(&mut frame).speed(0.2).prefix("frame ");
+        if ui.add(field).on_hover_text(tip).accessible_name("Starts at").changed() {
             o.start = frame - 1;
         }
         if ui.small_button("Now").on_hover_text("Start at the current frame").clicked() {
@@ -377,7 +430,14 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
                 o.timing = Timing::PerFrame { step: 1.0 };
             }
         });
-        row(ui, "Rate", |ui| match &mut o.timing {
+        let tip = match o.timing {
+            Timing::RealTime { .. } => "How fast the clip plays. 100% is its own speed, 50% is half as fast, 200% twice.",
+            Timing::PerFrame { .. } => {
+                "How many frames the clip moves on for each frame of yours. 1 shows every frame, 2 every \
+                 other one, and 0.5 shows each one twice."
+            }
+        };
+        tipped_row(ui, "Rate", tip, |ui, tip| match &mut o.timing {
             Timing::RealTime { speed } => {
                 let field = DragValue::new(speed)
                     .range(0.001..=1000.0)
@@ -385,19 +445,26 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
                     .update_while_editing(false)
                     .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                     .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
-                ui.add(field).on_hover_text("100% is the clip's own speed").accessible_name("Playback rate");
+                ui.add(field).on_hover_text(tip).accessible_name("Playback rate");
                 ui.weak("of its speed");
             }
             Timing::PerFrame { step } => {
-                ui.add(DragValue::new(step).range(0.001..=1000.0).speed(0.02).max_decimals(2).update_while_editing(false)).accessible_name("Playback rate");
+                let field = DragValue::new(step)
+                    .range(0.001..=1000.0)
+                    .speed(0.02)
+                    .max_decimals(2)
+                    .update_while_editing(false);
+                ui.add(field).on_hover_text(tip).accessible_name("Playback rate");
                 ui.weak("of its frames each");
             }
         });
-        row(ui, "Lasts", |ui| {
+        let tip = "How many frames of your film the clip lasts. Change it to stretch or squeeze the clip; \
+                   the rate above follows.";
+        tipped_row(ui, "Lasts", tip, |ui, tip| {
             let mut frames = o.duration(fps);
             if ui
                 .add(DragValue::new(&mut frames).range(1..=100_000).speed(0.3).suffix(" frames").update_while_editing(false))
-                .on_hover_text("Set this to stretch or squeeze the clip")
+                .on_hover_text(tip)
                 .accessible_name("Lasts")
                 .changed()
             {
@@ -407,8 +474,12 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
         row(ui, "Loop", |ui| {
             ui.checkbox(&mut o.looped, "Start over at the end");
         });
-        row(ui, "Clip fps", |ui| {
-            ui.add(DragValue::new(&mut o.fps).range(0.1..=240.0).speed(0.1).max_decimals(3)).accessible_name("Clip fps");
+        let tip = "How many frames per second the clip was made at, read from the file. Change it only \
+                   if that is wrong. Real time goes by it to work out the clip's own speed.";
+        tipped_row(ui, "Clip fps", tip, |ui, tip| {
+            ui.add(DragValue::new(&mut o.fps).range(0.1..=240.0).speed(0.1).max_decimals(3))
+                .on_hover_text(tip)
+                .accessible_name("Clip fps");
             ui.weak(format!("{} frames", o.count));
         });
     }
