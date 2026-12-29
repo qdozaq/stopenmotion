@@ -172,7 +172,7 @@ impl Clips {
             // It is there from the start, or the picture would shrink with the first sound.
             let place = Rect::from_x_y_ranges(ui.clip_rect().x_range(), area.y_range()).shrink2(vec2(12.0, 6.0));
             ui.painter().rect_stroke(place, 6.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-            let text = "Drop a sound here, or a video to animate after";
+            let text = "Drop audio or reference video here";
             ui.painter().text(place.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme::WEAK.gamma_multiply(0.8));
             return;
         }
@@ -315,11 +315,11 @@ impl Clips {
             let cut = |ui: &mut Ui, text: String, at: usize| {
                 ui.add_enabled(inside(at), egui::Button::new(format!("{}  {text}", icon::SCISSORS))).clicked()
             };
-            if cut(ui, format!("Cut here, at frame {}", at + 1), at) {
+            if cut(ui, format!("Split at frame {}", at + 1), at) {
                 out.push(Action::CutOverlay { id: Some(id), at: Some(at) });
             }
             let playhead = project.time_of(engine.slot());
-            if playhead != at && cut(ui, format!("Cut at the playhead, frame {}", playhead + 1), playhead) {
+            if playhead != at && cut(ui, format!("Split at playhead, frame {}", playhead + 1), playhead) {
                 out.push(Action::CutOverlay { id: Some(id), at: Some(playhead) });
             }
             let start = egui::Button::new(format!("Move its start to frame {}", playhead + 1));
@@ -364,8 +364,7 @@ fn describe(clip: &Overlay, fps: f64, said: Option<(String, f64)>) -> String {
     let help = if clip.locked {
         "Locked. Right-click to unlock it."
     } else {
-        "Drag it to move it, also to another row: the top row is in front. Drag an end to show more or \
-         less of it. C cuts it at the playhead."
+        "Drag to move, also between rows (the top row is in front). Drag an end to trim. C splits at the playhead."
     };
     let said = said.map_or(String::new(), |(word, start)| {
         format!("“{word}” starts at frame {}\n\n", start.floor() as i64 + 1)
@@ -478,7 +477,7 @@ fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
         let mark = match (clip.locked, shown) {
             (true, _) => format!("{}  ", icon::LOCK_SIMPLE),
             (_, false) => format!("{}  ", if clip.is_sound() { icon::SPEAKER_SLASH } else { icon::EYE_SLASH }),
-            _ if engine.finding_words(clip) => "Finding words in ".to_owned(),
+            _ if engine.finding_words(clip) => "Transcribing ".to_owned(),
             _ => String::new(),
         };
         // Stays in sight while part of the clip does.

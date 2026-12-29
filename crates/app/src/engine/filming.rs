@@ -279,7 +279,7 @@ impl Engine {
         self.forget_look();
         for part in self.shots.iter_mut().filter_map(|s| s.parts.get_mut(&angle)) {
             if matches!(part, Part::Wanted) {
-                *part = Part::Failed("The camera was changed before it took the picture.".into());
+                *part = Part::Failed("The camera was changed before it captured.".into());
             }
         }
         let simulated = CameraInfo::simulated_dslr();
@@ -394,7 +394,7 @@ impl Engine {
             return Err(match self.project.angles.len() {
                 0 => problem,
                 _ => format!(
-                    "Nothing was taken, because {} is not ready. {problem} To go on without it, set its camera to No camera.",
+                    "Nothing was captured: {} is not ready. {problem} To continue without it, set its camera to No camera.",
                     self.project.angle_name(angle),
                 ),
             });
@@ -465,7 +465,7 @@ impl Engine {
             } else if eye.taken_at.map_or(shot.began, |at| at.max(shot.began)).elapsed() > CAPTURE_TIMEOUT {
                 for part in self.shots.iter_mut().filter_map(|s| s.parts.get_mut(angle)) {
                     if matches!(part, Part::Wanted) {
-                        *part = Part::Failed("The camera stopped sending pictures.".into());
+                        *part = Part::Failed("The camera stopped sending images.".into());
                     }
                 }
             }
@@ -520,7 +520,7 @@ impl Engine {
                 }
             } else if shot.epoch != self.epoch {
                 let files: Vec<String> = taken.into_values().map(|f| format!("frames/{f}")).collect();
-                let text = format!("A picture was saved too late for its project. It is there as {}.", files.join(", "));
+                let text = format!("A frame was saved too late for its project. The file is {}.", files.join(", "));
                 self.notify(Level::Warn, "camera", "picture late", text, None);
             } else {
                 self.add_shot(taken, sizes, failed, shot.retake);
@@ -559,18 +559,18 @@ impl Engine {
             at
         };
         self.deed = Some(match old {
-            Some(_) => Deed { good: true, at: Instant::now(), text: format!("Picture {} replaced", self.project.pictures_before(at + 1)), more: String::new() },
+            Some(_) => Deed { good: true, at: Instant::now(), text: format!("Frame {} replaced", at + 1), more: String::new() },
             None if !taken.contains_key(&self.project.view) => Deed {
                 good: true,
                 at: Instant::now(),
-                text: "Taken".into(),
+                text: "Captured".into(),
                 more: format!("with {} only", taken.keys().map(|a| self.project.angle_name(*a)).collect::<Vec<_>>().join(", ")),
             },
             None => Deed {
                 good: true,
                 at: Instant::now(),
-                text: "Taken".into(),
-                more: format!("{} so far", count(self.project.picture_count(), "picture", "pictures")),
+                text: "Captured".into(),
+                more: format!("frame {}", at + 1),
             },
         });
         self.taken_at = Some(Instant::now());
@@ -588,7 +588,7 @@ impl Engine {
         for (angle, why) in failed {
             let name = self.project.angle_name(angle);
             let text = format!(
-                "Picture {} has no new one from {name}. {why} Before you move anything, go to it and press T to take it again.",
+                "Frame {} is missing {name}. {why} Retake it (T) before you move anything.",
                 self.project.pictures_before(at + 1),
             );
             self.notify(Level::Error, "camera", "angle missing", text, None);
@@ -620,7 +620,7 @@ impl Engine {
         let camera = camera.filter(|id| id != "none");
         self.check_unused(u64::MAX, camera.as_deref())?;
         if self.project.angles.len() + 1 >= stopenmotion_core::angles::MAX_ANGLES {
-            return Err(format!("A film can have at most {} angles", stopenmotion_core::angles::MAX_ANGLES));
+            return Err(format!("A project can have at most {} angles", stopenmotion_core::angles::MAX_ANGLES));
         }
         self.edit("add angle");
         let (view, off) = (self.project.view, camera.is_none());
@@ -672,7 +672,7 @@ pub(super) fn start_saver(tx: Sender<Message>, wake: Wake) -> Sender<(Place, Pic
             let result = match picture {
                 Picture::Live(f) => files::save_capture(&place.dir, f.width, f.height, &f.rgba)
                     .map(|file| (file, None))
-                    .map_err(|e| format!("The picture could not be saved: {e}.")),
+                    .map_err(|e| format!("The frame could not be saved: {e}.")),
                 Picture::Jpeg(jpeg) => files::save_photo(&place.dir, &jpeg).map(|(file, size)| (file, Some(size))),
             };
             if tx.send(Message::Captured { place, result }).is_err() {

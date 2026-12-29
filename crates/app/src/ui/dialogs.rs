@@ -143,7 +143,7 @@ impl Export {
 impl Dialogs {
     pub fn show(&mut self, ctx: &Context, engine: &Engine, images: &mut Images, headless: bool, out: &mut Actions) {
         let open = engine.ui.dialog;
-        if matches!(open, Some(Dialog::ImportOverlay | Dialog::AddSound)) && !self.offered.is_empty() {
+        if matches!(open, Some(Dialog::ImportOverlay)) && !self.offered.is_empty() {
             if self.open != open {
                 self.reference = Reference::new(engine);
             }
@@ -155,7 +155,7 @@ impl Dialogs {
             self.waiting_for_key = false;
             match open {
                 Some(Dialog::Export) => self.prepare_export(engine),
-                Some(Dialog::ImportOverlay | Dialog::AddSound) => self.reference = Reference::new(engine),
+                Some(Dialog::ImportOverlay) => self.reference = Reference::new(engine),
                 Some(Dialog::Cameras) => self.cameras = Connect::default(),
                 Some(Dialog::Films) => {
                     ctx.data_mut(|d| d.remove::<PathBuf>(films::to_trash()));
@@ -196,8 +196,7 @@ impl Dialogs {
                     Dialog::TakenOut => taken_out(ui, engine, images, out),
                     Dialog::NewFilm => self.new_film(ui, engine, out),
                     Dialog::Export => self.export(ui, engine, images, headless, out),
-                    Dialog::ImportOverlay => self.reference(ui, engine, headless, false, out),
-                    Dialog::AddSound => self.reference(ui, engine, headless, true, out),
+                    Dialog::ImportOverlay => self.reference(ui, engine, headless, out),
                     Dialog::Cameras => self.cameras.show(ui, engine, out),
                     Dialog::Settings => {
                         // Taller than the smallest window.
@@ -219,16 +218,16 @@ impl Dialogs {
     /// Asks for a name first: a shelf of films called Untitled helps nobody. Enter is enough.
     fn new_film(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         let name = self.new_name.get_or_insert_default();
-        ui.heading("New film");
-        ui.weak(format!("{} is saved. You find it under Films.", engine.project.shown_name()));
+        ui.heading("New project");
+        ui.weak(format!("{} is saved.", engine.project.shown_name()));
         ui.add_space(6.0);
-        ui.label("What is it called?");
-        let entered = name_box(ui, name, "Film name");
+        ui.label("Name");
+        let entered = name_box(ui, name, "Project name");
         let (this, new) = (Start::like(&engine.project), engine.settings.start.clone());
         if this != new.unwrap_or_else(|| Start::like(&Project::default())) {
-            ui.checkbox(&mut self.alike, format!("Same settings as this film ({})", this.describe()));
+            ui.checkbox(&mut self.alike, format!("Copy settings from this project ({})", this.describe()));
         }
-        let go = if entered { Some(true) } else { buttons(ui, "Start", !name.trim().is_empty()) };
+        let go = if entered { Some(true) } else { buttons(ui, "Create", !name.trim().is_empty()) };
         if go == Some(true) {
             out.push(Action::NewProject { path: None, name: Some(name.clone()), alike: self.alike });
         }
@@ -283,7 +282,7 @@ impl Dialogs {
 
             if !project.angles.is_empty() {
                 ui.label("Angle");
-                let name = |angle: Option<u64>| angle.map_or("All, each in its own file", |a| project.angle_name(a));
+                let name = |angle: Option<u64>| angle.map_or("All, one file each", |a| project.angle_name(a));
                 egui::ComboBox::from_id_salt("angle").width(270.0).selected_text(name(e.angle)).show_ui(ui, |ui| {
                     for angle in std::iter::once(None).chain(project.angle_ids().map(Some)) {
                         ui.selectable_value(&mut e.angle, angle, name(angle));
@@ -292,7 +291,7 @@ impl Dialogs {
                 ui.end_row();
             }
 
-            ui.label("Shape");
+            ui.label("Aspect ratio");
             // For this file: the film keeps its own.
             let mut shape = e.shape.or(project.shape);
             shape_box(ui, &mut shape, 270.0, engine.project.shape.is_none());
@@ -312,9 +311,9 @@ impl Dialogs {
             ui.end_row();
 
             if engine.has_sound() {
-                ui.label("Sound");
-                let add = egui::Checkbox::new(&mut e.sound, "Put the sounds in the film");
-                ui.add_enabled(e.format.has_sound(), add).on_disabled_hover_text("Only MP4 and MOV videos have sound");
+                ui.label("Audio");
+                let add = egui::Checkbox::new(&mut e.sound, "Include audio");
+                ui.add_enabled(e.format.has_sound(), add).on_disabled_hover_text("Only MP4 and MOV carry audio");
                 ui.end_row();
             }
 
@@ -358,7 +357,7 @@ impl Dialogs {
                         e.range = [1, n];
                     }
                 } else if let Some([a, b]) = project.range
-                    && ui.button(format!("Only {} to {}", a + 1, b + 1)).on_hover_text("The part that is set to play").clicked()
+                    && ui.button(format!("In to out: {} to {}", a + 1, b + 1)).on_hover_text("The in and out points of the timeline").clicked()
                 {
                     e.range = [a + 1, b + 1];
                 }
@@ -366,11 +365,11 @@ impl Dialogs {
             ui.end_row();
 
             if e.format.is_video() {
-                ui.label("Repeat");
+                ui.label("Loops");
                 ui.horizontal(|ui| {
                     ui.add(DragValue::new(&mut e.times).range(1..=100).speed(0.05).suffix(" ×"))
-                        .on_hover_text("Goes through the film several times in one file, for places that do not loop it themselves")
-                        .accessible_name("Repeat");
+                        .on_hover_text("Repeats the film within the file")
+                        .accessible_name("Loops");
                 });
                 ui.end_row();
             }
@@ -384,11 +383,11 @@ impl Dialogs {
         ui.add_space(4.0);
         let mut problem = None;
         if a > b {
-            problem = Some("The first frame comes after the last".to_owned());
+            problem = Some("The first frame is after the last".to_owned());
         } else if angles.is_empty() {
-            problem = Some("There are no pictures from this angle yet".to_owned());
+            problem = Some("This angle has no frames".to_owned());
         } else if e.format.is_video() && find_tool("ffmpeg").is_none() {
-            problem = Some("Videos need ffmpeg. Install it with: brew install ffmpeg".to_owned());
+            problem = Some("Video export needs ffmpeg. Install it with: brew install ffmpeg".to_owned());
         }
         if let Some(problem) = &problem {
             ui.colored_label(LIVE, problem);
@@ -398,27 +397,27 @@ impl Dialogs {
             let length = frames as f64 / engine.project.fps;
             ui.label(format!("{length:.1} seconds, {} at {} fps", count(frames, "frame", "frames"), engine.project.fps));
             if b - a + 1 < n {
-                ui.colored_label(ACCENT, format!("Only part of the film, which has {n} frames"));
+                ui.colored_label(ACCENT, format!("Partial export: the film has {n} frames"));
             }
             let over = engine.sound_cut_off();
             if e.sound && e.format.has_sound() && over > 0.25 && b == n {
-                ui.colored_label(ACCENT, format!("Your sound is {over:.1} seconds longer than your pictures. The film ends with the pictures."));
+                ui.colored_label(ACCENT, format!("Audio runs {over:.1} s past the last frame and is cut there."));
             }
             let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let into = match (e.format.is_video(), paths.len()) {
-                (true, _) => "Will be saved as",
-                (false, 1) => "Will be saved in a new folder,",
-                (false, _) => "Will be saved in new folders:",
+                (true, _) => "Saves as",
+                (false, 1) => "Saves in a new folder,",
+                (false, _) => "Saves in new folders:",
             };
             ui.weak(format!("{into} {}", paths.iter().map(name).collect::<Vec<_>>().join(", ")));
             if e.sound && e.format.has_sound() && engine.sound_unheard() {
-                ui.colored_label(ACCENT, "A sound starts after your last picture, so it is not heard. Drag it further left in the timeline.");
+                ui.colored_label(ACCENT, "An audio clip starts after the last frame and is not exported.");
             }
             let gap = |i: usize| angles.iter().any(|a| project.frames[i].picture(*a).is_none());
             let gaps = (a - 1..b).filter(|i| gap(*i)).count();
             if gaps > 0 {
                 let missing = count(gaps, "frame lacks", "frames lack");
-                ui.weak(format!("{missing} an angle. The picture before stays up there, so that all angles stay in step."));
+                ui.weak(format!("{missing} an angle. The previous frame is held there, so all angles stay in sync."));
             }
         }
         let go = buttons(ui, "Export", problem.is_none());
@@ -432,27 +431,18 @@ impl Dialogs {
         go.is_some()
     }
 
-    /// Adds something to animate along with, or with `for_sound` something to hear.
-    fn reference(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, for_sound: bool, out: &mut Actions) -> bool {
+    /// Adds something to animate along with: videos, pictures or sounds.
+    fn reference(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
         let r = &mut self.reference;
-        ui.heading(if for_sound { "Add a sound" } else { "Add references" });
-        ui.weak(if for_sound {
-            "Music, a voice or a noise. It plays along with your pictures and goes into the film."
-        } else {
-            "Videos or pictures to animate along with. They never go into the film."
-        });
+        ui.heading("Add references");
+        ui.weak("Video, images or audio. Only audio can be exported with the film.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button(if for_sound { "Choose sounds…" } else { "Videos or pictures…" }).clicked() {
-                let types: Vec<&str> = if for_sound {
-                    files::SOUNDS.iter().chain(files::VIDEOS).copied().collect()
-                } else {
-                    files::VIDEOS.iter().chain(files::IMAGES).copied().collect()
-                };
-                let name = if for_sound { "Sounds, and videos with sound" } else { "Videos and pictures" };
-                r.add(pick(headless, |d| d.add_filter(name, &types).pick_files()).unwrap_or_default());
+            if ui.button("Choose files…").clicked() {
+                let types: Vec<&str> = files::VIDEOS.iter().chain(files::IMAGES).chain(files::SOUNDS).copied().collect();
+                r.add(pick(headless, |d| d.add_filter("Video, images and audio", &types).pick_files()).unwrap_or_default());
             }
-            if !for_sound && ui.button("Folders of pictures…").clicked() {
+            if ui.button("Image sequence folders…").clicked() {
                 r.add(pick(headless, |d| d.pick_folders()).unwrap_or_default());
             }
         });
@@ -463,7 +453,7 @@ impl Dialogs {
                     ui.horizontal(|ui| {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
                         let close = egui::Button::new(icon::X).frame(false);
-                        if ui.add(close).accessible_name(format!("Leave out {name}")).clicked() {
+                        if ui.add(close).accessible_name(format!("Remove {name}")).clicked() {
                             unwanted = Some(i);
                         }
                         ui.add(egui::Label::new(name).truncate()).on_hover_text(short(path));
@@ -475,7 +465,7 @@ impl Dialogs {
             }
         }
         let field = egui::TextEdit::singleline(&mut r.typed)
-            .hint_text(if for_sound { "or paste a YouTube link here, for its sound" } else { "or paste YouTube links here, with a space between them" })
+            .hint_text("or paste YouTube links, separated by spaces")
             .desired_width(f32::INFINITY);
         let field = ui.add(field).accessible_name("File or link");
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -486,38 +476,34 @@ impl Dialogs {
         let any_video = !sources.is_empty() && !sources.iter().all(|s| still(s) || sound(s));
         if any_video {
             ui.horizontal(|ui| {
-                ui.label("Use from");
+                ui.label("In point");
                 ui.add(DragValue::new(&mut r.start).range(0.0..=86_400.0).speed(0.1).max_decimals(2).suffix(" s"))
-                    .on_hover_text("How far into the video to begin. The same for each one you add.")
+                    .on_hover_text("Where to start in the source. Applies to every clip added.")
                     .accessible_name("Clip start");
                 ui.add_space(10.0);
-                ui.checkbox(&mut r.limited, "at most");
+                ui.checkbox(&mut r.limited, "max. length");
                 let length = DragValue::new(&mut r.duration).range(0.1..=86_400.0).speed(0.1).max_decimals(2).suffix(" s");
                 ui.add_enabled(r.limited, length)
-                    .on_hover_text("How much of the video to use. You can cut it further in the timeline.")
+                    .on_hover_text("Length to import. You can trim it further on the timeline.")
                     .accessible_name("Clip length");
             });
-            ui.weak("Long clips take up space in the project, so use just the part you need.");
-            if !for_sound {
-                ui.checkbox(&mut r.only_sound, "Only the sound of the video")
-                    .on_hover_text("Adds what is heard in the video as a sound, without its pictures.");
-            }
+            ui.weak("Clips are stored in the project as frames, so import only what you need.");
+            ui.checkbox(&mut r.only_sound, "Audio only").on_hover_text("Imports the audio track without the video");
         }
-        r.only_sound |= for_sound;
         if (sources.iter().any(sound) || (any_video && r.only_sound)) && engine.settings.speech_model != "none" {
             let download = speech_download(engine);
             // Nobody should start a large download without meaning to.
             let words = r.words.get_or_insert(download.is_none());
-            ui.checkbox(words, "Mark where each word starts, for a voice");
+            ui.checkbox(words, "Transcribe for lip sync");
             ui.weak(match download {
-                Some(download) => format!("Your computer listens to it. {download}"),
-                None => "Your computer listens to it. The sound is not sent anywhere.".to_owned(),
+                Some(download) => format!("Runs locally. {download}"),
+                None => "Runs locally.".to_owned(),
             });
         }
         let missing = if sources.iter().any(|s| is_link(s)) && find_tool("yt-dlp").is_none() {
             Some("Links need yt-dlp. Install it with: brew install yt-dlp")
         } else if !sources.iter().all(still) && find_tool("ffmpeg").is_none() {
-            Some("Videos and sounds need ffmpeg. Install it with: brew install ffmpeg")
+            Some("Video and audio need ffmpeg. Install it with: brew install ffmpeg")
         } else {
             None
         };
@@ -526,11 +512,11 @@ impl Dialogs {
         } else {
             let here = engine.project.time_of(engine.slot());
             ui.horizontal(|ui| {
-                ui.label("Begins");
-                ui.radio_value(&mut r.from_first, true, "with the film");
+                ui.label("Start at");
+                ui.radio_value(&mut r.from_first, true, "frame 1");
                 let there = match engine.slot() {
-                    Slot::Live => "at the next picture".to_owned(),
-                    _ => format!("where you are, at frame {}", here + 1),
+                    Slot::Live => "capture position".to_owned(),
+                    _ => format!("playhead, frame {}", here + 1),
                 };
                 ui.radio_value(&mut r.from_first, false, there);
             });
@@ -556,7 +542,7 @@ impl Dialogs {
         ui.heading("Settings");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label("Key that takes a picture");
+            ui.label("Capture key");
             let text = if self.waiting_for_key { "Press a key…" } else { &engine.settings.capture_key };
             let button = egui::Button::new(text).selected(self.waiting_for_key).min_size(vec2(110.0, 26.0));
             if ui.add(button).accessible_name("Capture key").clicked() {
@@ -564,33 +550,33 @@ impl Dialogs {
             }
         });
         let mut click = engine.settings.click;
-        if ui.checkbox(&mut click, "Click when a picture is taken").on_hover_text("And two low notes when it was not").changed() {
+        if ui.checkbox(&mut click, "Capture sound").on_hover_text("A click on capture, two low tones if it failed").changed() {
             out.push(Action::SetClick { on: click });
         }
         let mut watch = engine.settings.watch;
-        let tip = "Compares the live view with your last picture. It stays quiet when it is not sure.";
-        if ui.checkbox(&mut watch, "Tell me when the camera has moved or the light has changed").on_hover_text(tip).changed() {
+        let tip = "Compares the live view with the last captured frame";
+        if ui.checkbox(&mut watch, "Warn about camera movement and light changes").on_hover_text(tip).changed() {
             out.push(Action::SetWatch { on: watch });
         }
-        if ui.button(format!("{}  All keys…", icon::KEYBOARD)).accessible_name("All keys").clicked() {
+        if ui.button(format!("{}  Keyboard shortcuts…", icon::KEYBOARD)).accessible_name("Keyboard shortcuts").clicked() {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Keys), ..engine.ui.clone() } });
         }
         ui.add_space(8.0);
-        ui.strong("Simple view");
-        ui.weak("Only the picture and four large buttons, for small children or for visitors at a table. Nothing can be broken there. To get out, hold the lock for two seconds.");
+        ui.strong("Kiosk mode");
+        ui.weak("Viewer and four large buttons, for exhibits and workshops. Hold the lock for two seconds to exit.");
         let simple = Action::Ui { ui: UiState { simple: true, big: false, dialog: None, ..engine.ui.clone() } };
         ui.horizontal(|ui| {
-            if ui.button("Start with a new film").accessible_name("Start the simple view with a new film").clicked() {
+            if ui.button("Start with a new project").accessible_name("Start kiosk mode with a new project").clicked() {
                 out.extend([Action::NewProject { path: None, name: Some("Film 1".into()), alike: false }, simple.clone()]);
             }
-            if engine.project.picture_count() > 0 && ui.button("Go on with this film").accessible_name("Start the simple view with this film").clicked() {
+            if engine.project.picture_count() > 0 && ui.button("Start with this project").accessible_name("Start kiosk mode with this project").clicked() {
                 out.push(simple);
             }
         });
         ui.add_space(8.0);
-        ui.strong("Size of text and buttons");
+        ui.strong("Interface scale");
         ui.horizontal(|ui| {
-            for (scale, name) in [(1.0, "Normal"), (1.2, "Large"), (1.4, "Larger"), (1.7, "Largest")] {
+            for (scale, name) in [(1.0, "100%"), (1.2, "120%"), (1.4, "140%"), (1.7, "170%")] {
                 let chosen = (engine.settings.scale - scale).abs() < 0.01;
                 if ui.add(egui::Button::selectable(chosen, name).min_size(vec2(70.0, 26.0))).clicked() {
                     out.push(Action::SetScale { scale });
@@ -598,12 +584,12 @@ impl Dialogs {
             }
         });
         ui.add_space(8.0);
-        ui.strong("Words in sounds");
+        ui.strong("Transcription");
         speech_model(ui, engine, 300.0, out);
-        ui.weak(speech_download(engine).unwrap_or_else(|| "Runs on this computer. Your sounds are not sent anywhere.".into()));
+        ui.weak(speech_download(engine).unwrap_or_else(|| "Runs locally.".into()));
         ui.add_space(8.0);
         ui.strong("Folders");
-        for (name, path) in [("Your films", &engine.places.projects), ("Settings and logs", &engine.places.data)] {
+        for (name, path) in [("Projects", &engine.places.projects), ("Settings and logs", &engine.places.data)] {
             ui.horizontal(|ui| {
                 ui.label(name);
                 ui.weak(short(path));
@@ -613,11 +599,11 @@ impl Dialogs {
             });
         }
         ui.add_space(8.0);
-        ui.strong("New films");
+        ui.strong("Project defaults");
         ui.horizontal(|ui| {
             let now = engine.settings.start.clone().unwrap_or_else(|| Start::like(&Project::default()));
-            ui.label(format!("Begin with {}", now.describe()));
-            if now != Start::like(&engine.project) && ui.small_button("Like this film").on_hover_text("The speed, how long pictures are up, the shape and the onion skin").clicked() {
+            ui.label(now.describe());
+            if now != Start::like(&engine.project) && ui.small_button("Use this project's").on_hover_text("Frame rate, exposure, aspect ratio and onion skinning").clicked() {
                 out.push(Action::SetStart { like_this: true });
             }
             if engine.settings.start.is_some() && ui.small_button("Reset").clicked() {
@@ -626,7 +612,7 @@ impl Dialogs {
         });
         ui.add_space(8.0);
         let mut tools = engine.ui.dev_tools;
-        if ui.checkbox(&mut tools, "Developer tools").on_hover_text("The event log, the state, and made-up films for testing").changed() {
+        if ui.checkbox(&mut tools, "Developer tools").on_hover_text("Event log, state and simulated projects").changed() {
             out.push(Action::Ui { ui: UiState { dev_tools: tools, ..engine.ui.clone() } });
         }
     }
@@ -676,7 +662,7 @@ impl Dialogs {
         let Some((angle, name)) = &mut self.rename else { return };
         let (title, label) = match angle {
             Some(_) => ("Rename angle", "Angle name"),
-            None => ("Rename film", "Film name"),
+            None => ("Rename project", "Project name"),
         };
         let shown = modal(ctx, "rename", |ui| {
             ui.set_width(320.0);
@@ -701,7 +687,7 @@ impl Dialogs {
         let paths = if folder {
             pick(headless, |d| d.pick_folder()).map(|p| vec![p])
         } else {
-            pick(headless, |d| d.add_filter("Pictures", files::IMAGES).pick_files())
+            pick(headless, |d| d.add_filter("Images", files::IMAGES).pick_files())
         };
         if let Some(paths) = paths {
             out.push(Action::ImportFrames { paths });
@@ -709,7 +695,7 @@ impl Dialogs {
     }
 
     pub fn pick_project(&self, headless: bool, out: &mut Actions) {
-        if let Some(path) = pick(headless, |d| d.set_title("Open the folder of a film").pick_folder()) {
+        if let Some(path) = pick(headless, |d| d.set_title("Open a project folder").pick_folder()) {
             out.push(Action::OpenProject { path });
         }
     }
@@ -736,19 +722,19 @@ fn glimpses(ui: &mut Ui, engine: &Engine, film: &Project, images: &mut Images) {
             }
         }
     });
-    ui.weak("From the start to the end. To choose which part is shown, close this and drag the bright part in the picture.");
+    ui.weak("Crop preview, first to last frame. Drag the crop in the viewer to change it.");
 }
 
 /// The tin of offcuts: what was deleted or taken again is still there, also after closing the app.
 fn taken_out(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) -> bool {
     let mut chosen = false;
-    ui.heading("Pictures taken out");
-    ui.weak("Deleted pictures, and those you have taken again, are kept with the film. Click one to put it back where it was.");
+    ui.heading("Deleted frames");
+    ui.weak("Deleted and retaken frames stay in the project. Click one to restore it at its original position.");
     ui.add_space(8.0);
     let height = (ui.ctx().content_rect().height() - 210.0).clamp(160.0, 520.0);
     egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
         if engine.taken_out.is_empty() {
-            ui.label("There are none.");
+            ui.label("None");
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
@@ -758,7 +744,7 @@ fn taken_out(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Action
                     continue;
                 }
                 let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Put back {file}")));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Restore {file}")));
                 ui.painter().rect_filled(rect, 6.0, egui::Color32::BLACK);
                 if let Some(texture) = images.get(path, Size::Thumb, 1.0) {
                     super::canvas::paint_fitted(ui.painter(), &texture, rect, egui::Color32::WHITE);
@@ -767,7 +753,7 @@ fn taken_out(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Action
                     ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 }
                 let r = match path.metadata().and_then(|m| m.modified()) {
-                    Ok(at) => r.on_hover_text(format!("Taken {}. Click to put it back.", crate::films::ago(at))),
+                    Ok(at) => r.on_hover_text(format!("Captured {}. Click to restore.", crate::films::ago(at))),
                     Err(_) => r,
                 };
                 if r.clicked() {
@@ -847,41 +833,40 @@ fn modal<R>(ctx: &Context, id: impl std::hash::Hash + std::fmt::Debug, add: impl
 }
 
 const SHAPES: [([u32; 2], &str); 6] = [
-    ([16, 9], "16:9, wide, for screens"),
-    ([9, 16], "9:16, upright, for phones"),
-    ([1, 1], "1:1, square"),
-    ([4, 5], "4:5, for posts"),
-    ([4, 3], "4:3, old television"),
-    ([239, 100], "2.39:1, cinema"),
+    ([16, 9], "16:9 widescreen"),
+    ([9, 16], "9:16 vertical"),
+    ([1, 1], "1:1 square"),
+    ([4, 5], "4:5 portrait"),
+    ([4, 3], "4:3 Academy / SD"),
+    ([239, 100], "2.39:1 anamorphic scope"),
 ];
 
 /// Chooses the shape of the film.
 /// `whole`: offer all of the picture, too.
 pub fn shape_box(ui: &mut Ui, shape: &mut Option<[u32; 2]>, width: f32, whole: bool) {
     let name = |shape: Option<[u32; 2]>| match shape {
-        None => "All of the picture".to_owned(),
+        None => "Full frame".to_owned(),
         Some(s) => SHAPES.iter().find(|(known, _)| *known == s).map_or(format!("{}:{}", s[0], s[1]), |(_, n)| (*n).to_owned()),
     };
     egui::ComboBox::from_id_salt("shape").width(width).selected_text(name(*shape)).show_ui(ui, |ui| {
         for option in whole.then_some(None).into_iter().chain(SHAPES.map(|(s, _)| Some(s))) {
             ui.selectable_value(shape, option, name(option));
         }
-    }).response.accessible_name("Shape").on_hover_text(
-        "What part of the picture the film shows. The rest is left out when it plays and is exported; \
-         your pictures stay whole, so you can change it at any time.",
+    }).response.accessible_name("Aspect ratio").on_hover_text(
+        "Crops playback and export. Source frames are not changed.",
     );
 }
 
 fn describe(format: Format) -> &'static str {
     match format {
-        Format::Mp4 => "MP4 video (H.264), for sharing",
-        Format::Gif => "GIF, plays by itself, no sound",
-        Format::Mov => "MOV video (ProRes), for editing",
-        Format::Jpg => "JPG pictures",
-        Format::Png => "PNG pictures",
-        Format::Tiff => "TIFF pictures",
-        Format::Bmp => "BMP pictures",
-        Format::Webp => "WebP pictures",
+        Format::Mp4 => "MP4, H.264",
+        Format::Gif => "Animated GIF",
+        Format::Mov => "MOV, ProRes 422 HQ",
+        Format::Jpg => "JPEG sequence",
+        Format::Png => "PNG sequence",
+        Format::Tiff => "TIFF sequence",
+        Format::Bmp => "BMP sequence",
+        Format::Webp => "WebP sequence",
     }
 }
 
@@ -897,13 +882,13 @@ fn sized(project: &Project, angle: u64, short: u32) -> [u32; 2] {
 
 fn describe_size(project: &Project, angles: &[u64], short: u32) -> String {
     let &[angle] = angles else {
-        return if short == 0 { "As the pictures are".into() } else { format!("{short} pixels on the shorter side") };
+        return if short == 0 { "Source size".into() } else { format!("{short} px short side") };
     };
     let [width, height] = sized(project, angle, short);
     let (own_width, _) = project.film_size(angle);
     let note = match short {
-        0 => ", as the pictures are",
-        _ if width > own_width => ", enlarged",
+        0 => ", source size",
+        _ if width > own_width => ", upscaled",
         _ => "",
     };
     format!("{width} × {height}{note}")

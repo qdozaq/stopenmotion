@@ -28,7 +28,7 @@ impl Start {
     pub fn describe(&self) -> String {
         let mut text = format!("{} fps", self.fps);
         if self.per_picture > 1 {
-            text += &format!(", each picture for {} frames", self.per_picture);
+            text += &format!(", on {}s", self.per_picture);
         }
         if let Some([w, h]) = self.shape {
             text += &format!(", {w}:{h}");
@@ -62,6 +62,8 @@ pub struct Settings {
     /// How large text and buttons are; 1 = as designed.
     pub scale: f32,
     pub inspector: bool,
+    /// Sections of the inspector that are closed, by the names in `ui::section`.
+    pub collapsed: std::collections::BTreeSet<String>,
     pub timeline_zoom: f32,
 }
 
@@ -80,6 +82,7 @@ impl Default for Settings {
             start: None,
             scale: 1.0,
             inspector: true,
+            collapsed: Default::default(),
             timeline_zoom: 108.0,
         }
     }

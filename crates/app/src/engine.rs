@@ -680,6 +680,13 @@ impl Engine {
                 self.forget_look();
                 self.recalled = None;
             }
+            Action::CollapseSection { section, on } => {
+                if !crate::ui::SECTIONS.contains(&section.as_str()) {
+                    return Err(format!("There is no section {section}"));
+                }
+                if on { self.settings.collapsed.insert(section) } else { self.settings.collapsed.remove(&section) };
+                self.settings_dirty = Some(Instant::now());
+            }
             Action::SetClick { on } => {
                 self.settings.click = on;
                 self.settings_dirty = Some(Instant::now());
@@ -704,12 +711,12 @@ impl Engine {
             Action::TogglePlay if self.playing() => self.stop(),
             Action::TogglePlay => return self.play(),
             Action::PlayEnd => {
-                let end = self.project.live_at.checked_sub(1).ok_or("Take a picture first")?;
+                let end = self.project.live_at.checked_sub(1).ok_or("Capture a frame first")?;
                 let span = ((end + 1).saturating_sub(self.project.fps.round().max(2.0) as usize), end);
                 self.start_playback(span.0, true, Some(span));
             }
             Action::Watch => {
-                let last = self.project.frames.len().checked_sub(1).ok_or("Take a picture first")?;
+                let last = self.project.frames.len().checked_sub(1).ok_or("Capture a frame first")?;
                 self.go(self.project.live_at);
                 self.start_playback(0, true, Some((0, last)));
                 // A film of half a second is over before one has looked.
@@ -788,8 +795,8 @@ impl Engine {
                 self.deleted += before.saturating_sub(self.project.picture_count());
                 let text = match self.deleted {
                     _ if title => "Title deleted".to_owned(),
-                    0 | 1 => "Picture deleted".to_owned(),
-                    n => format!("{n} pictures deleted"),
+                    0 | 1 => "Frame deleted".to_owned(),
+                    n => format!("{n} frames deleted"),
                 };
                 self.deed = Some(Deed { at: Instant::now(), text: text.clone(), more: String::new(), good: false });
                 self.offer_undo("frames deleted", text);
@@ -822,7 +829,7 @@ impl Engine {
                 self.pos = self.project.pos_of(Slot::Frame(to + n));
             }
             Action::Hold { frame, frames } => {
-                let i = frame.or(self.project.frame_near(self.slot())).ok_or("Take a picture first")?;
+                let i = frame.or(self.project.frame_near(self.slot())).ok_or("Capture a frame first")?;
                 self.check_frames(i, i)?;
                 let (first, last) = self.project.held(i);
                 let frames = frames.clamp(1, stopenmotion_core::holds::MAX_HOLD);
@@ -864,7 +871,7 @@ impl Engine {
                 self.check_frames(frame, frame)?;
                 let first = self.project.held(frame).0;
                 if self.project.frames[first].words.is_some() {
-                    return Err("This is a title. Change its words in the side panel.".into());
+                    return Err("This is a title card. Edit it in the inspector.".into());
                 }
                 self.end_retake();
                 self.halt();
@@ -881,7 +888,7 @@ impl Engine {
             Action::PutBack { file } => {
                 let path = store::frames_dir(&self.dir).join(&file);
                 if !store::is_plain(&file) || !path.is_file() {
-                    return Err("That picture is not there".into());
+                    return Err("That frame is not there".into());
                 }
                 self.end_retake();
                 let at = match self.slot() {
@@ -895,7 +902,7 @@ impl Engine {
                 self.go(self.project.pos_of(Slot::Frame(at)));
             }
             Action::KeepOld => {
-                let id = self.retake.as_ref().ok_or("No picture is being taken again")?.id;
+                let id = self.retake.as_ref().ok_or("No retake in progress")?.id;
                 self.end_retake();
                 let first = self.project.frames.iter().position(|f| f.id == id).unwrap_or(0);
                 self.go(self.project.pos_of(Slot::Frame(first)));
@@ -905,7 +912,7 @@ impl Engine {
                     Slot::Frame(i) => Some(i),
                     _ => None,
                 };
-                let i = frame.or(at).ok_or("Go to a picture first")?;
+                let i = frame.or(at).ok_or("Go to a frame first")?;
                 self.check_frames(i, i)?;
                 self.edit(&format!("pin {}", self.project.frames[self.project.held(i).0].id));
                 self.project.pin(i, note);
@@ -915,7 +922,7 @@ impl Engine {
                     Slot::Frame(i) => Some(i),
                     _ => None,
                 };
-                let i = self.project.next_pin(here).ok_or("No picture is pinned. Press M on one to pin it.")?;
+                let i = self.project.next_pin(here).ok_or("No markers. Press M on a frame to add one.")?;
                 self.go(self.project.pos_of(Slot::Frame(i)));
             }
             Action::SetLivePosition { at } => {
@@ -929,7 +936,7 @@ impl Engine {
                 let paths: Vec<PathBuf> = paths.iter().map(|p| files::expand(p)).collect();
                 let dir = store::frames_dir(&self.make_dir()?);
                 let angle = self.project.view;
-                self.start_job("Importing pictures", false, move |progress| {
+                self.start_job("Importing images", false, move |progress| {
                     files::import_images(&paths, &dir, progress).map(|done| Done::Frames(done, angle))
                 });
             }
@@ -953,7 +960,7 @@ impl Engine {
                 }
                 let first = self.project.add_card(there, words, &file, frames, next || before_all);
                 if cut {
-                    let text = "Your voice was cut in a pause at the new title, so that it stays with its pictures.";
+                    let text = "Dialogue was split at the title card to stay in sync.";
                     self.offer_undo("voice cut", text.into());
                 }
                 self.selected = Selected::None;
@@ -973,9 +980,9 @@ impl Engine {
             Action::AddWords { mut words, start, frames } => {
                 words.sanitize();
                 words.card = None;
-                let last = self.project.frames.len().checked_sub(1).ok_or("Take a picture first")?;
+                let last = self.project.frames.len().checked_sub(1).ok_or("Capture a frame first")?;
                 let live = self.slot() == Slot::Live;
-                self.edit("new words");
+                self.edit("new text");
                 // On the live view it is about the last pictures, which are what one just saw.
                 let two = (self.project.fps * 2.0).round() as usize;
                 let here = match self.slot() {
@@ -995,24 +1002,24 @@ impl Engine {
                 (self.selected, self.picked) = (Selected::Overlay(id), None);
             }
             Action::StyleWords { like } => {
-                let like = self.project.overlay(like).and_then(|o| o.words.clone()).ok_or("There are no such words")?;
+                let like = self.project.overlay(like).and_then(|o| o.words.clone()).ok_or("There is no such text")?;
                 self.edit("style words");
                 for words in self.project.overlays.iter_mut().filter_map(|o| o.words.as_mut()) {
                     *words = Words { text: std::mem::take(&mut words.text), ..like.clone() };
                 }
             }
             Action::AddSubtitles { id } => {
-                let clip = self.project.overlay(id).filter(|o| o.is_sound()).ok_or("There is no such sound")?;
-                let sound = self.sound(clip).cloned().ok_or("The sound is still being read")?;
+                let clip = self.project.overlay(id).filter(|o| o.is_sound()).ok_or("There is no such audio clip")?;
+                let sound = self.sound(clip).cloned().ok_or("The audio is still loading")?;
                 let said: Vec<_> =
                     sound.spoken(clip, &self.project).into_iter().map(|w| (w.text.to_owned(), w.start, w.end)).collect();
                 if said.is_empty() {
-                    return Err("No words are known for this sound. Find them first.".into());
+                    return Err("This clip has no transcript. Transcribe it first.".into());
                 }
                 self.edit("new subtitles");
                 let look = Words { place: stopenmotion_core::words::Place::Bottom, size: 0.065, ..Default::default() };
                 let n = self.project.add_subtitles(id, &said, &look);
-                let text = format!("Added {}. Click one in the timeline to change what it says.", count(n, "subtitle", "subtitles"));
+                let text = format!("Added {}. Select one on the timeline to edit it.", count(n, "subtitle", "subtitles"));
                 self.notify(Level::Info, "project", "subtitles", text, None);
             }
             Action::SetShape { shape, at } => {
@@ -1095,7 +1102,7 @@ impl Engine {
             Action::StopRecording { keep } => return self.stop_recording(keep),
             Action::FindWords { id } => {
                 let clip = self.project.overlay(id).filter(|o| o.is_sound());
-                let dir = clip.ok_or("There is no such sound")?.dir.clone();
+                let dir = clip.ok_or("There is no such audio clip")?.dir.clone();
                 return self.find_words(dir);
             }
             Action::SetSpeechModel { id } => {
@@ -1200,10 +1207,10 @@ impl Engine {
             }
             Action::TrashFilm { path } => {
                 if path == self.dir {
-                    return Err("Open another film first".into());
+                    return Err("Open another project first".into());
                 }
                 if !path.join(store::FILE).is_file() {
-                    return Err(format!("{} is not a film", path.display()));
+                    return Err(format!("{} is not a project", path.display()));
                 }
                 if self.jobs.iter().any(|j| j.reads.as_ref() == Some(&path)) {
                     return Err("It is still being exported. Wait until that is done.".into());
@@ -1260,7 +1267,7 @@ impl Engine {
                 if !loaded.missing.is_empty() {
                     let text = format!(
                         "{} missing from this project: {}",
-                        count(loaded.missing.len(), "picture is", "pictures are"),
+                        count(loaded.missing.len(), "image file is", "image files are"),
                         loaded.missing.join(", ")
                     );
                     self.notify(Level::Warn, "project", "pictures missing", text, None);
@@ -1337,7 +1344,7 @@ impl Engine {
             }
             Action::SetScale { scale } => {
                 if !(0.8..=2.0).contains(&scale) {
-                    return Err("The size of text and buttons goes from 0.8 to 2".into());
+                    return Err("The interface scale goes from 0.8 to 2".into());
                 }
                 self.settings.scale = scale;
                 self.settings_dirty = Some(Instant::now());
@@ -1489,7 +1496,7 @@ impl Engine {
             all.map(|o| o.id).collect()
         };
         if ids.is_empty() {
-            return Err("There is no reference to cut at this frame.".into());
+            return Err("There is no clip to split at this frame.".into());
         }
         self.edit("cut overlay");
         for id in ids {
@@ -1663,7 +1670,7 @@ impl Engine {
                 let n = self.project.insert_shots(at, files);
                 self.picked = None;
                 self.pos = self.after_insert(slot, at, n);
-                let text = format!("Imported {}", count(n, "picture", "pictures"));
+                let text = format!("Imported {}", count(n, "image", "images"));
                 self.notify(Level::Info, "job", "pictures imported", text, None);
                 if let Some(first) = skipped.first() {
                     let text = format!("{} could not be read. {first}", count(skipped.len(), "file", "files"));
@@ -1698,8 +1705,8 @@ impl Engine {
             Done::Words { dir, words } => {
                 let silent = words.words.is_empty();
                 let text = match words.words.len() {
-                    0 => "No words were found in the sound".to_owned(),
-                    n => format!("Found {}", count(n, "word", "words")),
+                    0 => "No speech was found".to_owned(),
+                    n => format!("Transcribed {}", count(n, "word", "words")),
                 };
                 if let Some(Some(sound)) = self.sounds.get_mut(&dir) {
                     let (samples, peaks) = (sound.samples.clone(), sound.peaks.clone());
@@ -1953,11 +1960,11 @@ impl Engine {
             return Ok(());
         };
         if self.jobs.iter().any(|j| j.words_in.as_deref() == Some(&dir)) {
-            return Err("The words in this sound are already being looked for".into());
+            return Err("This clip is already being transcribed".into());
         }
         let (folder, models) = (store::overlays_dir(&self.dir).join(&dir), self.models_dir());
         let here = speech::find(&id, &models);
-        let label = if here.is_some() { "Finding words" } else { "Getting the speech model, then finding words" };
+        let label = if here.is_some() { "Transcribing" } else { "Downloading the model, then transcribing" };
         let name = dir.clone();
         self.start_job(label, false, move |progress| {
             let failed = |e| match e {
@@ -1981,7 +1988,7 @@ impl Engine {
             let found = speech::words(&path, &samples, &mut step(share, 1.0)).map_err(failed)?;
             let words = found.into_iter().map(|w| Word { text: w.text, start: w.start, end: w.end }).collect();
             let words = sound::Words { model: model.id.into(), words };
-            sound::save_words(&folder, &words).map_err(|e| format!("Could not save the words: {e}"))?;
+            sound::save_words(&folder, &words).map_err(|e| format!("Could not save the transcript: {e}"))?;
             Ok(Done::Words { dir, words })
         });
         if let Some(job) = self.jobs.last_mut() {
@@ -2025,7 +2032,7 @@ impl Engine {
     // ---- Playback ----
 
     fn play(&mut self) -> Outcome {
-        let (first, last) = self.project.play_span().ok_or("Take or import some pictures first")?;
+        let (first, last) = self.project.play_span().ok_or("Capture or import some frames first")?;
         let slot = self.slot();
         let from = match slot {
             Slot::Frame(time) | Slot::Empty(time) if (first..last).contains(&time) => time,
@@ -2169,7 +2176,7 @@ impl Engine {
         if let Some(i) = changed.filter(|_| !was_live && !after.is_empty()) {
             self.go(self.project.pos_of(Slot::Frame(i.min(after.len() - 1))));
         }
-        let verb = if back { "Undone" } else { "Done again" };
+        let verb = if back { "Undone" } else { "Redone" };
         self.deed = Some(Deed { at: Instant::now(), text: format!("{verb}: {}", named_edit(&what)), more: String::new(), good: false });
         self.undo_key = None;
         self.edits += 1;
@@ -2210,7 +2217,7 @@ impl Engine {
         let Ok(taken) = path.metadata().and_then(|m| m.modified()) else { return };
         if taken.elapsed().is_ok_and(|gone| gone > Duration::from_secs(20 * 60)) {
             let text = format!(
-                "{}, {}. You took the last one {}. If something has moved since, tap F: it blinks between that picture and now.",
+                "{}, {}. Last capture {}. Tap F to check the set against the last frame.",
                 self.project.name,
                 count(pictures, "picture", "pictures"),
                 films::ago(taken),
@@ -2403,7 +2410,7 @@ impl Engine {
     ) -> Outcome {
         let (a, b) = match range {
             Some([a, b]) => (a, b),
-            None => (0, self.project.frames.len().checked_sub(1).ok_or("There are no pictures to export yet")?),
+            None => (0, self.project.frames.len().checked_sub(1).ok_or("There are no frames to export")?),
         };
         self.check_frames(a, b)?;
         let mut out = files::expand(&out);
@@ -2424,7 +2431,7 @@ impl Engine {
         let film = self.project.film(angle);
         let files: Vec<String> = film.into_iter().flatten().map(str::to_owned).collect();
         if files.is_empty() {
-            return Err(format!("{} has no pictures to export yet", self.project.angle_name(angle)));
+            return Err(format!("{} has no frames to export", self.project.angle_name(angle)));
         }
         let film_size = self.project.film_size(angle);
         let [width, height] = size.unwrap_or(film_size.into());
@@ -2484,7 +2491,7 @@ impl Engine {
             if !clips.is_empty() {
                 let samples = sound::mixed(&clips, a as f64 / spec.fps, once as f64 / spec.fps);
                 sound::write_wav(&wav, stopenmotion_sound::RATE, &samples.repeat(times))
-                    .map_err(|e| format!("Could not write the sound: {e}"))?;
+                    .map_err(|e| format!("Could not write the audio: {e}"))?;
                 spec.sound = Some(wav.clone());
             }
             if let Some(paint) = &mut spec.paint {
@@ -2741,29 +2748,29 @@ fn folder_name(path: &Path) -> String {
 /// What an edit was, in words.
 fn named_edit(key: &str) -> &'static str {
     match key.split(' ').next().unwrap_or_default() {
-        "capture" => "picture taken",
+        "capture" => "capture",
         "delete" if key.contains("guide") => "path deleted",
         "delete" if key.contains("overlay") => "clip deleted",
-        "delete" => "deleting",
-        "duplicate" => "copy",
-        "hold" => "how long it is held",
-        "move" if key.contains("overlay") => "moving a clip",
-        "move" => "moving pictures",
-        "live" => "where new pictures go",
-        "pin" => "pin",
-        "part" | "shape" => "part shown",
-        "new" if key.contains("card") => "new title",
+        "delete" => "delete frames",
+        "duplicate" => "duplicate",
+        "hold" => "hold",
+        "move" if key.contains("overlay") => "move clip",
+        "move" => "move frames",
+        "live" => "capture position",
+        "pin" => "marker",
+        "part" | "shape" => "crop",
+        "new" if key.contains("card") => "new title card",
         "new" if key.contains("guide") => "new path",
-        "new" => "new words",
-        "card" | "style" => "words",
-        "fps" => "speed",
-        "range" => "which part plays",
+        "new" => "new text",
+        "card" | "style" => "text",
+        "fps" => "frame rate",
+        "range" => "in and out points",
         "import" if key.contains("overlay") => "clip added",
-        "import" => "pictures imported",
+        "import" => "images imported",
         "guide" => "path",
         "overlay" | "trim" | "cut" => "clip",
         "add" | "rename" | "remove" => "angle",
-        "put" => "picture put back",
+        "put" => "restore frame",
         _ => "last change",
     }
 }

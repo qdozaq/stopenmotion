@@ -1,6 +1,6 @@
 # stopenmotion
 
-An open source stop motion app, written in Rust. Take pictures with any camera, see the last ones ghosted over the live view, and make a film of them, with sound and titles.
+An open source stop motion app, written in Rust. Capture from any camera with onion skinning, motion paths with easing, reference video and audio, and export with sound and titles.
 
 [CHANGELOG.md](CHANGELOG.md) says what is new. [docs/PRODUCT.md](docs/PRODUCT.md) says where this is going and why.
 
@@ -34,9 +34,9 @@ Choose one in the camera menu at the top. New ones appear there by themselves a 
 
 ### Several angles at once
 
-"Film from another angle too" in the camera menu adds a camera. From then on every press takes a picture with each of them, and a strip at the left shows what each one sees. The first angle can be a DSLR, the second a phone, the third a webcam; there can be up to nine.
+"Add another angle" in the camera menu adds a camera. From then on every capture takes a frame from each of them, and a strip at the left shows what each one sees. The first angle can be a DSLR, the second a phone, the third a webcam; there can be up to nine.
 
-- Click an angle, or press its number, to look at it. The live view, onion skin, timeline, motion paths and picture references are those of that angle. Sounds are for all of them.
+- Click an angle, or press its number, to look at it. The live view, onion skin, timeline, motion paths and visual references are those of that angle. Audio is shared.
 - A frame holds a picture from each angle, so moving, deleting and taking frames again keeps the angles in step.
 - If a camera is not ready nothing is taken, and the app says which one it is: once you have moved your puppet, a missing angle cannot be made up for. Choose "No camera" for an angle to go on without it.
 - Export writes a file for each angle, all of the same length, ready to cut between in a video editor. Where an angle has no picture, the one before stays up.
@@ -45,46 +45,54 @@ A project with several angles can only be opened with this version or a newer on
 
 ## Use it
 
-Space takes a picture. The line under the picture always says where you are, and offers what you can do there, each with its key. `K` shows all keys.
+Space captures. The line under the viewer shows the frame, the exposure and the actions for it, each with its key. `K` lists all shortcuts.
 
-### While you film
+### Capture
 
-- **Onion skin (S)** shows your last pictures faintly through the live view, to see how far to move.
-- **Flip (F):** hold it to see the last picture instead of the camera. Tap it to blink slowly between the two, to put something back exactly where it was.
-- **Last second (Enter)** plays the last second and ends on the live view: does the next move fit?
-- **Delete** removes the picture you just took, for when a hand was in it.
-- **The app watches the set.** It says so in that line when the camera has moved or the light has changed since your last picture. Settings turns this off.
-- **Big view (Z)** shows only the picture, and in huge type where you are, to read from across the room. A click tells you that a picture was taken, two low notes that it was not.
-- **Timer:** takes a picture every few seconds by itself, when your hands are full.
-- **On twos:** "Hold new" in the side panel holds every new picture for 2, 3 or 4 frames.
-- **Grid (D)** and **Shape:** thirds to place things by, and the part of the picture that will be in the film: 16:9, 9:16, square and others. You can change the shape at any time; your pictures stay whole. The part that is shown can follow the action.
-- **Motion paths (B):** click to add points, drag to bend. Each mark is where the object should be in one picture, and the curve decides how it speeds up and slows down. The mark for the current frame is highlighted.
+- **Onion skinning (S):** frames before, frames after and opacity, with falloff and tint under More. It covers the live view; "Show on captured frames" adds it when you scrub.
+- **Shoot on 1s, 2s, 3s or 4s.** "Apply" re-times the frames you already have.
+- **Flip (F):** hold to see the last frame, tap to flip automatically.
+- **Play last second (Enter)** runs into the live view, to check the next increment.
+- **Intervalometer:** captures at a fixed interval.
+- **Motion paths (B):** click to add points, drag to pull out Bézier handles. Ticks along the path show each increment. Easing is linear, quadratic or cubic (in, out, in-out), or a custom Bézier curve you edit in the graph.
+- **Thirds grid (D)** and **aspect ratio:** 16:9, 9:16, 1:1, 4:5, 4:3 and 2.39:1. "Animate crop" keyframes the crop. Source frames stay whole.
+- **Monitor view (Z):** viewer only, with a readout you can read from the set.
+- **Warnings** when the camera or the light has changed since the last frame. Settings turns them off.
 
-### Repair and arrange
+### Edit
 
-- Go to a picture with the arrow keys, by clicking it, or by typing its number.
-- **Take again (T)** replaces that one. You see the old one through the live view, to line things up. Esc keeps the old one.
-- **Hold (+ and −)** keeps a picture up longer or shorter. You can also drag its right end in the timeline.
-- `,` and `.` move a picture earlier or later, or drag it. Shift-click picks several.
-- **Pin (M)** marks a picture to come back to, also while the film plays, with a note. N goes to the next pin.
-- Right-click a picture to take new ones after it.
-- I and O play only a part. An export is always the whole film unless you say otherwise.
-- **Pictures taken out**, in the film's menu, shows what you deleted or took again, also weeks later. Click one to put it back.
-- Even brightness (E) smooths out the flicker of automatic exposure and changing light when you play and export. Your pictures are never changed.
+- Go to a frame with the arrow keys, by clicking it, or by typing its number.
+- **Retake (T)** replaces a frame. The original is onion skinned over the live view and stays until the new one is there. Esc cancels.
+- **Hold (+ and −)** changes how many frames an exposure lasts. You can also drag its right edge in the timeline.
+- `,` and `.` move a frame, or drag it. Shift-click selects a range.
+- **Markers (M)**, with notes, also during playback. N goes to the next one.
+- Right-click a frame to insert captures after it.
+- **I and O** set the in and out points for playback. An export is the whole film unless you say otherwise.
+- **Deflicker (E)** evens out exposure in playback and export. Source files are never changed.
+- **Deleted frames**, in the project menu, restores what you deleted or retook, also weeks later.
 
-### Sound and text
+### References
 
-- **Sound:** music, a voice or a noise, or record your own voice while the film plays (macOS asks once for the microphone). It shows as a waveform in the timeline, plays along, and goes into the film. In a voice the app can mark where each word starts, so that you can animate a mouth to it; it listens on your own computer. Settings lets you choose what listens. If Handy or Hugging Face's tools already have it, that copy is used; otherwise it is downloaded once, if you say so.
-- **Titles and words:** a title before the film or a scene, credits after it, or words over the pictures, in any language. "Put the words on the pictures" on a voice makes subtitles.
-- **References:** videos, pictures or YouTube links laid over the picture to animate after. They are never in the film. Drag to move, corners to scale, the knob to turn. Hold Alt to scale x and y separately.
-- All of these are clips in the timeline. Drag a clip to move it, its ends to show more or less, and press C to cut it.
+Video, images, audio and YouTube links share one list, one Add button and the same controls: start frame, speed, duration, loop, lock and split (C). They are clips in the timeline: drag to move, drag an end to trim.
 
-### Films
+- **Video and images** lie over the viewer. Drag to move, corners to scale (Alt for x and y separately), the knob to rotate. They are never exported.
+- **Audio** shows as a waveform. "Include audio" in the export dialog decides whether it goes into the film. The microphone records a voice-over during playback; macOS asks once for access.
+- **Transcribe** marks each word on the timeline for lip sync, and can create subtitles. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
 
-- **Films** at the top left shows all of them. They save themselves as you work, in `~/Movies/stopenmotion`. A film is a folder with `project.json`, `frames/` and `overlays/`. Deleted pictures stay on disk in `frames/`, so nothing you photographed is ever erased by the app.
-- **Export (X)** makes an MP4, a GIF, a MOV for editing, or single pictures. It never replaces a file. When it is ready you can watch it or send it with AirDrop, Mail or Messages.
-- Drop files on the window: pictures become frames, videos become references, sounds become sounds.
-- Settings makes text and buttons larger, and starts the **simple view**: the picture and four large buttons, for small children or visitors at a table.
+### Titles and text
+
+Opening title, title cards, end credits and text overlays, in four typefaces. A title card is a run of frames: hold it, move it, delete it.
+
+### Inspector
+
+Every section of the panel on the right collapses from its title, and the app remembers which are closed. Selecting a clip or a path opens its section.
+
+### Projects
+
+- **Projects** at the top left shows all of them. They save themselves in `~/Movies/stopenmotion`. A project is a folder with `project.json`, `frames/` and `overlays/`. Deleted frames stay on disk in `frames/`.
+- **Export (X):** H.264 MP4, ProRes 422 HQ MOV, GIF, or an image sequence. It never replaces a file.
+- Drop files on the window: images become frames; video and audio become references.
+- **Kiosk mode**, in Settings: viewer and four large buttons, for workshops.
 
 ## Test it, or let an agent drive it
 

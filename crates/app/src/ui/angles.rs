@@ -75,7 +75,7 @@ impl Angles {
                     }
                 }
                 match engine.frame_path_of(i, angle) {
-                    None => say("No picture", WEAK),
+                    None => say("No frame", WEAK),
                     Some(path) => {
                         let now = images.get(&path, Size::Thumb, 1.0).or_else(|| images.any(&path, 1.0));
                         if let Some(texture) = now.or_else(|| self.held.get(&angle).cloned()) {
@@ -115,10 +115,10 @@ impl Angles {
         r.context_menu(|ui| {
             rename = ui.button("Rename…").clicked();
             let camera = engine.camera_status_of(angle).is_some();
-            if ui.add_enabled(camera, Button::new("Turn its camera off")).clicked() {
+            if ui.add_enabled(camera, Button::new("Turn camera off")).clicked() {
                 out.extend([Action::ShowAngle { angle }, Action::SelectCamera { id: None }]);
             }
-            if angle != 0 && ui.button("Remove this angle").on_hover_text("With its pictures. Undo brings it back.").clicked() {
+            if angle != 0 && ui.button("Remove this angle").on_hover_text("Also removes its frames. Can be undone.").clicked() {
                 out.push(Action::RemoveAngle { angle });
             }
         });
@@ -134,14 +134,14 @@ impl Angles {
 /// The cameras that a new angle can have.
 pub fn add_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     ui.set_min_width(220.0);
-    ui.weak("Every press takes a picture with each camera");
+    ui.weak("Each capture takes a frame from every angle");
     for camera in engine.cameras.iter().filter(|c| engine.angle_with(&c.id).is_none()) {
         let text = format!("{}  {}", camera_icon(camera.kind), shorten(&camera.name, 40));
         if ui.button(text).accessible_name(format!("Add {}", camera.name)).clicked() {
             out.push(Action::AddAngle { camera: Some(camera.id.clone()), name: None });
         }
     }
-    if ui.button(format!("{}  Choose its camera later", icon::VIDEO_CAMERA_SLASH)).clicked() {
+    if ui.button(format!("{}  Choose camera later", icon::VIDEO_CAMERA_SLASH)).clicked() {
         out.push(Action::AddAngle { camera: None, name: None });
     }
 }

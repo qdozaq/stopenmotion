@@ -7,61 +7,60 @@ use eframe::egui::{Grid, RichText, ScrollArea, Ui, vec2};
 
 /// Returns true to close.
 pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
-    ui.heading("Keys");
-    ui.weak("Nearly all work by themselves, without holding another one.");
+    ui.heading("Keyboard shortcuts");
     ui.add_space(6.0);
     let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
     let capture = engine.settings.capture_key.as_str();
     let with = |key: &str| format!("{command}{key}");
     let left: [(&str, Vec<(String, &str)>); 3] = [
-        ("Taking pictures", vec![
-            (capture.into(), "Take a picture"),
-            (engine.settings.last_second_key().into(), "Play the last second"),
-            ("F".into(), "Keep down: the last picture. Tap: blink"),
-            ("Delete".into(), "Delete the last picture"),
-            ("+  −".into(), "Hold it longer, shorter"),
-            ("L".into(), "Back to the camera"),
+        ("Capture", vec![
+            (capture.into(), "Capture frame"),
+            (engine.settings.last_second_key().into(), "Play last second"),
+            ("F".into(), "Flip to last frame (tap: auto)"),
+            ("Delete".into(), "Delete last frame"),
+            ("+  −".into(), "Hold longer / shorter"),
+            ("L".into(), "Go to live view"),
         ]),
-        ("What you see", vec![
-            ("Z".into(), "Big view"),
-            ("W".into(), "The whole film in the timeline"),
-            ("S".into(), "Onion skin"),
-            ("D".into(), "Grid"),
+        ("View", vec![
+            ("Z".into(), "Monitor view"),
+            ("W".into(), "Zoom timeline to fit"),
+            ("S".into(), "Onion skinning"),
+            ("D".into(), "Thirds grid"),
             ("G".into(), "Motion paths"),
             ("R".into(), "References"),
-            ("E".into(), "Even out brightness"),
-            ("A".into(), "What plays: all, or the film"),
-            ("1 to 9".into(), "Show an angle"),
+            ("E".into(), "Deflicker"),
+            ("A".into(), "Play all layers / film only"),
+            ("1 to 9".into(), "Switch angle"),
         ]),
         ("Tools", vec![
             ("U".into(), "Undo"),
-            ("B".into(), "Draw a motion path"),
-            ("C".into(), "Cut a clip"),
-            ("Shift-click".into(), "Pick several pictures"),
-            ("K".into(), "This page"),
-            (with("N"), "New film"),
-            (with("O"), "Your films"),
-            (with("D"), "Duplicate"),
+            ("B".into(), "Pen: motion path"),
+            ("C".into(), "Split clip"),
+            ("Shift-click".into(), "Select a range"),
+            ("K".into(), "Keyboard shortcuts"),
+            (with("N"), "New project"),
+            (with("O"), "Projects"),
+            (with("D"), "Duplicate frames"),
         ]),
     ];
     let right: [(&str, Vec<(String, &str)>); 2] = [
-        ("A picture you look at", vec![
-            ("T".into(), "Take it again"),
-            ("Delete".into(), "Delete it"),
-            ("+  −".into(), "Hold it longer, shorter"),
-            ("Comma".into(), "Move it earlier"),
-            ("Period".into(), "Move it later"),
-            ("M".into(), "Pin it"),
-            ("N".into(), "Go to the next pin"),
+        ("Current frame", vec![
+            ("T".into(), "Retake"),
+            ("Delete".into(), "Delete"),
+            ("+  −".into(), "Hold longer / shorter"),
+            ("Comma".into(), "Move earlier"),
+            ("Period".into(), "Move later"),
+            ("M".into(), "Add marker"),
+            ("N".into(), "Next marker"),
         ]),
-        ("The film", vec![
-            ("P".into(), "Play or stop"),
-            ("←  →".into(), "One frame back, on"),
-            ("Shift ←  →".into(), "Ten frames back, on"),
-            ("Home  End".into(), "To the start, the end"),
-            ("[  ]".into(), "Slower, faster"),
-            ("I  O".into(), "Play only from here, to here"),
-            ("Y".into(), "Title"),
+        ("Playback and export", vec![
+            ("P".into(), "Play / stop"),
+            ("←  →".into(), "Step one frame"),
+            ("Shift ←  →".into(), "Step ten frames"),
+            ("Home  End".into(), "First / last frame"),
+            ("[  ]".into(), "Frame rate down / up"),
+            ("I  O".into(), "Set in / out point"),
+            ("Y".into(), "Title card"),
             ("X".into(), "Export"),
         ]),
     ];

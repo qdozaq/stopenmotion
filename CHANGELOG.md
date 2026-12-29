@@ -2,6 +2,20 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, eighth round: professional terms
+
+### New
+
+- **Each section of the inspector collapses** from its title, and the app remembers it. Selecting a clip or a path opens its section.
+
+### Changed
+
+- **Industry terms everywhere.** Onion skinning has frames before, frames after, opacity, falloff and tint. Motion paths have easing: linear, quadratic and cubic, each in, out and in-out, or a custom Bézier. Also: shoot on 1s to 4s, retake, hold, deflicker, aspect ratio, crop keyframes, markers, in and out points, intervalometer, transcribe, split, voice-over, ProRes 422 HQ. Explanations for beginners are gone.
+- **Audio is in References,** with video and images: one list, one Add dialog that takes them together, the same controls. "Include audio" in the export dialog is still there.
+- **The readout shows frame numbers,** the same as on the timeline. With holds it adds the exposure: "Frame 10 of 27 · exposure 8/24". Typing a number goes to that frame.
+- Frames after is next to frames before, no longer under More. Speed, duration and loop of a reference are too.
+- The simple view is called kiosk mode. American spelling.
+
 ## 29 December, seventh round: nothing comes loose
 
 Three more test users, the design critic again and a third code review.

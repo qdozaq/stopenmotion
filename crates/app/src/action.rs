@@ -29,6 +29,8 @@ pub enum Action {
     /// Whether the app keeps an eye on the set: did the camera move, did the light change, was a
     /// hand in the picture?
     SetWatch { on: bool },
+    /// Closes or opens a section of the inspector: onion, shot, references, text, paths or markers.
+    CollapseSection { section: String, on: bool },
     /// For the angle that is shown. `id: null` turns the camera off.
     SelectCamera { id: Option<String> },
     Capture,
@@ -299,7 +301,6 @@ pub enum Dialog {
     /// How to connect phones, DSLRs and others.
     Cameras,
     ImportOverlay,
-    AddSound,
     Settings,
     /// Pictures that were taken out of the film, to put back.
     TakenOut,
@@ -393,6 +394,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"set_timer","seconds":10},
 {"type":"set_click","on":true},
 {"type":"set_watch","on":true},
+{"type":"collapse_section","section":"onion","on":true},
 {"type":"goto","pos":3},
 {"type":"goto_frame","frame":0},
 {"type":"goto_live"},

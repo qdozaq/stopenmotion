@@ -6,20 +6,30 @@ Kept by the product lead (an AI agent) on the branch `product-lead`. [CHANGELOG.
 
 Making a film picture by picture is slow, physical and easily spoiled. The animator's eyes belong on the puppet and their hands are full. The app should be the assistant at their side: it always knows where they are, says so in a few large words, shows what changed, keeps every picture, and otherwise stays quiet.
 
-A child should finish a film without reading anything. A professional should never have to reach past something meant for the child.
+It is made for one person: a semi-professional hobbyist who knows the craft. It uses the vocabulary of animation and editing software, and does not teach it.
 
 ## Rules for decisions
 
 1. **Say what can be done here, here.** What you can do with a picture stands next to the picture, with its key. A right-click may repeat it, but is never the only way.
 2. **Nothing is ever lost.** Pictures stay on disk, an export never replaces a file, everything can be undone, and the app says so when it matters.
 3. **Nothing shortens or changes the film quietly.** If less than the whole film plays or is exported, it says so in plain sight.
-4. **Use the animator's words, or explain in one sentence.** "Onion skin" stays, because the world uses it, with a sentence under it.
-5. **Few choices, all of them good.** What few people need is behind "More". A new control has to earn its place.
+4. **Use the industry's terms.** Onion skinning, easing, exposure, on 2s, retake, deflicker, in and out points, keyframe. Tooltips say what a control does, not what the term means.
+5. **The controls one uses are in reach.** Only what is rare is behind "More", and any section can be collapsed.
 6. **Nothing moves.** Panels keep their size, above all during playback.
 7. **Never by colour alone, never by dragging alone, never by two keys alone.**
 8. **Quiet while shooting.** No pop-ups that wait for an answer.
 
-## Who it is for
+## Changed on 29 December: from beginners to a hobbyist who knows the craft
+
+Paul, who will be using it, asked for a professional tool. The features stay; how they speak has changed. Where the text below says otherwise, this is what counts:
+
+- **Plain words for beginners are gone.** "Steady" is linear, "Slow start" is quadratic ease-in, "Even out brightness" is deflicker, a pin is a marker, "Take again" is retake.
+- **The readout counts frames,** as the timeline, clips and in and out points do. When something is held it also shows the exposure. This replaces "a picture is what you take; a frame is a unit of time".
+- **Audio is a reference like video and images:** one list, one Add dialog, the same controls. Only the export treats it differently, with "Include audio", because a film needs its sound.
+- **Sections of the inspector collapse,** each by itself, and stay that way.
+- **The simple view is now kiosk mode.**
+
+## Who it was first tested for
 
 Eight people tested the app. They are not real: each was an AI agent playing one person, who could only see the window, move the mouse and press keys. They find real traps, but they cannot tell how it feels to hold a puppet. Try it with real people before trusting it fully.
 

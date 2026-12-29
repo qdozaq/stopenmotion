@@ -81,9 +81,9 @@ impl Engine {
     pub fn noticed(&self) -> Option<&'static str> {
         let (note, change) = self.watching.note.filter(|_| self.slot() == Slot::Live && !self.retaking())?;
         Some(match note {
-            Note::Moved => "The camera has moved. Tap F to compare",
-            Note::Light if change.light > 0.0 => "The light is brighter than before",
-            Note::Light => "The light is darker than before",
+            Note::Moved => "Camera moved. Tap F to compare",
+            Note::Light if change.light > 0.0 => "Light change: brighter",
+            Note::Light => "Light change: darker",
             Note::Intruder => return None,
         })
     }
@@ -161,7 +161,7 @@ impl Engine {
         self.watching.forget();
         // While a picture is still there to be taken again without having to move anything.
         if kept.change.is_some_and(|c| c.note() == Some(Note::Intruder)) {
-            let text = "Something large was in that picture, perhaps a hand. If it was, press Delete and take it again.";
+            let text = "Possible hand or object in the last frame. Delete removes it.";
             self.notify(Level::Warn, "watch", "intruder", text.into(), None);
         }
     }

@@ -220,7 +220,7 @@ impl Project {
         self.add_overlay(Overlay {
             id,
             kind: Kind::Text,
-            name: "Words".into(),
+            name: "Text".into(),
             count: 1,
             looped: true,
             length: Some(frames.max(1)),
@@ -254,7 +254,7 @@ impl Project {
             self.overlays.push(Overlay {
                 id,
                 kind: Kind::Text,
-                name: "Words".into(),
+                name: "Text".into(),
                 count: 1,
                 looped: true,
                 length: Some(*frames),

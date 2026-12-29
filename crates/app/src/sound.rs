@@ -41,8 +41,8 @@ pub struct Sound {
 
 pub fn load(dir: &Path) -> Result<Sound, String> {
     let path = dir.join(FILE);
-    let bytes = fs::read(&path).map_err(|e| format!("Could not read the sound {}: {e}", path.display()))?;
-    let samples = read_wav(&bytes).ok_or_else(|| format!("The sound {} is damaged", path.display()))?;
+    let bytes = fs::read(&path).map_err(|e| format!("Could not read the audio file {}: {e}", path.display()))?;
+    let samples = read_wav(&bytes).ok_or_else(|| format!("The audio file {} is damaged", path.display()))?;
     let loudest = |part: &[i16]| part.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
     let peaks = samples.chunks(stopenmotion_sound::RATE as usize / PEAKS).map(loudest).collect();
     let words = fs::read(dir.join(WORDS)).ok().and_then(|json| serde_json::from_slice(&json).ok());

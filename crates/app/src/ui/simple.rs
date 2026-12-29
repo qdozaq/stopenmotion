@@ -130,7 +130,7 @@ impl Simple {
                 out.push(Action::Ui { ui: UiState { simple: false, ..engine.ui.clone() } });
             }
         }
-        r.accessible_name("Leave the simple view");
+        r.accessible_name("Exit kiosk mode");
     }
 }
 

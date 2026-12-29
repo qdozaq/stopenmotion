@@ -26,7 +26,7 @@ pub fn to_trash() -> Id {
 fn ask(ui: &mut Ui, film: &Film, out: &mut Actions) {
     ui.heading(format!("Move “{}” to the Trash?", film.name));
     ui.add_space(6.0);
-    let texture = count(film.pictures, "picture", "pictures");
+    let texture = count(film.pictures, "exposure", "exposures");
     ui.label(format!("It has {texture} and was last changed {}. You can put it back from the Trash in the Finder.", ago(film.changed)));
     let answer = button_row(ui, |ui| {
         let keep = primary_button(ui, "Keep it", true).clicked();
@@ -56,7 +56,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions
         ask(ui, film, out);
         return None;
     }
-    ui.heading("Your films");
+    ui.heading("Projects");
     ui.add_space(8.0);
     let height = (ui.ctx().content_rect().height() - 190.0).clamp(220.0, 560.0);
     ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
@@ -74,7 +74,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions
     });
     let close = button_row(ui, |ui| {
         let close = ui.add(Button::new("Close").min_size(vec2(84.0, 28.0))).clicked();
-        if ui.button("Open another folder…").on_hover_text("For a film that is kept somewhere else").clicked() {
+        if ui.button("Open another folder…").on_hover_text("Open a project stored elsewhere").clicked() {
             wish = Some(Wish::Browse);
         }
         close
@@ -84,12 +84,12 @@ pub fn show(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions
 
 fn new_card(ui: &mut Ui) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(CARD, PICTURE + TEXT), Sense::click());
-    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "New film"));
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "New project"));
     let color = if r.hovered() || r.has_focus() { ACCENT } else { WEAK };
     let picture = Rect::from_min_size(rect.min, vec2(CARD, PICTURE));
     ui.painter().rect(picture, 8.0, theme::SUNKEN, Stroke::new(1.5, color), StrokeKind::Inside);
     ui.painter().text(picture.center(), Align2::CENTER_CENTER, icon::PLUS, FontId::proportional(34.0), color);
-    ui.painter().text(picture.left_bottom() + vec2(2.0, 8.0), Align2::LEFT_TOP, "New film", FontId::proportional(15.0), theme::TEXT);
+    ui.painter().text(picture.left_bottom() + vec2(2.0, 8.0), Align2::LEFT_TOP, "New project", FontId::proportional(15.0), theme::TEXT);
     r.clicked()
 }
 
@@ -120,7 +120,7 @@ fn card(ui: &mut Ui, film: &Film, open: bool, engine: &Engine, images: &mut Imag
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.add(Label::new(RichText::new(super::words::in_order(&film.name)).size(15.0)).truncate());
         let about = if open { "open now".to_owned() } else { ago(film.changed) };
-        ui.add(Label::new(RichText::new(format!("{}, {about}", count(film.pictures, "picture", "pictures"))).color(WEAK)).truncate());
+        ui.add(Label::new(RichText::new(format!("{}, {about}", count(film.pictures, "exposure", "exposures"))).color(WEAK)).truncate());
     }
     let corner = Rect::from_min_size(below.right_top() - vec2(28.0, 0.0), vec2(26.0, 24.0));
     {
@@ -130,7 +130,7 @@ fn card(ui: &mut Ui, film: &Film, open: bool, engine: &Engine, images: &mut Imag
                 reveal(&film.path);
             }
             let trash = ui.add_enabled(!open, Button::new(format!("{}  Move to the Trash…", icon::TRASH)));
-            if trash.on_disabled_hover_text("Open another film first").clicked() {
+            if trash.on_disabled_hover_text("Open another project first").clicked() {
                 ui.data_mut(|d| d.insert_temp(to_trash(), film.path.clone()));
             }
         });

@@ -87,7 +87,7 @@ impl Canvas {
         let area = ui.max_rect();
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         response.widget_info(|| {
-            eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Canvas, true, "Picture")
+            eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Canvas, true, "Viewer")
         });
         let aspect = engine.project.aspect();
         let room = area.shrink2(vec2(18.0, 18.0));
@@ -182,14 +182,14 @@ impl Canvas {
                 let shows = |o: &Overlay| laid_over(engine, o) && o.source_index(time, project.fps).is_some();
                 if !project.show_overlays || !project.overlays.iter().any(shows) {
                     let font = FontId::proportional(15.0);
-                    painter.text(rect.center(), Align2::CENTER_CENTER, "No picture here yet", font, WEAK);
+                    painter.text(rect.center(), Align2::CENTER_CENTER, "No frame", font, WEAK);
                 }
                 return true;
             }
             Slot::Live => engine.live_frame().map(|f| images.live(project.view, &f)),
             Slot::Frame(i) => {
                 let Some(path) = engine.frame_path(i) else {
-                    let text = format!("No picture from {} in this frame", project.angle_name(project.view));
+                    let text = format!("No image from {} in this frame", project.angle_name(project.view));
                     painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), WEAK);
                     self.held = None;
                     return true;
@@ -205,7 +205,7 @@ impl Canvas {
                     painter.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "This picture's file could not be read",
+                        "This frame's file could not be read",
                         FontId::proportional(15.0),
                         LIVE,
                     );
@@ -226,7 +226,7 @@ impl Canvas {
             return;
         }
         let (title, detail, retry) = match engine.camera_status() {
-            None => ("No camera", "Choose one above, or import pictures you already have.".to_owned(), false),
+            None => ("No camera", "Choose one above, or import images.".to_owned(), false),
             Some(Status::Failed(e)) => ("The camera is not working", e, true),
             Some(_) => (
                 "Starting the camera…",
@@ -316,9 +316,9 @@ impl Canvas {
             paint_anchors(painter, view, &self.draft, self.draft.len().checked_sub(1), true);
         }
         let hint = match self.draft.len() {
-            0 => "Click where the movement starts. Drag as you click to bend the path.",
-            1 => "Click where it ends, or add more points on the way.",
-            _ => "Enter or double-click to finish. Esc to start over.",
+            0 => "Click to place the start point. Drag to pull out Bézier handles.",
+            1 => "Click to add points.",
+            _ => "Enter or double-click to finish. Esc to cancel.",
         };
         caption(painter, view.rect.center_bottom() - vec2(0.0, 22.0), hint);
     }

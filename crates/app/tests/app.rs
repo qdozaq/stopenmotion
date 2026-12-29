@@ -103,7 +103,7 @@ impl App {
     /// Where the picture is on screen: at the middle of the canvas, as large as fits.
     fn canvas(&self) -> impl Fn(f64, f64) -> [f64; 2] + use<> {
         let ui = self.get("/ui");
-        let rect = ui.as_array().unwrap().iter().find(|e| e["label"] == "Picture").unwrap()["rect"].clone();
+        let rect = ui.as_array().unwrap().iter().find(|e| e["label"] == "Viewer").unwrap()["rect"].clone();
         let r: Vec<f64> = serde_json::from_value(rect).unwrap();
         let p = &self.state()["project"];
         let aspect = p["width"].as_f64().unwrap() / p["height"].as_f64().unwrap();
@@ -339,13 +339,13 @@ fn export_through_the_dialog() {
     app.post("/simulate", json!({ "frames": 3 }));
     app.input(json!({ "key": "E", "modifiers": ["command"] }));
     let labels = app.get("/ui").to_string();
-    for wanted in ["Format", "Shape", "Size", "File name"] {
+    for wanted in ["Format", "Aspect ratio", "Size", "File name"] {
         assert!(labels.contains(wanted), "no {wanted}");
     }
     assert!(!labels.contains("Last frame"));
     app.input(json!({ "click": "More export settings" }));
     let labels = app.get("/ui").to_string();
-    for wanted in ["First frame", "Last frame", "Repeat"] {
+    for wanted in ["First frame", "Last frame", "Loops"] {
         assert!(labels.contains(wanted), "no {wanted}");
     }
     let state = app.input(json!({ "click": "Cancel" }));
@@ -361,7 +361,7 @@ fn pictures_are_held_and_taken_on_twos() {
     let f = files(&state);
     assert_eq!((f.len(), &f[1], &f[3], state["playhead"]["slot"].as_str()), (4, &f[3], &f[1], Some("live")));
     // New ones for two frames each.
-    let state = app.input(json!([{ "click": "Each picture for 2 frames" }, { "key": "Space" }]));
+    let state = app.input(json!([{ "click": "Shoot on 2s" }, { "key": "Space" }]));
     let f = files(&state);
     assert_eq!((f.len(), &f[4]), (6, &f[5]));
     // A held picture is taken again and deleted as a whole.
@@ -379,7 +379,7 @@ fn the_old_picture_can_be_kept_after_all() {
     let app = App::start();
     let before = files(&app.post("/simulate", json!({ "frames": 5, "camera": "sim" })));
     app.act(json!({ "type": "goto_frame", "frame": 2 }));
-    let state = app.input(json!({ "click": "Take again" }));
+    let state = app.input(json!({ "click": "Retake" }));
     assert_eq!((frames(&state), &state["retaking"]), (5, &json!(true)));
     let state = app.input(json!({ "key": "Escape" }));
     assert_eq!((files(&state), &state["playhead"]), (before, &json!({ "pos": 2, "slot": { "frame": 2 } })));
@@ -425,7 +425,7 @@ fn deleting_on_the_live_view_takes_the_last_picture() {
     let taken = files(&app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "Space" }])));
     let state = app.input(json!({ "key": "Backspace" }));
     assert_eq!((files(&state), &state["playhead"]["slot"]), (taken[..2].to_vec(), &json!("live")));
-    assert!(state["notices"].to_string().contains("Picture deleted"));
+    assert!(state["notices"].to_string().contains("Frame deleted"));
     let state = app.input(json!({ "click": "Undo" }));
     assert_eq!(files(&state), taken);
     app.input(json!([{ "key": "Backspace" }, { "key": "Backspace" }, { "key": "Backspace" }, { "key": "Backspace" }]));
@@ -553,12 +553,12 @@ fn the_shelf_shows_films_and_begins_new_ones() {
     let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
     assert_eq!((state["project"]["name"].as_str(), frames(&state)), (Some("Red goat"), 2));
     app.input(json!([{ "key": "N", "modifiers": ["command"] }, { "key": "Enter" }]));
-    app.input(json!({ "click": "Films" }));
+    app.input(json!({ "click": "Projects" }));
     app.until("the films are listed", |_| app.get("/ui").to_string().contains("Open Red goat"));
     let state = app.input(json!({ "click": "Open Red goat" }));
     assert_eq!((state["project"]["name"].as_str(), frames(&state), &state["ui"]["dialog"]), (Some("Red goat"), 2, &Value::Null));
-    assert!(app.fail(json!({ "type": "trash_film", "path": state["dir"] })).contains("Open another film first"));
-    assert!(app.fail(json!({ "type": "trash_film", "path": "/usr" })).contains("not a film"));
+    assert!(app.fail(json!({ "type": "trash_film", "path": state["dir"] })).contains("Open another project first"));
+    assert!(app.fail(json!({ "type": "trash_film", "path": "/usr" })).contains("not a project"));
 }
 
 #[test]
@@ -583,7 +583,7 @@ fn the_big_view_shows_only_the_picture() {
     let app = App::start();
     app.input(json!([{ "key": "Space" }, { "key": "Z" }]));
     let labels = app.get("/ui").to_string();
-    assert!(labels.contains("Leave the big view") && !labels.contains("Scrubber"));
+    assert!(labels.contains("Exit monitor view") && !labels.contains("Scrubber"));
     // The keys go on working.
     let state = app.input(json!([{ "key": "Space" }, { "key": "ArrowLeft" }]));
     assert_eq!((frames(&state), state["playhead"]["pos"].as_u64()), (2, Some(1)));
@@ -617,14 +617,14 @@ fn titles_and_words_are_part_of_the_film() {
     app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
     app.act(json!({ "type": "hold", "frame": 0, "frames": 6 }));
     // Through the side panel, typing at once.
-    app.input(json!([{ "click": "Add text" }, { "click": "Title before the film" }, { "text": "BEAR" }]));
-    let state = app.input(json!({ "click": "Card: Red" }));
+    app.input(json!([{ "click": "Add text" }, { "click": "Opening title" }, { "text": "BEAR" }]));
+    let state = app.input(json!({ "click": "Background: Red" }));
     assert_eq!((frames(&state), state["project"]["live_at"].as_u64()), (30, Some(30)));
     let words = &state["project"]["frames"][23]["words"];
     assert_eq!((&words["text"], &words["card"]), (&json!("BEAR"), &json!([164, 42, 36])));
     assert!(state["project"]["frames"][24].get("words").is_none());
     // Words over the pictures begin after the title.
-    let state = app.input(json!([{ "click": "Add text" }, { "click": "Words over the pictures" }, { "text": "HELLO" }]));
+    let state = app.input(json!([{ "click": "Add text" }, { "click": "Text overlay" }, { "text": "HELLO" }]));
     let clip = &state["project"]["overlays"][0];
     assert_eq!((&clip["start"], &clip["words"]["text"], &clip["kind"]), (&json!(24), &json!("HELLO"), &json!("text")));
     app.act(json!({ "type": "trim_overlay", "id": clip["id"], "end": 27 }));
@@ -645,7 +645,7 @@ fn titles_and_words_are_part_of_the_film() {
     let dir = app.quit();
     let app = App::start_in(dir);
     assert_eq!(app.state()["project"]["overlays"][0]["words"]["text"], "HELLO");
-    assert!(app.fail(json!({ "type": "retake_frame", "frame": 2 })).contains("This is a title"));
+    assert!(app.fail(json!({ "type": "retake_frame", "frame": 2 })).contains("This is a title card"));
     // The title looks the same in the window.
     app.act(json!({ "type": "goto_frame", "frame": 0 }));
     let at = app.canvas()(0.5, 0.9);
@@ -659,7 +659,7 @@ fn a_voice_becomes_subtitles() {
     let state = app.post("/simulate", json!({ "frames": 40, "words": ["Hello", "there.", "How", "are", "you?"], "pos": 0 }));
     let id = state["project"]["overlays"][0]["id"].clone();
     app.act(json!({ "type": "select", "item": { "overlay": id } }));
-    let state = app.input(json!({ "click": "Put the words on the pictures" }));
+    let state = app.input(json!({ "click": "Create subtitles" }));
     let clips: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().filter(|o| o["kind"] == "text").collect();
     let said: Vec<_> = clips.iter().map(|o| o["words"]["text"].as_str().unwrap()).collect();
     assert_eq!(said, ["Hello there.", "How are you?"]);
@@ -683,7 +683,7 @@ fn it_notices_a_bump_new_light_and_a_hand() {
     let state = app.until("the bump is noticed", |s| s["noticed"]["note"] == "moved");
     let moved = &state["noticed"]["moved"];
     assert!(close(&moved[0], 14.0 / 1280.0, 0.001) && close(&moved[1], -6.0 / 1280.0, 0.001), "{moved}");
-    assert!(app.get("/ui").to_string().contains("The camera has moved"));
+    assert!(app.get("/ui").to_string().contains("Camera moved"));
     // Put back, all is well.
     app.act(json!({ "type": "simulate_trouble" }));
     app.until("it is quiet again", |s| s["noticed"].is_null());
@@ -694,7 +694,7 @@ fn it_notices_a_bump_new_light_and_a_hand() {
     app.until("the light is as in the last picture", |s| s["noticed"].is_null());
     app.act(json!({ "type": "simulate_trouble", "light": 0.75, "hand": true }));
     app.input(json!({ "key": "Space" }));
-    app.until("the hand is noticed", |s| s["notices"].to_string().contains("perhaps a hand"));
+    app.until("the hand is noticed", |s| s["notices"].to_string().contains("Possible hand"));
 
     // After a break it goes by the last picture there is.
     app.act(json!([{ "type": "delete_frames", "from": 4, "to": 4 }, { "type": "simulate_trouble" }]));
@@ -719,7 +719,7 @@ fn everything_can_be_done_with_single_keys() {
     assert_eq!(files(&state).len(), 4, "undone");
     let state = app.input(json!([{ "key": "CloseBracket" }]));
     assert_eq!(state["project"]["fps"], 15.0);
-    assert!(state["notices"].to_string().contains("15 frames a second"));
+    assert!(state["notices"].to_string().contains("15 fps"));
     assert_eq!(app.input(json!([{ "key": "OpenBracket" }, { "key": "OpenBracket" }]))["project"]["fps"], 10.0);
     // The page of keys, and out of it again.
     assert_eq!(app.input(json!({ "key": "K" }))["ui"]["dialog"], "keys");
@@ -734,14 +734,14 @@ fn text_and_buttons_can_be_larger() {
     let app = App::start();
     let width = |label: &str| {
         let ui = app.get("/ui");
-        let r = ui.as_array().unwrap().iter().find(|e| e["label"] == "Picture").unwrap_or_else(|| panic!("no {label}"))["rect"].clone();
+        let r = ui.as_array().unwrap().iter().find(|e| e["label"] == "Viewer").unwrap_or_else(|| panic!("no {label}"))["rect"].clone();
         r[2].as_f64().unwrap() - r[0].as_f64().unwrap()
     };
     let before = width("Picture");
     app.act(json!({ "type": "set_scale", "scale": 1.4 }));
     // There are fewer points for everything, so the picture gets less of them.
     assert!(width("Picture") < before * 0.8);
-    assert_eq!(app.input(json!({ "click": "Take picture" }))["project"]["frames"].as_array().unwrap().len(), 1);
+    assert_eq!(app.input(json!({ "click": "Capture" }))["project"]["frames"].as_array().unwrap().len(), 1);
     assert!(app.fail(json!({ "type": "set_scale", "scale": 9 })).contains("0.8 to 2"));
 }
 
@@ -807,7 +807,7 @@ fn several_deleted_at_once_come_back_at_once() {
     let start = files(&app.post("/simulate", json!({ "frames": 12 })));
     let state = app.input(json!(vec![json!({ "key": "Delete" }); 7]));
     assert_eq!(frames(&state), 5);
-    assert!(state["notices"].to_string().contains("7 pictures deleted"), "{}", state["notices"]);
+    assert!(state["notices"].to_string().contains("7 frames deleted"), "{}", state["notices"]);
     assert_eq!(files(&app.input(json!({ "click": "Undo" }))), start);
 }
 
@@ -841,7 +841,7 @@ fn two_exports_at_once_do_not_overwrite_each_other() {
 #[test]
 fn the_simple_view_cannot_be_broken() {
     let app = App::start();
-    app.input(json!([{ "click": "Settings" }, { "click": "Start the simple view with a new film" }]));
+    app.input(json!([{ "click": "Settings" }, { "click": "Start kiosk mode with a new project" }]));
     // Everything a small child may press.
     let mash = ["Space", "Space", "Space", "Delete", "Z", "K", "X", "T", "U", "S", "E", "Escape", "Tab", "Backspace", "A", "G"];
     let state = app.input(json!(mash.iter().map(|k| json!({ "key": k })).collect::<Vec<_>>()));
@@ -864,7 +864,7 @@ fn the_simple_view_cannot_be_broken() {
     let dir = app.quit();
     let app = App::start_in(dir);
     assert_eq!(app.state()["ui"]["simple"], true);
-    app.input(json!({ "click": "Leave the simple view" }));
+    app.input(json!({ "click": "Exit kiosk mode" }));
     assert_eq!(app.state()["ui"]["simple"], true, "a click is not enough");
 }
 
@@ -889,7 +889,7 @@ fn files_dropped_on_the_dialog_go_into_it() {
     let dir = tempfile::tempdir().unwrap();
     let voice = dir.path().join("Voice.m4a");
     ffmpeg(&["-f", "lavfi", "-i", "sine=300:d=2", "-c:a", "aac", voice.to_str().unwrap()]);
-    app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "click": "Add a sound" }, { "drop": [voice] }]));
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "click": "Add references" }, { "drop": [voice] }]));
     assert_eq!(app.state()["project"]["overlays"], json!([]), "not behind its back");
     let state = app.input(json!({ "click": "Add" }));
     // It starts with the film, although one was on the live view after the last picture.
@@ -967,7 +967,7 @@ fn a_voice_is_recorded_to_the_film() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 30, "project": { "fps": 20 }, "camera": "sim" }));
     app.act(json!({ "type": "goto_frame", "frame": 10 }));
-    app.input(json!({ "click": "Record" }));
+    app.input(json!({ "click": "Record voice-over" }));
     let state = app.until("the film plays along", |s| s["recording"]["seconds"].as_f64() > Some(1.0));
     assert_eq!(state["playing"], true);
     // Space ends it, and takes no picture.
@@ -1026,7 +1026,7 @@ fn another_shape_is_for_that_file_only() {
 #[test]
 fn a_title_for_the_next_scene_goes_where_one_is() {
     let app = App::start();
-    app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "click": "Add text" }, { "click": "Title here, for the next scene" }, { "text": "Two" }]));
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "click": "Add text" }, { "click": "Title card here" }, { "text": "Two" }]));
     let state = app.input(json!([{ "click": "Live" }, { "key": "Space" }]));
     let film = state["project"]["frames"].as_array().unwrap();
     assert_eq!((film.len(), &film[2]["words"]["text"], film[26].get("words")), (27, &json!("Two"), None));
@@ -1059,9 +1059,9 @@ fn what_was_taken_out_can_be_put_back_even_later() {
     let dir = app.quit();
     let app = App::start_in(dir);
     assert!(!app.state()["can_undo"].as_bool().unwrap());
-    app.input(json!([{ "click": "Project menu" }, { "click": "Pictures taken out…" }]));
+    app.input(json!([{ "click": "Project menu" }, { "click": "Deleted frames…" }]));
     app.act(json!({ "type": "list_taken_out" }));
-    let state = app.input(json!({ "click": format!("Put back {}", taken[1]) }));
+    let state = app.input(json!({ "click": format!("Restore {}", taken[1]) }));
     assert_eq!((files(&state), &state["ui"]["dialog"]), (vec![taken[1].clone(), taken[2].clone()], &Value::Null));
     assert!(app.fail(json!({ "type": "put_back", "file": "../project.json" })).contains("not there"));
     assert_eq!(frames(&app.input(json!({ "key": "U" }))), 1);
@@ -1076,7 +1076,7 @@ fn undo_says_what_and_shows_where() {
     app.act(json!({ "type": "goto_frame", "frame": 7 }));
     let state = app.input(json!({ "key": "U" }));
     assert_eq!(state["playhead"]["pos"], 2);
-    assert!(app.get("/ui").to_string().contains("Undone: picture taken"));
+    assert!(app.get("/ui").to_string().contains("Undone: capture"));
 }
 
 #[test]
@@ -1103,7 +1103,7 @@ fn the_picture_keeps_its_place_whatever_is_added() {
     let app = App::start();
     let place = |app: &App| {
         let ui = app.get("/ui");
-        ui.as_array().unwrap().iter().find(|e| e["label"] == "Take picture").unwrap()["rect"].clone()
+        ui.as_array().unwrap().iter().find(|e| e["label"] == "Capture").unwrap()["rect"].clone()
     };
     app.post("/simulate", json!({ "frames": 5, "words": ["one"] }));
     let one = place(&app);
@@ -1135,7 +1135,7 @@ fn a_new_title_cuts_a_recording_without_known_words_too() {
     let mut starts: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().map(|o| o["start"].as_i64().unwrap()).collect();
     starts.sort();
     assert!(starts.len() == 2 && starts[0] == 0 && (30..=36).contains(&starts[1]), "{starts:?}");
-    assert!(state["notices"].to_string().contains("cut in a pause"));
+    assert!(state["notices"].to_string().contains("split at the title card"));
 }
 
 #[test]
@@ -1180,7 +1180,7 @@ fn a_picture_passes_a_title_and_the_voice_stays() {
 fn recordings_share_a_row_and_the_shutter_stays() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 40, "project": { "fps": 10 }, "camera": "sim" }));
-    let shutter = |app: &App| app.get("/ui").to_string().split("Take picture").nth(1).unwrap().split(']').next().unwrap().to_owned();
+    let shutter = |app: &App| app.get("/ui").to_string().split("Capture").nth(1).unwrap().split(']').next().unwrap().to_owned();
     let mut rows = Vec::new();
     let before = shutter(&app);
     for from in [0, 20, 0] {
@@ -1538,7 +1538,7 @@ fn even_brightness_stops_flicker_in_view_and_export_only_when_on() {
     assert_eq!(state["brightness_gains"].as_array().unwrap().len(), 17);
     assert!((0..16).all(|i| std::fs::read(frame_file(&state, i)).unwrap() == originals[i]));
 
-    app.input(json!({ "click": "Even out brightness" }));
+    app.input(json!({ "click": "Deflicker" }));
     assert_eq!(export("off", json!([0, 15])), raw);
 }
 
@@ -1582,16 +1582,16 @@ fn every_slider_explains_itself() {
         }
     };
     app.act(json!({ "type": "set_onion", "onion": { "before": 2, "opacity": 0.4, "falloff": 0.5 } }));
-    explains("Pictures before", "How many earlier pictures");
-    explains("Onion opacity", "How strongly the last picture");
-    app.input(json!({ "click": "More onion skin settings" }));
-    explains("Pictures after", "How many later pictures");
-    explains("Onion falloff", "from the nearest: 40%, 20%");
-    explains("Timeline zoom", "How wide each frame is");
+    explains("Onion frames before", "Number of previous exposures");
+    explains("Onion opacity", "Opacity of the nearest");
+    app.input(json!({ "click": "More onion skinning settings" }));
+    explains("Onion frames after", "Number of following exposures");
+    explains("Onion falloff", "nearest first: 40%, 20%");
+    explains("Timeline zoom", "Timeline zoom");
     app.act(json!({ "type": "select", "item": { "overlay": overlay } }));
-    explains("Reference opacity", "never part of an export");
+    explains("Reference opacity", "Opacity of the reference");
     app.act(json!({ "type": "put_guide", "guide": line }));
-    explains("Mark size", "now 5% of the height");
+    explains("Tick size", "5% of the frame height");
 }
 
 impl App {
@@ -1637,7 +1637,7 @@ fn a_reference_is_cut_dragged_and_trimmed_in_the_timeline() {
     assert_eq!(clips(&state), [clip("Test clip", 0, 0, 3), clip("Test clip 2", 0, 3, 9)]);
     // The menu cuts where it was opened.
     app.input(json!({ "right_click": at(8.5, 0) }));
-    let state = app.input(json!({ "click": "Cut here, at frame 9" }));
+    let state = app.input(json!({ "click": "Split at frame 9" }));
     let cut = [clip("Test clip", 0, 0, 3), clip("Test clip 2", 0, 3, 5), clip("Test clip 3", 0, 8, 4)];
     assert_eq!(clips(&state), cut);
 
@@ -1679,7 +1679,7 @@ fn locked_clips_stay_put_and_bad_cuts_are_explained() {
     assert!(app.fail(json!({ "type": "cut_overlay", "id": id })).contains("locked"));
     assert!(app.fail(json!({ "type": "delete_overlay", "id": id })).contains("locked"));
     app.act(json!([{ "type": "select", "item": "none" }, { "type": "goto_frame", "frame": 0 }]));
-    assert!(app.fail(json!({ "type": "cut_overlay" })).contains("no reference to cut"));
+    assert!(app.fail(json!({ "type": "cut_overlay" })).contains("no clip to split"));
 }
 
 #[test]
@@ -1702,7 +1702,7 @@ fn playing_everything_goes_to_the_end_of_the_longest_reference() {
     assert!(!seen.contains("\"live\"") && seen.contains("{\"empty\":4}") && seen.contains("{\"empty\":8}"), "{seen:?}");
     assert_eq!(state["playhead"]["pos"], 9);
 
-    let state = app.input(json!({ "click": "Play: Everything" }));
+    let state = app.input(json!({ "click": "Play: All layers" }));
     assert_eq!((&state["project"]["play_all"], &state["plays"]), (&json!(false), &json!([0, 3])));
     app.act(json!([{ "type": "goto_frame", "frame": 0 }, { "type": "play" }]));
     let state = app.until("playback ends", |s| s["playing"] == false);
@@ -1890,7 +1890,7 @@ fn typing_a_length_stretches_the_clip_to_it() {
     app.act(json!({ "type": "select", "item": { "overlay": id } }));
     let panel = [1300, 400];
     app.input(json!({ "scroll": { "at": panel, "by": [0, -400] } }));
-    let state = app.input(json!([{ "click": "Lasts" }, { "text": "3" }, { "text": "0" }, { "text": "0" }, { "key": "Enter" }]));
+    let state = app.input(json!([{ "click": "Duration" }, { "text": "3" }, { "text": "0" }, { "text": "0" }, { "key": "Enter" }]));
     let speed = &state["project"]["overlays"][0]["timing"]["speed"];
     // 240 frames of a 24 fps clip over 300 frames at 12 fps.
     assert!(close(speed, 0.4, 0.001), "{speed}");
@@ -2074,4 +2074,38 @@ fn no_angle_is_left_out_by_accident() {
     let s = app.act(json!({"type": "undo"}));
     assert_eq!(shots(&s)[0]["angles"][&key], first["angles"][&key]);
     assert!(app.fail(json!({"type": "remove_angle", "angle": 0})).contains("Only angles you have added"));
+}
+
+#[test]
+fn sections_of_the_inspector_can_be_closed() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 6, "overlay_frames": 6 }));
+    let overlay = state["project"]["overlays"][0]["id"].clone();
+    let shows = |label: &str| app.get("/ui").to_string().contains(label);
+    assert!(shows("Onion opacity") && shows("Shoot on 2s"));
+    // A row that is too wide would push all of the panel out of sight.
+    let ui = app.get("/ui");
+    let left = |label: &str| ui.as_array().unwrap().iter().find(|e| e["label"] == label).unwrap()["rect"][0].as_f64().unwrap();
+    let right = ui.as_array().unwrap().iter().find(|e| e["label"] == "Apply exposure to all frames").unwrap()["rect"][2].as_f64().unwrap();
+    assert!(right - left("Collapse Shot") <= 262.0, "{right}");
+    app.input(json!({ "click": "Collapse Onion skinning" }));
+    assert!(!shows("Onion opacity") && shows("Shoot on 2s"), "only that one");
+    // The switch in its title still works.
+    assert_eq!(app.input(json!({ "click": "Hide onion skinning" }))["project"]["onion"]["enabled"], false);
+    for section in ["shot", "references", "text", "paths", "markers"] {
+        app.act(json!({ "type": "collapse_section", "section": section, "on": true }));
+    }
+    assert!(!shows("Shoot on 2s"));
+    assert!(app.fail(json!({ "type": "collapse_section", "section": "nope", "on": true })).contains("no section"));
+    // Choosing something opens the section with its settings, which can be closed again.
+    app.act(json!({ "type": "select", "item": { "overlay": overlay } }));
+    app.until("its settings are open", |_| shows("Reference opacity"));
+    app.input(json!({ "click": "Collapse References" }));
+    assert!(!shows("Reference opacity"));
+    // The app remembers it.
+    let app = App::start_in(app.quit());
+    let labels = app.get("/ui").to_string();
+    assert!(labels.contains("Expand Onion skinning") && labels.contains("Expand References"), "{labels}");
+    app.input(json!({ "click": "Expand Onion skinning" }));
+    assert!(app.get("/ui").to_string().contains("Onion opacity"));
 }

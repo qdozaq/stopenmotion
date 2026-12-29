@@ -422,7 +422,7 @@ impl Timeline {
             ui.set_min_width(210.0);
             let Slot::Frame(i) = slot else {
                 let end = project.live_at == n;
-                if ui.add_enabled(!end, egui::Button::new("Take pictures at the end again")).clicked() {
+                if ui.add_enabled(!end, egui::Button::new("Resume capture at end")).clicked() {
                     out.push(Action::SetLivePosition { at: n });
                 }
                 return;
@@ -435,17 +435,17 @@ impl Timeline {
             ui.weak(match &project.frames[i].words {
                 _ if many => format!("Frames {} to {}", from + 1, to + 1),
                 Some(words) => super::words::in_order(words.title()),
-                None => format!("Picture {}", project.pictures_before(first + 1)),
+                None => format!("Frame {}", first + 1),
             });
             if !many {
                 ui.horizontal(|ui| {
-                    ui.label("Hold for");
+                    ui.label("Hold");
                     let mut wanted = frames;
-                    if ui.add_enabled(frames > 1, egui::Button::new(icon::MINUS)).accessible_name("Hold shorter").clicked() {
+                    if ui.add_enabled(frames > 1, egui::Button::new(icon::MINUS)).accessible_name("Decrease hold").clicked() {
                         wanted -= 1;
                     }
                     ui.label(count(frames, "frame", "frames"));
-                    if ui.button(icon::PLUS).accessible_name("Hold longer").clicked() {
+                    if ui.button(icon::PLUS).accessible_name("Increase hold").clicked() {
                         wanted += 1;
                     }
                     if wanted != frames {
@@ -472,31 +472,31 @@ impl Timeline {
             if ui.button("Delete").clicked() {
                 out.push(Action::DeleteFrames { from, to });
             }
-            if !many && ui.button("Take again").on_hover_text("Deletes this frame and takes the next picture in its place").clicked() {
+            if !many && ui.button("Retake").on_hover_text("The next capture replaces this frame").clicked() {
                 out.push(Action::RetakeFrame { frame: i });
             }
             ui.separator();
-            if ui.button("Take pictures after this").clicked() {
+            if ui.button("Insert capture after this frame").clicked() {
                 out.push(Action::SetLivePosition { at: to + 1 });
             }
-            if project.live_at != n && ui.button("Take pictures at the end").clicked() {
+            if project.live_at != n && ui.button("Capture at end").clicked() {
                 out.push(Action::SetLivePosition { at: n });
             }
             ui.separator();
             let (a, b) = project.play_range().unwrap_or((0, 0));
             if many {
-                if ui.button("Play and export only these").clicked() {
+                if ui.button("Set in and out around these").clicked() {
                     out.push(Action::SetRange { range: Some([from, to]) });
                 }
             } else {
-                if ui.add(egui::Button::new("Start the play range here").shortcut_text("I")).clicked() {
+                if ui.add(egui::Button::new("Set in point").shortcut_text("I")).clicked() {
                     out.push(Action::SetRange { range: Some([first, b.max(last)]) });
                 }
-                if ui.add(egui::Button::new("End the play range here").shortcut_text("O")).clicked() {
+                if ui.add(egui::Button::new("Set out point").shortcut_text("O")).clicked() {
                     out.push(Action::SetRange { range: Some([a.min(first), last]) });
                 }
             }
-            if project.range.is_some() && ui.button("Clear the play range").clicked() {
+            if project.range.is_some() && ui.button("Clear in and out points").clicked() {
                 out.push(Action::SetRange { range: None });
             }
         });
@@ -576,13 +576,12 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     let area = ui.max_rect();
     // Three groups: speed at the left, the playback buttons in the very middle, zoom at the right.
     ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
-        ui.label("Speed");
+        ui.label("Rate");
         let mut fps = project.fps;
         let field = DragValue::new(&mut fps).range(MIN_FPS..=MAX_FPS).speed(0.1).max_decimals(3).suffix(" fps").update_while_editing(false);
         if ui.add_sized([68.0, 24.0], field).on_hover_text(
-            "How many of your frames play per second, from 1 to 60. Fewer looks choppier and needs fewer \
-             pictures; 12 is common for stop motion. Drag, or click to type.",
-        ).accessible_name("Speed").changed() {
+            "Frame rate of the project, 1 to 60 fps. Drag, or click to type.",
+        ).accessible_name("Frame rate").changed() {
             out.push(Action::SetFps { fps });
         }
         for preset in [8.0, 12.0, 15.0, 24.0] {
@@ -621,15 +620,15 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
             out.push(Action::Step { by: 1 });
         }
         ui.add_space(4.0);
-        let text = RichText::new(format!("{}  Take picture", icon::CAMERA)).color(Color32::WHITE).strong();
+        let text = RichText::new(format!("{}  Capture", icon::CAMERA)).color(Color32::WHITE).strong();
         let button = egui::Button::new(text).fill(Color32::from_rgb(196, 48, 40)).min_size(vec2(112.0, 34.0));
         if ui
             .add_enabled(engine.can_capture(), button)
             .on_hover_text(match project.angles.len() {
-                0 => format!("{} key", engine.settings.capture_key),
-                _ => format!("With every camera at once. {} key", engine.settings.capture_key),
+                0 => format!("Capture a frame ({})", engine.settings.capture_key),
+                _ => format!("Capture a frame from every angle ({})", engine.settings.capture_key),
             })
-            .accessible_name("Take picture")
+            .accessible_name("Capture")
             .clicked()
         {
             out.push(Action::Capture);
@@ -639,15 +638,14 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)), |ui| {
         let mut zoom = engine.ui.timeline_zoom;
         ui.spacing_mut().item_spacing.x = 5.0;
-        let tip = "Shows the whole film in the timeline (W)";
+        let tip = "Zoom to fit (W)";
         if icon_button(ui, icon::ARROWS_OUT_LINE_HORIZONTAL, tip, false, !project.frames.is_empty()).clicked() {
             fit = true;
         }
         ui.label(RichText::new(icon::IMAGE).size(19.0).color(WEAK));
         ui.spacing_mut().slider_width = 80.0;
         let slider = egui::Slider::new(&mut zoom, 6.0..=240.0).logarithmic(true).show_value(false);
-        let tip = "How wide each frame is in the timeline. Left fits more of the film, right shows each \
-                   picture larger. This only changes the view, not the speed.";
+        let tip = "Timeline zoom";
         if ui.add(slider).on_hover_text(tip).accessible_name("Timeline zoom").changed() {
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
@@ -660,17 +658,17 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
             format!("{}:{:05.2}", (s / 60.0) as u64, s % 60.0)
         };
         let text = format!("{} / {}", seconds(project.time_of(engine.slot())), seconds(total));
-        ui.label(RichText::new(text).color(WEAK)).on_hover_text("Where you are, and how long the film is");
+        ui.label(RichText::new(text).color(WEAK)).on_hover_text("Playhead / duration");
         // Or someone wonders where the rest of the film has gone.
         if let Some([a, b]) = project.range {
             let text = if area.width() > 1300.0 {
-                format!("Only frames {} to {}  {}", a + 1, b + 1, icon::X)
+                format!("In {}  Out {}  {}", a + 1, b + 1, icon::X)
             } else {
                 format!("{}–{}  {}", a + 1, b + 1, icon::X)
             };
             let text = RichText::new(text).color(ACCENT);
-            let tip = "Only these frames play. Click to play the whole film again.";
-            if ui.add(egui::Button::new(text)).on_hover_text(tip).accessible_name("Play the whole film").clicked() {
+            let tip = "Playback is limited to the in and out points. Click to clear them.";
+            if ui.add(egui::Button::new(text)).on_hover_text(tip).accessible_name("Clear in and out points").clicked() {
                 out.push(Action::SetRange { range: None });
             }
         }
@@ -680,10 +678,9 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
 
 /// Whether playback is of everything in the timeline or only the pictures.
 fn play_all_button(ui: &mut Ui, all: bool, wide: bool, out: &mut Actions) {
-    let (symbol, name) = if all { (icon::STACK, "Everything") } else { (icon::FILM_STRIP, "Only the film") };
+    let (symbol, name) = if all { (icon::STACK, "All layers") } else { (icon::FILM_STRIP, "Film only") };
     let text = if wide { format!("{symbol}  {name}") } else { symbol.to_owned() };
-    let tip = "What to play. Everything: the film with your references, to the end of the longest one. \
-               Only the film: your pictures with sound and text, as they will be exported. (A)";
+    let tip = "All layers: includes references, to the end of the longest clip. Film only: what is exported. (A)";
     // The same width for both, so that nothing beside it moves.
     let button = egui::Button::new(text).min_size(vec2(if wide { 122.0 } else { 34.0 }, 28.0));
     if ui.add(button).on_hover_text(tip).accessible_name(format!("Play: {name}")).clicked() {

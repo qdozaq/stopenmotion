@@ -242,8 +242,8 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui, out: &mut Actions) {
         let engine = &self.engine;
         ui.horizontal_centered(|ui| {
-            let films = Button::new(format!("{}  Films", icon::SQUARES_FOUR));
-            if ui.add(films).on_hover_text("All your films, and a new one").accessible_name("Films").clicked() {
+            let films = Button::new(format!("{}  Projects", icon::SQUARES_FOUR));
+            if ui.add(films).on_hover_text("All projects, and new ones").accessible_name("Projects").clicked() {
                 out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Films), ..engine.ui.clone() } });
             }
             // Always as wide, so that a longer name moves nothing.
@@ -271,13 +271,13 @@ impl App {
                     f(&mut ui);
                     Action::Ui { ui }
                 };
-                if icon_button(ui, icon::SIDEBAR_SIMPLE, "Show or hide the side panel", state.inspector, true).clicked() {
+                if icon_button(ui, icon::SIDEBAR_SIMPLE, "Toggle inspector", state.inspector, true).clicked() {
                     out.push(toggle(&|s| s.inspector = !s.inspector));
                 }
-                if icon_button(ui, icon::KEYBOARD, "All keys (K)", false, true).clicked() {
+                if icon_button(ui, icon::KEYBOARD, "Keyboard shortcuts (K)", false, true).clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Keys)));
                 }
-                if icon_button(ui, icon::ARROWS_OUT, "Big view: only the picture, to see from across the room (Z)", false, true).clicked() {
+                if icon_button(ui, icon::ARROWS_OUT, "Monitor view: viewer only, with a large readout (Z)", false, true).clicked() {
                     out.push(toggle(&|s| s.big = true));
                 }
                 if icon_button(ui, icon::GEAR_SIX, "Settings", false, true).clicked() {
@@ -404,7 +404,7 @@ impl App {
                 share::play(path);
             }
             if path.is_file() {
-                let send = ui.menu_button(format!("{}  Send", icon::PAPER_PLANE_TILT), |ui| {
+                let send = ui.menu_button(format!("{}  Share", icon::PAPER_PLANE_TILT), |ui| {
                     let ways = if quiet { share::Way::ALL.to_vec() } else { share::ways(path) };
                     for way in &ways {
                         if ui.button(way.name()).clicked() && !quiet {
@@ -412,10 +412,10 @@ impl App {
                         }
                     }
                     if ways.is_empty() {
-                        ui.weak("Show the file, and send it with the program you like.");
+                        ui.weak("Show the file and share it from there.");
                     }
                 });
-                send.response.on_hover_text("Send it to a phone or to someone");
+                send.response.on_hover_text("Share the exported file");
             }
             if ui.button("Show the file").clicked() {
                 reveal(path);
@@ -433,14 +433,8 @@ impl App {
         }
         // Through the dialog, because nobody wants all of an hour long video.
         if !videos.is_empty() {
-            let dialog = match self.engine.ui.dialog {
-                // Dropped on the dialog that asks for it.
-                Some(dialog @ (Dialog::AddSound | Dialog::ImportOverlay)) => dialog,
-                _ if videos.iter().all(|p| files::is_sound(p)) => Dialog::AddSound,
-                _ => Dialog::ImportOverlay,
-            };
             self.dialogs.offer(videos);
-            out.push(Action::Ui { ui: UiState { dialog: Some(dialog), ..self.engine.ui.clone() } });
+            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..self.engine.ui.clone() } });
         }
     }
 
@@ -678,14 +672,14 @@ impl App {
 fn switched(action: &Action) -> Option<String> {
     let onoff = |what: &str, on: bool, key: &str| Some(format!("{what} {} ({key})", if on { "on" } else { "off" }));
     match action {
-        Action::SetOnion { onion } => onoff("Onion skin", onion.enabled, "S"),
-        Action::SetEvenBrightness { on } => onoff("Even brightness", *on, "E"),
-        Action::ShowGrid { on } => onoff("Grid", *on, "D"),
+        Action::SetOnion { onion } => onoff("Onion skinning", onion.enabled, "S"),
+        Action::SetEvenBrightness { on } => onoff("Deflicker", *on, "E"),
+        Action::ShowGrid { on } => onoff("Thirds grid", *on, "D"),
         Action::ShowGuides { on } => onoff("Motion paths", *on, "G"),
         Action::ShowOverlays { on } => onoff("References", *on, "R"),
-        Action::SetPlayAll { on } => Some(if *on { "Everything plays (A)" } else { "Only the film plays (A)" }.into()),
-        Action::SetFps { fps } => Some(format!("{fps} frames a second")),
-        Action::SetRange { range: Some([a, b]) } => Some(format!("Only frames {} to {} play", a + 1, b + 1)),
+        Action::SetPlayAll { on } => Some(if *on { "Playing all layers (A)" } else { "Playing film only (A)" }.into()),
+        Action::SetFps { fps } => Some(format!("{fps} fps")),
+        Action::SetRange { range: Some([a, b]) } => Some(format!("In {}, out {}", a + 1, b + 1)),
         _ => None,
     }
 }
@@ -749,37 +743,37 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
         ui.add(button).clicked()
     };
     let open = |dialog| Action::Ui { ui: UiState { dialog: Some(dialog), ..engine.ui.clone() } };
-    if item(ui, "New film…", "N") {
+    if item(ui, "New project…", "N") {
         out.push(open(Dialog::NewFilm));
     }
-    if item(ui, "Your films…", "O") {
+    if item(ui, "Projects…", "O") {
         out.push(open(Dialog::Films));
     }
     ui.separator();
     if item(ui, "Rename…", "") {
         dialogs.rename(&engine.project.name);
     }
-    if item(ui, "Make a copy…", "") {
+    if item(ui, "Duplicate project…", "") {
         dialogs.save_as(headless, &engine.project.name, out);
     }
-    if engine.dir.exists() && item(ui, "Show the film's folder", "") {
+    if engine.dir.exists() && item(ui, "Show project folder", "") {
         reveal(&engine.dir);
     }
     ui.separator();
-    if item(ui, "Import pictures…", "I") {
+    if item(ui, "Import images…", "I") {
         dialogs.pick_pictures(headless, false, out);
     }
-    if item(ui, "Import a folder of pictures…", "") {
+    if item(ui, "Import image sequence folder…", "") {
         dialogs.pick_pictures(headless, true, out);
     }
-    if engine.dir.exists() && item(ui, "Pictures taken out…", "") {
+    if engine.dir.exists() && item(ui, "Deleted frames…", "") {
         out.push(open(Dialog::TakenOut));
     }
     if ui.add_enabled_ui(!engine.project.frames.is_empty(), |ui| item(ui, "Export…", "E")).inner {
         out.push(open(Dialog::Export));
     }
     ui.separator();
-    ui.weak("Everything is saved as you make it");
+    ui.weak("Saved automatically");
 }
 
 fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
@@ -799,7 +793,7 @@ fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::SelectCamera { id: None });
         }
         ui.separator();
-        ui.menu_button("Film from another angle too", |ui| angles::add_menu(ui, engine, out));
+        ui.menu_button("Add another angle", |ui| angles::add_menu(ui, engine, out));
         if ui.button("Connect a camera or phone…").clicked() {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Cameras), ..engine.ui.clone() } });
         }
@@ -812,7 +806,7 @@ fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     if let Some(frame) = engine.live_frame().filter(|_| roomy) {
         let label = ui.label(RichText::new(format!("{} × {}", frame.width, frame.height)).color(WEAK).small());
         if engine.takes_photos() {
-            label.on_hover_text("The size of the live view. Pictures are taken at the camera's full size.");
+            label.on_hover_text("Live view resolution. Frames are captured at the camera's full resolution.");
         }
     }
 }
@@ -862,11 +856,24 @@ fn reveal(path: &std::path::Path) {
     }
 }
 
-/// A section title with room for buttons at its right end.
-fn section(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
+/// The sections of the inspector, as they are called in the settings and in actions.
+pub const SECTIONS: [&str; 6] = ["onion", "shot", "references", "text", "paths", "markers"];
+
+/// A section title that opens and closes the section, with room for buttons at its right end. They stay
+/// when it is closed. Returns whether it is open.
+fn section(
+    ui: &mut Ui, engine: &Engine, name: &str, title: &str, out: &mut Actions, buttons: impl FnOnce(&mut Ui, &mut Actions),
+) -> bool {
+    let open = !engine.settings.collapsed.contains(name);
     ui.add_space(4.0);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::left_to_right(Align::Center), |ui| {
-        ui.strong(title);
-        ui.with_layout(Layout::right_to_left(Align::Center), buttons);
+        let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+        let verb = if open { "Collapse" } else { "Expand" };
+        let text = RichText::new(format!("{caret}  {title}")).strong();
+        if ui.add(Button::new(text).frame(false)).on_hover_text(verb).accessible_name(format!("{verb} {title}")).clicked() {
+            out.push(Action::CollapseSection { section: name.to_owned(), on: open });
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| buttons(ui, out));
     });
+    open
 }

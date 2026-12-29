@@ -107,7 +107,7 @@ impl Connect {
                         } else {
                             ui.label("2.  Tap Start and allow the camera.");
                         }
-                        ui.weak("Keep the phone on the same Wi-Fi, with the page open. Hold it upright for an upright film. If this computer asks whether stopenmotion may accept connections or use the local network, allow it.");
+                        ui.weak("Keep the phone on the same Wi-Fi, with the page open. Orientation follows the phone. If this computer asks whether stopenmotion may accept connections or use the local network, allow it.");
                         for phone in &connected {
                             ui.colored_label(ACCENT, format!("{}  {}", icon::CHECK_CIRCLE, phone.name));
                         }
@@ -188,7 +188,7 @@ impl Connect {
 }
 
 fn dslr(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    ui.label("See through the lens here, and take full-size photos that go straight into the film.");
+    ui.label("Live view and full-resolution capture over USB.");
     if dslr_missing().is_some() {
         ui.add_space(6.0);
         ui.label("It needs the free program libgphoto2, once. Open the program Terminal, paste this line and press Return:");
@@ -205,7 +205,7 @@ fn dslr(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     ui.add_space(4.0);
     for step in [
         "1.  Connect it with a USB cable that carries data, and turn it on.",
-        "2.  Set the dial to M and the lens to manual focus, so that every picture comes out the same.",
+        "2.  Set the dial to M and the lens to manual focus, for consistent exposure and focus.",
         "3.  Set the picture quality to JPEG, or RAW and JPEG.",
         "4.  Sony: set USB connection to PC Remote. Canon: turn Wi-Fi off. All: turn automatic power-off off.",
     ] {

@@ -110,41 +110,46 @@ pub fn add_title(ctx: &egui::Context, engine: &Engine, out: &mut Actions) {
     };
     out.push(Action::AddCard { at: Some(at), words: Words { text, ..first_title(engine) }, frames: None });
     out.push(Action::Ui { ui: crate::action::UiState { inspector: true, big: false, ..engine.ui.clone() } });
+    out.push(Action::CollapseSection { section: "text".into(), on: false });
     to_be_typed(ctx);
 }
 
 pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
-    section(ui, "Titles and words", |ui| {
+    let open = section(ui, engine, "text", "Titles and text", out, |ui, out| {
         let plus = Button::new(egui::RichText::new(icon::PLUS).size(17.0)).fill(Color32::TRANSPARENT).min_size(vec2(30.0, 28.0));
         let (add, _) = MenuButton::from_button(plus).ui(ui, |ui| {
             let mut added = true;
             let title = first_title(engine);
-            if ui.button("Title before the film").clicked() {
+            if ui.button("Opening title").clicked() {
                 out.push(Action::AddCard { at: Some(0), words: title, frames: None });
-            } else if let Some(at) = here_for_title(engine).filter(|_| ui.button("Title here, for the next scene").clicked()) {
+            } else if let Some(at) = here_for_title(engine).filter(|_| ui.button("Title card here").clicked()) {
                 let words = Words { text: "Next scene".into(), ..title };
                 out.push(Action::AddCard { at: Some(at), words, frames: None });
-            } else if ui.button("Credits after the film").clicked() {
+            } else if ui.button("End credits").clicked() {
                 let words = Words { text: "The end".into(), ..title };
                 out.push(Action::AddCard { at: None, words, frames: None });
             } else if ui
-                .add_enabled(!project.frames.is_empty(), Button::new("Words over the pictures"))
-                .on_disabled_hover_text("Take a picture first")
+                .add_enabled(!project.frames.is_empty(), Button::new("Text overlay"))
+                .on_disabled_hover_text("Capture a frame first")
                 .clicked()
             {
-                let words = Words { text: "Your words".into(), place: Place::Bottom, size: 0.08, ..Default::default() };
+                let words = Words { text: "Text".into(), place: Place::Bottom, size: 0.08, ..Default::default() };
                 out.push(Action::AddWords { words, start: None, frames: None });
             } else {
                 added = false;
             }
             if added {
+                out.push(Action::CollapseSection { section: "text".into(), on: false });
                 to_be_typed(ui.ctx());
                 ui.close();
             }
         });
-        add.on_hover_text("Add a title or other words").accessible_name("Add text");
+        add.on_hover_text("Add a title card, credits or text").accessible_name("Add text");
     });
+    if !open {
+        return;
+    }
     let here = match engine.slot() {
         Slot::Frame(i) => Some(project.held(i).0),
         _ => None,
@@ -181,7 +186,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     }
     any |= over_pictures(ui, engine, out);
     if !any {
-        ui.weak("Add a title, credits, or words over the pictures.");
+        ui.weak("No titles or text");
     }
 }
 
@@ -195,7 +200,7 @@ fn over_pictures(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         return false;
     }
     ui.add_space(2.0);
-    ui.weak("Words over the pictures");
+    ui.weak("Text overlay");
     for clip in &clips {
         let Some(words) = &clip.words else { continue };
         let chosen = engine.selected == Selected::Overlay(clip.id);
@@ -215,7 +220,7 @@ fn over_pictures(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
                 focus(ui, &r, shown.state, &text, chosen);
                 let time = clip.start.max(0) as f64 / project.fps;
                 let from = Button::new(egui::RichText::new(format!("{time:.1}")).size(11.5).color(if chosen { ACCENT } else { WEAK }));
-                let go = ui.add_sized([32.0, 24.0], from.frame(false)).on_hover_text("When it starts, in seconds. Click to go there.").clicked();
+                let go = ui.add_sized([32.0, 24.0], from.frame(false)).on_hover_text("Start time in seconds. Click to go there.").clicked();
                 if (r.gained_focus() || go) && !chosen {
                     out.push(Action::Goto { pos: project.pos_at(clip.start.max(0)) as usize });
                     out.push(Action::Select { item: Selected::Overlay(clip.id) });
@@ -236,10 +241,10 @@ fn over_pictures(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         }
         let alike = |w: &Words| Words { text: w.text.clone(), ..words.clone() };
         let differ = clips.iter().filter_map(|c| c.words.as_ref()).any(|w| alike(w) != *w);
-        if differ && ui.button("Make the others look like this").clicked() {
+        if differ && ui.button("Apply style to all").clicked() {
             out.push(Action::StyleWords { like: clip.id });
         }
-        ui.weak("Drag it in the timeline to say when, and its ends to say for how long.");
+        ui.weak("Move and trim it on the timeline.");
     }
     true
 }
@@ -290,7 +295,7 @@ fn line(ui: &mut Ui, chosen: bool, symbol: &str, words: &Words) -> Option<Line> 
 fn fields(ui: &mut Ui, words: &mut Words, card: bool) {
     let field = TextEdit::multiline(&mut words.text).desired_rows(2).desired_width(ui.available_width() - 12.0).char_limit(2000);
     let shown = field.font(egui::TextStyle::Heading).show(ui);
-    let r = shown.response.response.accessible_name("The words");
+    let r = shown.response.response.accessible_name("Text");
     focus(ui, &r, shown.state, &words.text, true);
     look(ui, words, card);
 }
@@ -300,7 +305,7 @@ fn look(ui: &mut Ui, words: &mut Words, card: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (font, name) in
-            [(Font::Plain, "Plain"), (Font::Book, "Book"), (Font::Typewriter, "Typewriter"), (Font::Hand, "Hand")]
+            [(Font::Plain, "Sans serif"), (Font::Book, "Serif"), (Font::Typewriter, "Monospace"), (Font::Hand, "Handwritten")]
         {
             if ui.add(Button::selectable(words.font == font, name)).clicked() {
                 words.font = font;
@@ -318,17 +323,17 @@ fn look(ui: &mut Ui, words: &mut Words, card: bool) {
     ui.horizontal(|ui| {
         ui.weak("Size");
         ui.spacing_mut().slider_width = 180.0;
-        ui.add(Slider::new(&mut words.size, 0.03..=0.35).show_value(false)).accessible_name("Size of the words");
+        ui.add(Slider::new(&mut words.size, 0.03..=0.35).show_value(false)).accessible_name("Text size");
     });
     ui.horizontal(|ui| {
-        ui.weak("Ink");
-        colours(ui, &INKS, "Ink", &mut words.color);
+        ui.weak("Text color");
+        colours(ui, &INKS, "Text color", &mut words.color);
     });
     if card {
         let mut colour = words.card.unwrap_or(CARDS[0].0);
         ui.horizontal(|ui| {
-            ui.weak("Card");
-            if colours(ui, &CARDS, "Card", &mut colour) {
+            ui.weak("Background");
+            if colours(ui, &CARDS, "Background", &mut colour) {
                 words.card = Some(colour);
                 if contrast(colour, words.color) < 90.0 {
                     // Nobody wants white on paper.
