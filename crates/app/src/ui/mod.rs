@@ -11,6 +11,7 @@ mod inspector;
 mod now;
 mod theme;
 mod timeline;
+mod words;
 
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
 use crate::control::Control;

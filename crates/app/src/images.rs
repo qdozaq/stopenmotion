@@ -1,12 +1,13 @@
 //! Pictures on the GPU: decoded on worker threads, kept while there is room.
 
 use crate::files;
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use stopenmotion_camera::Frame;
+use stopenmotion_core::Words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Size {
@@ -66,6 +67,13 @@ struct Queue {
     closed: bool,
 }
 
+struct Drawn {
+    words: Words,
+    size: [u32; 2],
+    texture: Option<(TextureHandle, Vec2)>,
+    used: u64,
+}
+
 pub struct Images {
     ctx: Context,
     entries: HashMap<Key, Entry>,
@@ -73,6 +81,8 @@ pub struct Images {
     done: Receiver<(Key, Option<ColorImage>)>,
     now: u64,
     epoch: u64,
+    /// Drawn for a size in pixels, with where they go and when they were used last.
+    words: Vec<Drawn>,
     /// By angle: the number of the picture, where it is in memory, and the texture.
     live: HashMap<u64, (u64, usize, TextureHandle)>,
 }
@@ -86,7 +96,7 @@ impl Images {
             let (queue, tx, ctx) = (queue.clone(), tx.clone(), ctx.clone());
             std::thread::spawn(move || work(&queue, &tx, &ctx));
         }
-        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, live: HashMap::new() }
+        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, words: Vec::new(), live: HashMap::new() }
     }
 
     /// Call once per UI frame, before asking for pictures.
@@ -121,6 +131,28 @@ impl Images {
             }
         }
         self.evict();
+    }
+
+    /// Words for a film of this many pixels, and where on it they go. None if there is nothing to see.
+    pub fn words(&mut self, words: &Words, size: [u32; 2]) -> Option<(TextureHandle, Vec2)> {
+        let now = self.now;
+        if let Some(d) = self.words.iter_mut().find(|d| d.size == size && d.words == *words) {
+            d.used = now;
+            return d.texture.clone();
+        }
+        // It takes a few thousandths of a second.
+        let drawn = stopenmotion_text::draw(words, size[0], size[1]);
+        let texture = drawn.map(|d| {
+            let (w, h) = d.image.dimensions();
+            let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], d.image.as_raw());
+            (self.ctx.load_texture("words", image, TextureOptions::LINEAR), vec2(d.x as f32, d.y as f32))
+        });
+        self.words.retain(|d| d.used + 600 > now);
+        if self.words.len() > 60 {
+            self.words.remove(0);
+        }
+        self.words.push(Drawn { words: words.clone(), size, texture: texture.clone(), used: now });
+        texture
     }
 
     fn evict(&mut self) {

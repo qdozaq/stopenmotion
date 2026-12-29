@@ -2,6 +2,24 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, second round: films, words, and working from afar
+
+### New
+
+- **Films:** a shelf with a picture of each film. A new film asks for its name first; Enter is enough. A film can be moved to the Trash from here.
+- **Text:** a title before the film, credits after it, and words over the pictures. Four typefaces, any language, always readable. A title is a picture like any other: hold it, move it, delete it. Words over pictures are clips in the timeline.
+- **Big view (Z):** only the picture, and in type as tall as a hand where you are. Red while live, blue when you look back.
+- **Timer:** takes a picture by itself every few seconds, with a countdown, so that your hands stay free.
+- **Blink:** tap F and the last picture and the live view take turns, slowly, until you tap again. To put something back exactly where it was.
+- **A click** when a picture is taken, and two low notes when it was not. Settings can turn it off.
+- Click the frame number and type another one to go there.
+
+### Changed
+
+- The play button's choice is now "Everything" or "Only the film". The film includes sound and text.
+- The message that an export is ready stays until you close it.
+- The timeline shows a few frames on both sides of the one you go to.
+
 ## 29 December, first round: say where you are
 
 Eight test users, played by agents, tried the app as it was. This round removes what stopped them.

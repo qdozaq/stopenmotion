@@ -14,7 +14,7 @@ impl Project {
     /// Whether two frames show the same picture from every angle.
     pub fn same_picture(&self, a: usize, b: usize) -> bool {
         let [Some(a), Some(b)] = [a, b].map(|i| self.frames.get(i)) else { return false };
-        a.file == b.file && a.angles == b.angles
+        a.file == b.file && a.angles == b.angles && a.words == b.words
     }
 
     /// First and last frame of the picture that is up at a frame. The live slot ends a run:
@@ -44,8 +44,9 @@ impl Project {
         } else if wanted > now {
             let range = self.range;
             let more = wanted - now;
-            let copies = vec![self.frames[last].pictures(); more];
+            let (copies, words) = (vec![self.frames[last].pictures(); more], self.frames[last].words.clone());
             self.insert_shots(last + 1, copies);
+            self.frames[last + 1..=last + more].iter_mut().for_each(|f| f.words = words.clone());
             let moved = |end: usize, by: bool| if by { end + more } else { end };
             self.range = range.map(|[a, b]| [moved(a, a > last), moved(b, b >= last)]);
         }

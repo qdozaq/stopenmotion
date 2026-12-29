@@ -581,6 +581,50 @@ fn a_tap_on_f_blinks_until_the_next_one() {
     }
 }
 
+#[test]
+fn titles_and_words_are_part_of_the_film() {
+    let app = App::start();
+    let (from, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    image::RgbImage::from_pixel(640, 360, image::Rgb([0, 90, 0])).save(from.path().join("a.png")).unwrap();
+    app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    app.act(json!({ "type": "hold", "frame": 0, "frames": 6 }));
+    // Through the side panel, typing at once.
+    app.input(json!([{ "click": "Add text" }, { "click": "Title before the film" }, { "text": "BEAR" }]));
+    let state = app.input(json!({ "click": "Card: Red" }));
+    assert_eq!((frames(&state), state["project"]["live_at"].as_u64()), (30, Some(30)));
+    let words = &state["project"]["frames"][23]["words"];
+    assert_eq!((&words["text"], &words["card"]), (&json!("BEAR"), &json!([164, 42, 36])));
+    assert!(state["project"]["frames"][24].get("words").is_none());
+    // Words over the pictures begin after the title.
+    let state = app.input(json!([{ "click": "Add text" }, { "click": "Words over the pictures" }, { "text": "HELLO" }]));
+    let clip = &state["project"]["overlays"][0];
+    assert_eq!((&clip["start"], &clip["words"]["text"], &clip["kind"]), (&json!(24), &json!("HELLO"), &json!("text")));
+    app.act(json!({ "type": "trim_overlay", "id": clip["id"], "end": 27 }));
+    app.act(json!({ "type": "add_card", "words": { "text": "THE END" }, "frames": 5 }));
+    assert_eq!(app.state()["project"]["live_at"], 30, "pictures go on before the credits");
+
+    app.act(json!([{ "type": "set_shape", "shape": [1, 1] }, { "type": "export", "format": "png", "out": out.path().join("p") }]));
+    let mut files: Vec<_> = std::fs::read_dir(out.path().join("p")).unwrap().map(|f| f.unwrap().path()).collect();
+    files.sort();
+    assert_eq!(files.len(), 35);
+    let film: Vec<_> = files.iter().map(|f| image::open(f).unwrap().to_rgb8()).collect();
+    let bright = |i: usize| film[i].pixels().filter(|p| p.0.iter().all(|c| *c > 200)).count();
+    assert_eq!((film[0].dimensions(), film[0][(3, 3)].0, film[24][(3, 3)].0, film[34][(3, 3)].0), ((360, 360), [164, 42, 36], [0, 90, 0], [18, 18, 20]));
+    assert!(bright(0) > 200 && bright(24) > 100 && bright(34) > 200, "{} {} {}", bright(0), bright(24), bright(34));
+    assert_eq!((bright(27), film[0] == film[23], film[24] == film[26]), (0, true, true));
+
+    // It is all there again, and says so to versions that do not know about words.
+    let dir = app.quit();
+    let app = App::start_in(dir);
+    assert_eq!(app.state()["project"]["overlays"][0]["words"]["text"], "HELLO");
+    assert!(app.fail(json!({ "type": "retake_frame", "frame": 2 })).contains("This is a title"));
+    // The title looks the same in the window.
+    app.act(json!({ "type": "goto_frame", "frame": 0 }));
+    let at = app.canvas()(0.5, 0.9);
+    let seen = look(&app.screenshot(), at);
+    assert!((seen[0] - 164.0).abs() < 2.0 && (seen[2] - 36.0).abs() < 2.0, "{seen:?}");
+}
+
 /// Mean brightness of a square of the screenshot around a canvas point.
 fn look(image: &image::RgbImage, at: [f64; 2]) -> [f64; 3] {
     let mut sum = [0.0; 3];
@@ -726,7 +770,7 @@ fn camera_trouble_is_explained_and_does_not_lose_pictures() {
 fn projects_are_kept_apart_and_never_overwritten() {
     let app = App::start();
     let first = app.input(json!({ "key": "Space" }));
-    let second = app.input(json!([{ "key": "N", "modifiers": ["command"] }, { "key": "Space" }, { "key": "Space" }]));
+    let second = app.input(json!([{ "key": "N", "modifiers": ["command"] }, { "key": "Enter" }, { "key": "Space" }, { "key": "Space" }]));
     assert_ne!(first["dir"], second["dir"]);
     assert_eq!(frames(&second), 2);
     let copy = app.dir.path().join("copy");
@@ -1173,13 +1217,13 @@ fn a_voice_shows_its_words_at_the_right_frames() {
 }
 
 #[test]
-fn a_sound_plays_only_with_everything_and_unless_muted() {
+fn a_sound_plays_unless_muted() {
     let app = App::start();
     let state = app.post("/simulate", json!({ "frames": 6, "words": ["one", "two"], "pos": 0 }));
     let clip = state["project"]["overlays"][0].clone();
     let sounding = |action: Value| app.act(action)["sounding"].clone();
     assert_eq!(sounding(json!({ "type": "play" })), 1);
-    assert_eq!(sounding(json!({ "type": "set_play_all", "on": false })), Value::Null);
+    assert_eq!(sounding(json!({ "type": "set_play_all", "on": false })), 1, "it is part of the film");
     assert_eq!(sounding(json!({ "type": "set_play_all", "on": true })), 1);
     app.input(json!({ "click": "Mute Test voice" }));
     assert_eq!(app.state()["sounding"], Value::Null);

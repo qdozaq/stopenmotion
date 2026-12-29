@@ -20,7 +20,7 @@ const LABEL: f32 = 78.0;
 pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         // Room for the scroll bar.
-        ui.set_width(ui.available_width() - 8.0);
+        ui.set_width(ui.available_width() - 10.0);
         // What was just chosen, in the picture or the timeline, is brought into sight below.
         let last = Id::unique("last chosen");
         let chosen = Some(engine.selected).filter(|s| ui.data(|d| d.get_temp::<Selected>(last)) != Some(*s));
@@ -33,6 +33,8 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         picture(ui, engine, out);
         ui.separator();
         sounds(ui, engine, out);
+        ui.separator();
+        super::words::show(ui, engine, out);
         ui.separator();
         guides(ui, engine, out);
         ui.separator();
@@ -426,7 +428,7 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
 /// The sounds, or what is laid over the picture. False if there are none.
 fn clip_list(ui: &mut Ui, engine: &Engine, sounds: bool, out: &mut Actions) -> bool {
     let project = &engine.project;
-    let mut here = project.front_first().into_iter().filter(|o| project.shows(o) && o.is_sound() == sounds).peekable();
+    let mut here = project.front_first().into_iter().filter(|o| project.shows(o) && !o.is_text() && o.is_sound() == sounds).peekable();
     if here.peek().is_none() {
         return false;
     }

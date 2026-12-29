@@ -38,7 +38,7 @@ pub fn overlays_dir(dir: &Path) -> PathBuf {
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let version = if project.angles.is_empty() { 1 } else { crate::project::VERSION };
+    let version = if project.has_words() { 3 } else if project.angles.is_empty() { 1 } else { 2 };
     let json = serde_json::to_vec_pretty(&Project { version, ..project.clone() }).map_err(io::Error::other)?;
     write_atomic(&dir.join(FILE), &json)
 }
@@ -74,7 +74,7 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     if project.version > crate::project::VERSION {
         return Err("This project was made with a newer version of stopenmotion".into());
     }
-    project.overlays.retain(|o| is_plain(&o.dir) && is_plain(&o.ext));
+    project.overlays.retain(|o| o.is_text() || is_plain(&o.dir) && is_plain(&o.ext));
     project.sanitize();
     for i in (0..project.frames.len()).rev() {
         let frame = &mut project.frames[i];

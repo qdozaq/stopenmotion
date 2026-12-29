@@ -113,6 +113,19 @@ impl Canvas {
             ui.ctx().request_repaint();
         }
 
+        // Not over the camera: one has to see the set.
+        if let Slot::Frame(time) | Slot::Empty(time) = engine.seen()
+            && engine.flipped_to_old().is_none()
+        {
+            let film = film_rect(view.rect, engine);
+            for words in engine.project.words_at(time) {
+                super::words::paint(&picture, images, words, film);
+                if words.card.is_some() && !engine.playing() {
+                    // A dark card is hard to tell from what is around it.
+                    painter.rect_stroke(film, 0.0, Stroke::new(1.0, theme::LINE), StrokeKind::Outside);
+                }
+            }
+        }
         paint_shape(&picture, view.rect, engine);
         if engine.project.show_grid && !engine.playing() {
             paint_grid(&picture, film_rect(view.rect, engine));
@@ -420,7 +433,7 @@ impl Canvas {
 
 /// Whether a reference is to be seen over the angle that is shown.
 fn laid_over(engine: &Engine, overlay: &Overlay) -> bool {
-    overlay.visible && !overlay.is_sound() && engine.project.shows(overlay)
+    overlay.visible && !overlay.in_film() && engine.project.shows(overlay)
 }
 
 /// What a press at `at` would take hold of.

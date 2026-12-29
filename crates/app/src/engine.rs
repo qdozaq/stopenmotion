@@ -10,7 +10,7 @@ use crate::films::{self, Film};
 use crate::log::{EventLog, Level};
 use crate::settings::{Places, Settings};
 use crate::sim;
-use crate::sound::{self, Sound, Word, Words};
+use crate::sound::{self, Sound, Word};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use stopenmotion_camera::{self as camera, CameraInfo, Cameras, Invitation, Status, Stream, Taken};
 use stopenmotion_core::project::{MAX_FPS, MIN_FPS, sanitize_guide, sanitize_overlay};
 use stopenmotion_core::overlay::SOUND_UNITS;
-use stopenmotion_core::{Angle, Frame, Guide, Kind, Overlay, Pictures, Project, Slot, pt::pt, store};
+use stopenmotion_core::{Angle, Frame, Guide, Kind, Overlay, Pictures, Project, Slot, Words, pt::pt, store};
 use stopenmotion_media::{self as media, ExportSpec, Progress, Trim};
 use stopenmotion_sound::{Clip, Player, Playing};
 use stopenmotion_speech as speech;
@@ -111,7 +111,7 @@ enum Done {
     Overlay(Box<Overlay>, bool),
     Exported(PathBuf),
     /// Of the sound in this folder of the project.
-    Words { dir: String, words: Words },
+    Words { dir: String, words: sound::Words },
     /// The pictures are in the new folder, which this process has locked.
     Copied(PathBuf, Option<store::Lock>),
 }
@@ -306,6 +306,8 @@ impl Engine {
         if let Some(path) = open.or(last) {
             let _ = engine.dispatch(Action::OpenProject { path });
         }
+        // Listing the fonts takes a moment, which nobody should notice.
+        std::thread::spawn(stopenmotion_text::warm_up);
         engine.asked_to_look = true;
         engine.list_cameras();
         engine
@@ -356,7 +358,7 @@ impl Engine {
     fn loops(&self) -> bool {
         self.project.looped && self.playback.as_ref().is_none_or(|p| p.only.is_none())
     }
-    /// Whether playback is of the pictures alone, as they would be exported.
+    /// Whether playback is of the film alone, as it would be exported.
     pub fn pictures_only(&self) -> bool {
         self.playing() && !self.project.play_all
     }
@@ -667,8 +669,7 @@ impl Engine {
             Action::DuplicateFrames { from, to } => {
                 self.check_frames(from, to)?;
                 self.edit("duplicate");
-                let copies: Vec<Pictures> = self.project.frames[from..=to].iter().map(|f| f.pictures()).collect();
-                let n = self.project.insert_shots(to + 1, copies);
+                let n = self.project.duplicate(from, to);
                 self.picked = None;
                 self.pos = self.project.pos_of(Slot::Frame(to + n));
             }
@@ -700,6 +701,9 @@ impl Engine {
             Action::RetakeFrame { frame } => {
                 self.check_frames(frame, frame)?;
                 let (frame, last) = self.project.held(frame);
+                if self.project.frames[frame].words.is_some() {
+                    return Err("This is a title. Change its words in the side panel.".into());
+                }
                 self.edit("retake");
                 self.taken_at = None;
                 self.retake = Some(Retake {
@@ -757,6 +761,48 @@ impl Engine {
                 });
             }
 
+            Action::AddCard { at, mut words, frames } => {
+                words.sanitize();
+                let color = *words.card.get_or_insert([18, 18, 20]);
+                let file = self.card_file(color)?;
+                self.edit("new card");
+                let at = at.unwrap_or(self.project.frames.len());
+                let frames = frames.unwrap_or((self.project.fps * 2.0).round() as usize);
+                let first = self.project.add_card(at, words, &file, frames);
+                self.selected = Selected::None;
+                self.go(self.project.pos_of(Slot::Frame(first)));
+            }
+            Action::SetCard { frame, mut words } => {
+                self.check_frames(frame, frame)?;
+                words.sanitize();
+                if self.project.frames[frame].words.is_none() {
+                    return Err("There is no title card at this frame".into());
+                }
+                let color = *words.card.get_or_insert([18, 18, 20]);
+                let file = self.card_file(color)?;
+                self.edit(&format!("card {}", self.project.frames[self.project.held(frame).0].id));
+                self.project.set_card(frame, words, &file);
+            }
+            Action::AddWords { mut words, start, frames } => {
+                words.sanitize();
+                words.card = None;
+                let last = self.project.frames.len().checked_sub(1).ok_or("Take a picture first")?;
+                self.edit("new words");
+                // On the live view it is about the last pictures, which are what one just saw.
+                let two = (self.project.fps * 2.0).round() as usize;
+                let here = match self.slot() {
+                    // After a title, rather than on it.
+                    Slot::Frame(i) if self.project.frames[i].words.is_some() => (self.project.held(i).1 + 1).min(last),
+                    Slot::Frame(i) => i,
+                    _ => (last + 1).saturating_sub(two),
+                };
+                let (start, frames) = (start.unwrap_or(here), frames.unwrap_or(two));
+                let id = self.project.add_words(words, start as i64, frames as i64);
+                if start <= last {
+                    self.go(self.project.pos_of(Slot::Frame(start)));
+                }
+                (self.selected, self.picked) = (Selected::Overlay(id), None);
+            }
             Action::SetShape { shape, at } => {
                 (self.project.shape, self.project.shape_at) = (shape, at);
                 self.project.sanitize();
@@ -1413,12 +1459,26 @@ impl Engine {
         }
     }
 
+    /// A picture of one colour in the project, for a title card.
+    fn card_file(&mut self, [r, g, b]: [u8; 3]) -> Result<String, String> {
+        self.check_not_copying()?;
+        let dir = store::frames_dir(&self.make_dir()?);
+        let (width, height) = self.project.size_of(0);
+        let name = format!("card-{r:02x}{g:02x}{b:02x}-{width}x{height}.png");
+        let path = dir.join(&name);
+        if !path.exists() {
+            image::RgbImage::from_pixel(width, height, image::Rgb([r, g, b]))
+                .save(&path)
+                .map_err(|e| format!("Could not make the title card: {e}"))?;
+        }
+        Ok(name)
+    }
+
     /// The sound clips that can be heard, with times in seconds.
     fn heard(&self) -> Vec<Heard> {
         let fps = self.project.fps;
         let clips = self.project.overlays.iter().filter(|o| o.is_sound() && o.visible && o.volume > 0.0);
         clips
-            .filter(|_| self.project.show_overlays)
             .filter(|o| self.sound(o).is_some())
             .map(|o| {
                 let (from, to) = o.used();
@@ -1456,7 +1516,7 @@ impl Engine {
     fn play_sound(&mut self) {
         let fps = self.project.fps;
         let stepped = self.stepped.take();
-        let span = self.playing_span().filter(|_| self.project.play_all);
+        let span = self.playing_span();
         let mix = self.playback.as_ref().zip(span).and_then(|(p, (first, last))| {
             let clips = self.heard();
             (!clips.is_empty()).then(|| Mix {
@@ -1532,7 +1592,7 @@ impl Engine {
             let samples = sound::for_speech(&sound::load(&folder)?.samples);
             let found = speech::words(&path, &samples, &mut step(share, 1.0)).map_err(failed)?;
             let words = found.into_iter().map(|w| Word { text: w.text, start: w.start, end: w.end }).collect();
-            let words = Words { model: model.id.into(), words };
+            let words = sound::Words { model: model.id.into(), words };
             sound::save_words(&folder, &words).map_err(|e| format!("Could not save the words: {e}"))?;
             Ok(Done::Words { dir, words })
         });
@@ -1589,7 +1649,7 @@ impl Engine {
 
     fn start_playback(&mut self, from: usize, was_live: bool, only: Option<(usize, usize)>) {
         // Opening the loudspeaker takes a moment, in which the first word would get lost.
-        let wait = if self.project.play_all && !self.heard().is_empty() { SOUND_LEAD } else { Duration::ZERO };
+        let wait = if !self.heard().is_empty() { SOUND_LEAD } else { Duration::ZERO };
         let since = Instant::now() + wait;
         self.playback = Some(Playback { since, from, was_live, only });
         self.pos = self.project.pos_at(from as i64) as usize;
@@ -1636,7 +1696,7 @@ impl Engine {
     /// Call before changing what undo covers. Quick changes with the same key undo together.
     fn edit(&mut self, key: &str) {
         let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < UNDO_MERGE)
-            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("overlay ") || matches!(key, "range" | "fps"));
+            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("card ") || key.starts_with("overlay ") || matches!(key, "range" | "fps"));
         if !merge {
             self.undo.push(self.snapshot());
             if self.undo.len() > UNDO_LIMIT {
@@ -1942,6 +2002,7 @@ impl Engine {
             }),
             part: self.project.shape_at,
             sound: None,
+            paint: self.paint(a, b, width, height),
         };
         let clips = if sound && format.has_sound() { self.to_play(&self.heard()) } else { Vec::new() };
         let wav = std::env::temp_dir().join(format!("stopenmotion-{}-{}.wav", std::process::id(), self.fresh_id()));
@@ -1967,6 +2028,9 @@ impl Engine {
                     .map_err(|e| format!("Could not write the sound: {e}"))?;
                 spec.sound = Some(wav.clone());
             }
+            if let Some(paint) = &mut spec.paint {
+                paint.which = paint.which.repeat(times);
+            }
             spec.frames = vec![spec.frames; times].concat();
             spec.gains = spec.gains.repeat(times);
             let result = media::export(&spec, progress).map(Done::Exported).map_err(|e| e.to_string());
@@ -1974,6 +2038,34 @@ impl Engine {
             result
         });
         Ok(())
+    }
+
+    /// The words on frames `a..=b` of an export.
+    fn paint(&self, a: usize, b: usize, width: u32, height: u32) -> Option<media::Paint> {
+        // What there is to put on a picture, each different set once, the first one being nothing.
+        let mut sets: Vec<Vec<Words>> = vec![Vec::new()];
+        let which: Vec<usize> = (a..=b)
+            .map(|i| {
+                let words = self.project.words_at(i);
+                let same = |set: &Vec<Words>| set.iter().eq(words.iter().copied());
+                sets.iter().position(same).unwrap_or_else(|| {
+                    sets.push(words.into_iter().cloned().collect());
+                    sets.len() - 1
+                })
+            })
+            .collect();
+        if sets.len() == 1 {
+            return None;
+        }
+        let sets: Vec<Vec<(Words, std::sync::OnceLock<_>)>> =
+            sets.into_iter().map(|set| set.into_iter().map(|w| (w, Default::default())).collect()).collect();
+        let draw = Box::new(move |thing: usize, picture: &mut image::RgbImage| {
+            for (words, drawn) in &sets[thing] {
+                let drawn: &Option<_> = drawn.get_or_init(|| stopenmotion_text::draw(words, width, height));
+                stopenmotion_text::put_on(picture, words, drawn.as_ref());
+            }
+        });
+        Some(media::Paint { which, draw })
     }
 
     // ---- Simulation ----

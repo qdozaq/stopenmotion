@@ -57,11 +57,15 @@ impl Onion {
             }
             Slot::Frame(_) | Slot::Empty(_) => return Vec::new(),
         };
+        // Nothing can be lined up with a title.
+        let is_picture = |i: &usize| project.frames[*i].words.is_none();
         let earlier: Vec<usize> = std::iter::successors(here.checked_sub(1), |i| project.held(*i).0.checked_sub(1))
+            .filter(is_picture)
             .take(self.before as usize)
             .collect();
         let later: Vec<usize> = std::iter::successors(Some(next), |i| Some(project.held(*i).1 + 1))
             .take_while(|i| *i < project.frames.len())
+            .filter(is_picture)
             .take(self.after as usize)
             .collect();
         let mut skins = Vec::new();

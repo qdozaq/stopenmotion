@@ -32,7 +32,7 @@ Eight people tested the app. They are not real: each was an AI agent playing one
 | [Luana, 22](research/round-1/luana.md), Recife, film student | a talking bear | the exported film had no voice, and nothing said so |
 | [Devon, 35](research/round-1/devon.md), Toronto, one hand, colour blind | a film from the keyboard | things without a key; Enter took a picture instead of ending a path |
 | [Ji-woo, 29](research/round-1/ji-woo.md), Busan, ceramics shop | a vertical 5 second loop with music | no shapes, no GIF, no music in the film |
-| Ingrid, 58, Tromsø, sand animation | working for days, two metres from the screen | (report still to come) |
+| [Ingrid, 58](research/round-1/ingrid.md), Tromsø, sand animation | working for days, two metres from the screen | could not read anything from there, nor hear whether a picture was taken |
 
 Also read: [what other apps do](research/other-apps.md) and [how animators really work](research/how-animators-work.md).
 
@@ -46,6 +46,9 @@ Also read: [what other apps do](research/other-apps.md) and [how animators reall
 - **An export is the whole film.** The play range is for looking at a part. Two of eight people exported a stump by accident.
 - **An export never replaces a file.** It gets a number instead.
 - **Developer tools moved into Settings.**
+- **A title is a picture made of words,** not a special object. What works on pictures works on it.
+- **Few colours and typefaces for text,** chosen to work together, instead of a colour picker and a font list.
+- **Blinking is slow and starts by hand.** Fast flicker can hurt people. (Ingrid's idea.)
 
 ## Ideas kept for later
 

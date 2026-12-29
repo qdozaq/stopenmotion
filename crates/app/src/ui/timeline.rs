@@ -132,6 +132,9 @@ impl Timeline {
                         {
                             paint_thumb(&painter, &texture, cell_rect);
                         }
+                        if let Some(words) = project.frames[i].words.as_ref().filter(|_| cell > 40.0) {
+                            super::words::paint(&painter.with_clip_rect(cell_rect.intersect(ui.clip_rect())), images, words, cell_rect);
+                        }
                         let outside = project.range.is_some_and(|[a, b]| i < a || i > b);
                         if outside {
                             painter.rect_filled(whole, radius, Color32::from_black_alpha(150));
@@ -495,7 +498,9 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     });
 
     let wide = area.width() > 1100.0;
-    let more = if project.overlays.is_empty() { 0.0 } else if wide { 128.0 } else { 40.0 };
+    // Words never go on after the film, so with nothing else there is nothing to choose.
+    let choice = project.overlays.iter().any(|o| !o.is_text());
+    let more = if !choice { 0.0 } else if wide { 128.0 } else { 40.0 };
     let middle = Rect::from_center_size(area.center(), vec2(296.0 + more, BAR));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -503,7 +508,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         if icon_button(ui, icon::REPEAT, loops, project.looped, true).clicked() {
             out.push(Action::SetLoop { on: !project.looped });
         }
-        if !project.overlays.is_empty() {
+        if choice {
             play_all_button(ui, project.play_all, wide, out);
         }
         if icon_button(ui, icon::CARET_LEFT, "Previous frame (←)", false, engine.pos > 0).clicked() {
@@ -563,10 +568,10 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
 
 /// Whether playback is of everything in the timeline or only the pictures.
 fn play_all_button(ui: &mut Ui, all: bool, wide: bool, out: &mut Actions) {
-    let (symbol, name) = if all { (icon::STACK, "Everything") } else { (icon::IMAGES, "Pictures only") };
+    let (symbol, name) = if all { (icon::STACK, "Everything") } else { (icon::FILM_STRIP, "Only the film") };
     let text = if wide { format!("{symbol}  {name}") } else { symbol.to_owned() };
-    let tip = "What to play. Everything: your pictures with the references, to the end of the longest one. \
-               Pictures only: just what you have taken, as it will be exported. (A)";
+    let tip = "What to play. Everything: the film with your references, to the end of the longest one. \
+               Only the film: your pictures with sound and text, as they will be exported. (A)";
     // The same width for both, so that nothing beside it moves.
     let button = egui::Button::new(text).min_size(vec2(if wide { 122.0 } else { 34.0 }, 28.0));
     if ui.add(button).on_hover_text(tip).accessible_name(format!("Play: {name}")).clicked() {

@@ -45,7 +45,7 @@ impl Frame {
     }
 
     pub(crate) fn new(id: u64, mut pictures: Pictures) -> Frame {
-        Frame { id, file: pictures.remove(&0).unwrap_or_default(), angles: pictures, pin: None }
+        Frame { id, file: pictures.remove(&0).unwrap_or_default(), angles: pictures, pin: None, words: None }
     }
 }
 
@@ -87,12 +87,13 @@ impl Project {
     }
 
     pub fn has_pictures(&self, angle: u64) -> bool {
-        self.frames.iter().any(|f| f.picture(angle).is_some())
+        // A title card has no size of its own.
+        self.frames.iter().any(|f| f.words.is_none() && f.picture(angle).is_some())
     }
 
-    /// Whether a reference has to do with the angle that is shown. Sounds are for all.
+    /// Whether a clip has to do with the angle that is shown. Sounds and words are for all.
     pub fn shows(&self, overlay: &Overlay) -> bool {
-        overlay.is_sound() || overlay.angle == self.view
+        overlay.in_film() || overlay.angle == self.view
     }
 
     /// Adds an angle and shows it. None if there are as many as there can be.
@@ -121,7 +122,7 @@ impl Project {
             }
         }
         self.guides.retain(|g| g.angle != id);
-        self.overlays.retain(|o| o.is_sound() || o.angle != id);
+        self.overlays.retain(|o| o.in_film() || o.angle != id);
         self.close_rows();
         if self.view == id {
             self.view = 0;

@@ -170,7 +170,9 @@ impl Clips {
             if !rect.intersects(painter.clip_rect()) {
                 continue;
             }
-            if clip.is_sound() {
+            if clip.is_text() {
+                painter.rect_filled(rect, 4.0, Color32::from_rgb(70, 52, 88));
+            } else if clip.is_sound() {
                 paint_sound(&painter, &layout, rect, clip, engine);
             } else {
                 paint_pictures(&painter, &layout, rect, clip, engine, images);
@@ -459,6 +461,7 @@ fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
         // Stays in sight while part of the clip does.
         let y = if clip.is_sound() { rect.bottom() - 10.0 } else { rect.center().y };
         let at = pos2(rect.left().max(sight.left()) + 12.0, y);
-        label(&inside, at, &format!("{mark}{}", clip.name), TEXT);
+        let name = clip.words.as_ref().map_or(clip.name.as_str(), |w| w.title());
+        label(&inside, at, &format!("{mark}{name}"), TEXT);
     }
 }

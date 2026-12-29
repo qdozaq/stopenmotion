@@ -1,10 +1,10 @@
 //! The project: its frames in playing order, and everything drawn around them.
 
-use crate::{Angle, Guide, Onion, Overlay, Pictures};
+use crate::{Angle, Guide, Onion, Overlay, Pictures, Words};
 use serde::{Deserialize, Serialize};
 
-/// 2 has angles. Projects without any are still saved as 1, which older versions can open.
-pub const VERSION: u32 = 2;
+/// 2 has angles, 3 has words. Projects without any are still saved as 1, which older versions can open.
+pub const VERSION: u32 = 3;
 pub const MIN_FPS: f64 = 1.0;
 pub const MAX_FPS: f64 = 60.0;
 
@@ -20,6 +20,9 @@ pub struct Frame {
     /// Marked to come back to, with a note that may be empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,
+    /// Of a title card: what is written on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Words>,
 }
 
 /// What the playhead is on.
@@ -179,10 +182,11 @@ impl Project {
 
     /// First and last time to play; None when there is nothing.
     pub fn play_span(&self) -> Option<(usize, usize)> {
-        if !self.play_all || !self.show_overlays || self.range.is_some() {
+        if !self.play_all || self.range.is_some() {
             return self.play_range();
         }
-        Some((0, self.end_with(|o| o.visible).checked_sub(1)?))
+        let shown = |o: &Overlay| o.visible && (self.show_overlays || o.in_film());
+        Some((0, self.end_with(shown).checked_sub(1)?))
     }
 
     pub fn pos_of(&self, slot: Slot) -> usize {
@@ -235,6 +239,15 @@ impl Project {
                 *b += n;
             }
         }
+        n
+    }
+
+    /// Puts copies of frames `from..=to` after them.
+    pub fn duplicate(&mut self, from: usize, to: usize) -> usize {
+        let words: Vec<Option<Words>> = self.frames[from..=to].iter().map(|f| f.words.clone()).collect();
+        let copies: Vec<Pictures> = self.frames[from..=to].iter().map(|f| f.pictures()).collect();
+        let n = self.insert_shots(to + 1, copies);
+        self.frames[to + 1..=to + n].iter_mut().zip(words).for_each(|(f, words)| f.words = words);
         n
     }
 
@@ -306,6 +319,7 @@ impl Project {
         self.onion.before = self.onion.before.min(20);
         self.onion.after = self.onion.after.min(20);
         self.sanitize_angles();
+        self.frames.iter_mut().filter_map(|f| f.words.as_mut()).for_each(Words::sanitize);
         for g in &mut self.guides {
             sanitize_guide(g);
         }
@@ -357,6 +371,13 @@ pub fn sanitize_guide(g: &mut Guide) {
 
 pub fn sanitize_overlay(o: &mut Overlay) {
     use crate::Timing;
+    if o.is_text() {
+        o.words.get_or_insert_default().sanitize();
+        (o.count, o.looped) = (1, true);
+        o.length = Some(o.length.unwrap_or(24));
+    } else {
+        o.words = None;
+    }
     o.start = o.start.clamp(-FAR, FAR);
     o.count = o.count.min(10_000_000);
     let or = |v: f32, or: f32| if v.is_finite() { v } else { or };

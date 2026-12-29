@@ -184,7 +184,8 @@ fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
         Slot::Frame(i) => {
             let (first, last) = project.held(i);
             let held = if last > first { format!(", held for {} frames", last - first + 1) } else { String::new() };
-            (format!("Frame {}", i + 1), format!("of {n}{held}"))
+            let what = if project.frames[i].words.is_some() { ", a title" } else { "" };
+            (format!("Frame {}", i + 1), format!("of {n}{held}{what}"))
         }
         Slot::Empty(time) => (format!("Frame {}", time + 1), "no picture yet".to_owned()),
     };
@@ -253,6 +254,10 @@ fn frame(ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, out: &mut Actions) {
     let pictures = if many { "Delete these" } else { "Delete" };
     if bar.button(ui, icon::TRASH, pictures, "⌫", "Deletes this picture. You can undo it.", true) {
         out.push(Action::DeleteFrames { from: a, to: b });
+    }
+    if project.frames[i].words.is_some() {
+        // Its words are changed in the side panel.
+        return;
     }
     let tip = "The next picture you take replaces this one. You see the old one through the live view, to line things up.";
     if !many && bar.button(ui, icon::CAMERA_ROTATE, "Take again", "T", tip, true) {
