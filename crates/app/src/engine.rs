@@ -41,6 +41,7 @@ pub struct Options {
 #[derive(Clone, PartialEq)]
 struct Edit {
     size: (u32, u32),
+    fps: f64,
     frames: Vec<Frame>,
     live_at: usize,
     range: Option<[usize; 2]>,
@@ -232,8 +233,16 @@ impl Engine {
 
     // ---- Reading ----
 
+    /// What to show. While playing never the camera, not even where its slot is played over.
     pub fn slot(&self) -> Slot {
-        self.project.slot(self.pos)
+        match self.project.slot(self.pos) {
+            Slot::Live if self.playing() => Slot::Empty(self.project.live_at),
+            slot => slot,
+        }
+    }
+    /// Whether playback is of the pictures alone, as they would be exported.
+    pub fn pictures_only(&self) -> bool {
+        self.playing() && !self.project.play_all
     }
     pub fn playing(&self) -> bool {
         self.playback.is_some()
@@ -303,6 +312,7 @@ impl Engine {
             "project": self.project,
             "playhead": { "pos": self.pos, "slot": self.slot() },
             "playing": self.playing(),
+            "plays": self.project.play_span().map(|(a, b)| [a, b]),
             "picked": self.picked.map(|(a, b)| [a, b]),
             "selected": self.selected,
             "tool": self.tool,
@@ -376,15 +386,19 @@ impl Engine {
                 if !fps.is_finite() || !(MIN_FPS..=MAX_FPS).contains(&fps) {
                     return Err(format!("The frame rate must be between {MIN_FPS} and {MAX_FPS}"));
                 }
-                // Go on from the frame on screen, or changing speed would jump.
-                if let (Some(p), Slot::Frame(i)) = (&mut self.playback, self.project.slot(self.pos)) {
-                    (p.since, p.from) = (Instant::now(), i);
+                if fps != self.project.fps {
+                    self.edit("fps");
+                    self.project.set_fps(fps);
+                    self.go_on_from_here();
                 }
-                self.project.fps = fps;
-                self.changed();
             }
             Action::SetLoop { on } => {
                 self.project.looped = on;
+                self.changed();
+            }
+            Action::SetPlayAll { on } => {
+                self.project.play_all = on;
+                self.go_on_from_here();
                 self.changed();
             }
             Action::SetRange { range } => {
@@ -519,20 +533,43 @@ impl Engine {
                     width: old.width,
                     height: old.height,
                     name: if overlay.name.is_empty() { old.name.clone() } else { overlay.name },
+                    row: old.row,
+                    source_in: old.source_in,
+                    source_out: old.source_out,
+                    loop_from: old.loop_from,
+                    length: old.length,
                     source: old.source.clone(),
                     ..overlay
                 };
                 if *old != overlay {
                     self.edit(&format!("overlay {}", overlay.id));
-                    self.project.overlays[i] = overlay;
+                    self.project.put_overlay(overlay);
                 }
             }
-            Action::DeleteOverlay { id } => {
-                if self.project.overlay(id).ok_or("There is no such overlay")?.locked {
-                    return Err("That reference is locked. Unlock it first.".into());
+            Action::MoveOverlay { id, start, row } => {
+                let old = self.unlocked(id)?.clone();
+                let place = self.project.place(id, start, row.unwrap_or(old.row)).filter(|p| {
+                    p.new_row || (p.start, p.row) != (old.start, old.row)
+                });
+                if let Some(place) = place {
+                    self.edit("move overlay");
+                    self.project.move_overlay(id, place);
                 }
+            }
+            Action::TrimOverlay { id, start, end } => {
+                let old = self.unlocked(id)?.clone();
+                if let Some(clip) = self.project.trimmed(id, start, end).filter(|clip| *clip != old) {
+                    self.edit("trim overlay");
+                    if let Some(o) = self.project.overlays.iter_mut().find(|o| o.id == id) {
+                        *o = clip;
+                    }
+                }
+            }
+            Action::CutOverlay { id, at } => return self.cut(id, at),
+            Action::DeleteOverlay { id } => {
+                self.unlocked(id)?;
                 self.edit("delete overlay");
-                self.project.overlays.retain(|o| o.id != id);
+                self.project.delete_overlay(id);
             }
             Action::Select { item } => {
                 self.selected = item;
@@ -635,7 +672,7 @@ impl Engine {
 
             Action::SetCaptureKey { key } => {
                 let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
-                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "Tab", "Escape", "Backspace", "Delete", "Home", "End"]
+                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "Tab", "Escape", "Backspace", "Delete", "Home", "End"]
                     .contains(&known.name())
                     || known.name().starts_with("Arrow")
                 {
@@ -666,11 +703,51 @@ impl Engine {
     /// and not something selected in the picture earlier.
     fn go(&mut self, pos: usize) {
         self.halt();
-        self.pos = pos.min(self.project.frames.len());
+        self.pos = pos.min(self.project.last_pos());
         self.picked = match self.slot() {
             Slot::Frame(i) => Some((i, i)),
-            Slot::Live => None,
+            Slot::Live | Slot::Empty(_) => None,
         };
+    }
+
+    fn unlocked(&self, id: u64) -> Result<&Overlay, String> {
+        let overlay = self.project.overlay(id).ok_or("There is no such reference")?;
+        if overlay.locked {
+            return Err(format!("{} is locked. Unlock it first.", overlay.name));
+        }
+        Ok(overlay)
+    }
+
+    fn cut(&mut self, id: Option<u64>, at: Option<usize>) -> Outcome {
+        let at = at.unwrap_or_else(|| self.project.time_of(self.slot())) as i64;
+        let fps = self.project.fps;
+        let inside = |o: &Overlay| o.start < at && o.end(fps).is_none_or(|end| at < end);
+        let chosen = id.or(match self.selected {
+            Selected::Overlay(id) => Some(id),
+            _ => None,
+        });
+        let ids: Vec<u64> = if let Some(id) = chosen {
+            let overlay = self.unlocked(id)?;
+            if !inside(overlay) {
+                return Err(format!("Go to a frame inside {} first, after its first one.", overlay.name));
+            }
+            vec![id]
+        } else {
+            let all = self.project.overlays.iter().filter(|o| o.visible && !o.locked && inside(o));
+            all.map(|o| o.id).collect()
+        };
+        if ids.is_empty() {
+            return Err("There is no reference to cut at this frame.".into());
+        }
+        self.edit("cut overlay");
+        for id in ids {
+            // The new part is what one goes on with, to move or delete it.
+            if let Some(new) = self.project.cut_overlay(id, at) {
+                self.selected = Selected::Overlay(new);
+                self.picked = None;
+            }
+        }
+        Ok(())
     }
 
     fn check_frames(&self, from: usize, to: usize) -> Outcome {
@@ -680,7 +757,7 @@ impl Engine {
     /// Keeps the playhead and selection on things that exist.
     fn tidy(&mut self) {
         let n = self.project.frames.len();
-        self.pos = self.pos.min(n);
+        self.pos = self.pos.min(self.project.last_pos());
         self.picked = self.picked.filter(|(_, b)| *b < n);
         let exists = match self.selected {
             Selected::None => true,
@@ -855,7 +932,7 @@ impl Engine {
                 );
                 self.selected = Selected::Overlay(overlay.id);
                 self.project.show_overlays = true;
-                self.project.overlays.push(*overlay);
+                self.project.add_overlay(*overlay);
             }
         }
     }
@@ -1029,16 +1106,26 @@ impl Engine {
     // ---- Playback ----
 
     fn play(&mut self) -> Outcome {
-        let (first, last) = self.project.play_range().ok_or("Take or import some pictures first")?;
+        let (first, last) = self.project.play_span().ok_or("Take or import some pictures first")?;
         let slot = self.slot();
         let from = match slot {
-            Slot::Frame(i) if (first..last).contains(&i) => i,
+            Slot::Frame(time) | Slot::Empty(time) if (first..last).contains(&time) => time,
             _ => first,
         };
         self.playback = Some(Playback { since: Instant::now(), from, was_live: slot == Slot::Live });
-        self.pos = self.project.pos_of(Slot::Frame(from));
+        self.pos = self.project.pos_at(from as i64) as usize;
         self.picked = None;
         Ok(())
+    }
+
+    /// Call when what or how fast it plays has changed, so that it does not jump.
+    fn go_on_from_here(&mut self) {
+        let time = self.project.time_of(self.slot());
+        let span = self.project.play_span();
+        if let (Some(p), Some((first, last))) = (&mut self.playback, span) {
+            let from = if (first..=last).contains(&time) { time } else { first };
+            (p.since, p.from) = (Instant::now(), from);
+        }
     }
 
     /// Ends playback the way the user expects: back at the camera if that is where it began.
@@ -1055,13 +1142,13 @@ impl Engine {
 
     fn advance(&mut self) {
         let Some(p) = &self.playback else { return };
-        let Some((first, last)) = self.project.play_range() else { return self.halt() };
+        let Some((first, last)) = self.project.play_span() else { return self.halt() };
         let gone = (p.since.elapsed().as_secs_f64() * self.project.fps) as usize;
         let (i, len) = (p.from.clamp(first, last) - first + gone, last - first + 1);
         if i < len || self.project.looped {
-            self.pos = self.project.pos_of(Slot::Frame(first + i % len));
+            self.pos = self.project.pos_at((first + i % len) as i64) as usize;
         } else {
-            self.pos = self.project.pos_of(Slot::Frame(last));
+            self.pos = self.project.pos_at(last as i64) as usize;
             self.stop();
         }
     }
@@ -1071,7 +1158,7 @@ impl Engine {
     /// Call before changing what undo covers. Quick changes with the same key undo together.
     fn edit(&mut self, key: &str) {
         let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < UNDO_MERGE)
-            && (key.starts_with("guide ") || key.starts_with("overlay ") || key == "range");
+            && (key.starts_with("guide ") || key.starts_with("overlay ") || matches!(key, "range" | "fps"));
         if !merge {
             self.undo.push(self.snapshot());
             if self.undo.len() > UNDO_LIMIT {
@@ -1080,7 +1167,7 @@ impl Engine {
         }
         self.undo_key = Some((key.to_owned(), Instant::now()));
         self.redo.clear();
-        if !matches!(key, "capture" | "import") && !key.contains("guide") && !key.contains("overlay") {
+        if !matches!(key, "capture" | "import" | "fps") && !key.contains("guide") && !key.contains("overlay") {
             self.halt();
         }
         self.changed();
@@ -1090,6 +1177,7 @@ impl Engine {
         let p = &self.project;
         Edit {
             size: (p.width, p.height),
+            fps: p.fps,
             frames: p.frames.clone(),
             live_at: p.live_at,
             range: p.range,
@@ -1107,6 +1195,8 @@ impl Engine {
         to.push(now);
         let p = &mut self.project;
         (p.width, p.height) = edit.size;
+        // With the clips, whose places depend on it.
+        p.fps = edit.fps;
         self.picked = None;
         self.live_after_retake = None;
         (p.frames, p.live_at, p.range) = (edit.frames, edit.live_at, edit.range);
@@ -1419,7 +1509,8 @@ impl Engine {
             project.range = range;
         }
         project.overlays.retain(|o| store::is_plain(&o.dir) && store::overlays_dir(&dir).join(&o.dir).exists());
-        if state.overlay_frames > 0 {
+        let clips = if state.overlay_frames > 0 { state.overlay_clips.unwrap_or(1).min(20) } else { 0 };
+        for _ in 0..clips {
             let id = project.new_id();
             let folder = store::overlays_dir(&dir).join(id.to_string());
             let draw = |i: usize| {
@@ -1429,9 +1520,9 @@ impl Engine {
                 .map_err(image::ImageError::IoError)
                 .and_then(|()| (0..state.overlay_frames).try_for_each(draw))
                 .map_err(|e| format!("Could not draw the test overlay: {e}"))?;
-            project.overlays.push(Overlay {
+            project.add_overlay(Overlay {
                 id,
-                name: "Test clip".into(),
+                name: if clips > 1 { format!("Test clip {}", project.overlays.len() + 1) } else { "Test clip".into() },
                 source: "simulated".into(),
                 dir: id.to_string(),
                 ext: "png".into(),

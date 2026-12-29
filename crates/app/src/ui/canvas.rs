@@ -95,8 +95,8 @@ impl Canvas {
         if !engine.playing() {
             paint_skins(&picture, view.rect, engine, images);
         }
-        if engine.project.show_overlays {
-            for overlay in engine.project.overlays.iter().filter(|o| o.visible) {
+        if engine.project.show_overlays && !engine.pictures_only() {
+            for overlay in engine.project.front_first().into_iter().rev().filter(|o| o.visible) {
                 paint_overlay(&picture, view, engine, images, overlay);
             }
         }
@@ -108,7 +108,7 @@ impl Canvas {
 
         let playing = engine.playing();
         let time = engine.project.time_of(engine.slot());
-        if engine.project.show_guides {
+        if engine.project.show_guides && !engine.pictures_only() {
             for guide in engine.project.guides.iter().filter(|g| g.visible) {
                 paint_guide(&painter, view, guide, time);
             }
@@ -128,22 +128,31 @@ impl Canvas {
 
     /// The camera or the current frame. False when there is nothing to show.
     fn paint_base(&mut self, painter: &Painter, rect: Rect, engine: &Engine, images: &mut Images) -> bool {
+        let project = &engine.project;
+        if engine.playing() {
+            // Have the next few ready in time.
+            for next in upcoming(engine, 12) {
+                if let Some(path) = engine.frame_path(next) {
+                    images.prefetch(&path, Size::View, engine.frame_gain(next));
+                }
+            }
+        }
         let texture = match engine.slot() {
+            Slot::Empty(time) => {
+                self.held = None;
+                let shows = |o: &Overlay| o.visible && o.source_index(time, project.fps).is_some();
+                if !project.show_overlays || !project.overlays.iter().any(shows) {
+                    let font = FontId::proportional(15.0);
+                    painter.text(rect.center(), Align2::CENTER_CENTER, "No picture here yet", font, WEAK);
+                }
+                return true;
+            }
             Slot::Live => engine.live_frame().map(|f| images.live(&f)),
             Slot::Frame(i) => {
                 let Some(path) = engine.frame_path(i) else { return false };
                 let gain = engine.frame_gain(i);
                 let view = images.get(&path, Size::View, gain);
                 let best = if engine.playing() {
-                    // Have the next few ready in time.
-                    if let Some((first, last)) = engine.project.play_range() {
-                        for ahead in 1..=12.min(last - first) {
-                            let next = first + (i.saturating_sub(first) + ahead) % (last - first + 1);
-                            if let Some(path) = engine.frame_path(next) {
-                                images.prefetch(&path, Size::View, engine.frame_gain(next));
-                            }
-                        }
-                    }
                     view.or_else(|| images.any(&path, gain))
                 } else {
                     images.get(&path, Size::Full, gain).or(view).or_else(|| images.any(&path, gain))
@@ -429,7 +438,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     let shows = |o: &&Overlay| {
         engine.selected == Selected::Overlay(o.id) || o.source_index(time, p.fps).is_some()
     };
-    let overlay = p.overlays.iter().rev().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()))?;
+    let overlay = p.front_first().into_iter().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()))?;
     Some(Drag::Move { overlay: overlay.clone(), from: here })
 }
 
@@ -563,17 +572,24 @@ fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Imag
     }
 }
 
+/// The times that playback comes to next.
+fn upcoming(engine: &Engine, count: usize) -> impl Iterator<Item = usize> + use<> {
+    let (first, last) = engine.project.play_span().unwrap_or((0, 0));
+    let from = engine.project.time_of(engine.slot()).saturating_sub(first);
+    (1..=count.min(last - first)).map(move |ahead| first + (from + ahead) % (last - first + 1))
+}
+
 fn paint_overlay(painter: &Painter, view: View, engine: &Engine, images: &mut Images, overlay: &Overlay) {
     let time = engine.project.time_of(engine.slot());
-    let Some(index) = overlay.source_index(time, engine.project.fps) else { return };
-    let path = engine.overlay_path(overlay, index);
     if engine.playing() {
-        for ahead in 1..=8 {
-            if let Some(next) = overlay.source_index(time + ahead, engine.project.fps) {
+        for next in upcoming(engine, 8) {
+            if let Some(next) = overlay.source_index(next, engine.project.fps) {
                 images.prefetch(&engine.overlay_path(overlay, next), Size::View, 1.0);
             }
         }
     }
+    let Some(index) = overlay.source_index(time, engine.project.fps) else { return };
+    let path = engine.overlay_path(overlay, index);
     let Some(texture) = images.get(&path, Size::View, 1.0) else { return };
     let color = Color32::WHITE.gamma_multiply(overlay.opacity);
     let corners = overlay.corners(engine.project.aspect());
@@ -656,6 +672,7 @@ fn badge(painter: &Painter, area: Rect, engine: &Engine) {
         Slot::Live if engine.live_frame().is_some() => (format!("Live, frame {}", engine.project.live_at + 1), Some(LIVE)),
         Slot::Live => (format!("Frame {}", engine.project.live_at + 1), None),
         Slot::Frame(i) => (format!("Frame {} of {n}", i + 1), None),
+        Slot::Empty(time) => (format!("Frame {}, no picture yet", time + 1), None),
     };
     let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), theme::TEXT);
     let room = if dot.is_some() { 14.0 } else { 0.0 };

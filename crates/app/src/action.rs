@@ -24,6 +24,8 @@ pub enum Action {
     TogglePlay,
     SetFps { fps: f64 },
     SetLoop { on: bool },
+    /// Play the references along with the pictures, to the end of the longest; or only the pictures.
+    SetPlayAll { on: bool },
     /// First and last frame to play and export, both included; null = all.
     SetRange { range: Option<[usize; 2]> },
 
@@ -58,8 +60,32 @@ pub enum Action {
         #[serde(default)]
         duration: Option<f64>,
     },
-    /// Replaces the overlay with the same id.
+    /// Replaces the overlay with the same id. The part of the source it uses and its row stay.
     PutOverlay { overlay: Overlay },
+    /// Moves a clip to start at project frame `start`, in timeline row `row` (null = its own; one
+    /// past the last = a new one). It goes to the nearest place that is free.
+    MoveOverlay {
+        id: u64,
+        start: i64,
+        #[serde(default)]
+        row: Option<usize>,
+    },
+    /// Moves an end of a clip, showing more or less of the source. `end` is the frame after its last.
+    TrimOverlay {
+        id: u64,
+        #[serde(default)]
+        start: Option<i64>,
+        #[serde(default)]
+        end: Option<i64>,
+    },
+    /// Cuts a clip in two before project frame `at` (null = the playhead). `id` null = the selected
+    /// one, or without a selection all at that frame.
+    CutOverlay {
+        #[serde(default)]
+        id: Option<u64>,
+        #[serde(default)]
+        at: Option<usize>,
+    },
     DeleteOverlay { id: u64 },
     Select { item: Selected },
     SetTool { tool: Tool },
@@ -152,6 +178,8 @@ pub struct Simulated {
     pub flicker: f32,
     /// Add a drawn overlay clip of this many frames at `overlay_fps`.
     pub overlay_frames: usize,
+    /// How many such clips, each in its own row; left out = one.
+    pub overlay_clips: Option<usize>,
     pub overlay_fps: Option<f64>,
     /// Timeline position; left out = live.
     pub pos: Option<usize>,
@@ -185,6 +213,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"toggle_play"},
 {"type":"set_fps","fps":12},
 {"type":"set_loop","on":true},
+{"type":"set_play_all","on":true},
 {"type":"set_range","range":[2,8]},
 {"type":"select_frames","range":[1,2]},
 {"type":"delete_frames","from":1,"to":2},
@@ -202,6 +231,10 @@ pub const EXAMPLES: &str = r#"[
 {"type":"show_overlays","on":true},
 {"type":"import_overlay","source":"/path/to/video.mp4","start":1.5,"duration":10},
 {"type":"put_overlay","overlay":{"id":6,"center":[0.9,0.5],"scale":[0.5,0.5],"rotation":15,"opacity":0.4,"start":4,"timing":{"mode":"real_time","speed":1.0}}},
+{"type":"move_overlay","id":6,"start":12,"row":1},
+{"type":"trim_overlay","id":6,"start":3,"end":20},
+{"type":"cut_overlay","id":6,"at":10},
+{"type":"cut_overlay"},
 {"type":"delete_overlay","id":6},
 {"type":"select","item":{"guide":5}},
 {"type":"set_tool","tool":"pen"},

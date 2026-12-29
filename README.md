@@ -28,7 +28,9 @@ Real cameras work on macOS 14 or newer. On Linux and Windows only the simulated 
 - Onion skin: how many frames before and after, their opacity, and how fast it falls off.
 - Even brightness (E): smooths out the flicker that automatic exposure and changing light cause, when you play and export. Fades and cuts stay, and your pictures are never changed. It is off until you turn it on.
 - Motion paths (B): click to add points, drag to bend. Each mark is where the object should be in one picture; the spacing curve decides how it speeds up and slows down. The mark for the current frame is highlighted.
-- References: a video, pictures or a YouTube link over the picture. Drag to move, corners to scale, the knob to turn. Hold Alt to scale x and y separately. They are never exported.
+- References: videos, pictures or YouTube links over the picture, as many as you like. Drag to move, corners to scale, the knob to turn. Hold Alt to scale x and y separately. They are never exported.
+- References are clips in the timeline, in rows under the pictures. Drag a clip to move it, also to another row (the top row is in front). Drag an end to show more or less of it. C cuts it at the playhead, or right-click to cut anywhere.
+- The button next to the loop button (A) sets what plays: everything in the timeline, to the end of the longest reference, or only your pictures.
 - You can also drop files on the window: pictures become frames, videos become references.
 
 Projects save themselves as you work, in `~/Movies/stopenmotion`. A project is a folder with `project.json`, `frames/` and `overlays/`. Deleted frames stay on disk in `frames/`, so nothing you photographed is ever erased by the app.

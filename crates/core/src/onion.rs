@@ -49,6 +49,7 @@ impl Onion {
         let (here, next) = match slot {
             Slot::Live => (live_at, live_at),
             Slot::Frame(i) => (i, i + 1),
+            Slot::Empty(_) => return Vec::new(),
         };
         let mut skins = Vec::new();
         for distance in (1..=self.before.max(self.after)).rev() {

@@ -1,6 +1,7 @@
 //! The interface. Parts of it read the engine and push [`Action`]s; those run once drawing is done.
 
 mod canvas;
+mod clips;
 mod dev;
 mod dialogs;
 mod inspector;
@@ -94,7 +95,7 @@ impl App {
 
         let panel = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6));
         Panel::top("top").frame(panel).exact_size(42.0).show(ui, |ui| self.top_bar(ui, &mut out));
-        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::HEIGHT).show(ui, |ui| {
+        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height(&self.engine)).show(ui, |ui| {
             self.timeline.show(ui, &self.engine, &mut self.images, &mut out);
         });
         if self.engine.ui.dev_tools {
@@ -258,8 +259,8 @@ impl App {
             out.push(Action::ImportFrames { paths: pictures });
         }
         // Through the dialog, because nobody wants all of an hour long video.
-        if let Some(video) = videos.first() {
-            self.dialogs.offer(video.to_string_lossy().into_owned());
+        if !videos.is_empty() {
+            self.dialogs.offer(videos);
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..self.engine.ui.clone() } });
         }
     }
@@ -308,7 +309,7 @@ impl App {
         let project = &engine.project;
         let frame = match engine.slot() {
             Slot::Frame(i) => Some(i),
-            Slot::Live => None,
+            Slot::Live | Slot::Empty(_) => None,
         };
         let open = |dialog| Action::Ui { ui: UiState { dialog: Some(dialog), ..engine.ui.clone() } };
         if modifiers.command {
@@ -342,6 +343,8 @@ impl App {
                 out.push(Action::SetOnion { onion });
             }
             Key::E if !repeat => out.push(Action::SetEvenBrightness { on: !project.even_brightness }),
+            Key::A if !repeat => out.push(Action::SetPlayAll { on: !project.play_all }),
+            Key::C if !repeat => out.push(Action::CutOverlay { id: None, at: None }),
             Key::G if !repeat => out.push(Action::ShowGuides { on: !project.show_guides }),
             Key::R if !repeat => out.push(Action::ShowOverlays { on: !project.show_overlays }),
             Key::V => out.push(Action::SetTool { tool: Tool::Select }),

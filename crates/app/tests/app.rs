@@ -570,10 +570,13 @@ fn delete_means_what_was_clicked_last() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 10, "overlay_frames": 24, "pos": 2 }));
     let at = app.canvas();
-    let ui = app.get("/ui");
-    let strip = ui.as_array().unwrap().iter().find(|e| e["label"] == "Frames").unwrap()["rect"].clone();
     let cell = app.state()["ui"]["timeline_zoom"].as_f64().unwrap();
-    let frame = |i: f64| [12.0 + (i + 0.5) * cell, strip[1].as_f64().unwrap() + 30.0];
+    // Asked for each time: the strip moves when the last reference goes.
+    let frame = |i: f64| {
+        let ui = app.get("/ui");
+        let strip = ui.as_array().unwrap().iter().find(|e| e["label"] == "Frames").unwrap()["rect"].clone();
+        [12.0 + (i + 0.5) * cell, strip[1].as_f64().unwrap() + 30.0]
+    };
     let count = |s: &Value| (frames(s), s["project"]["overlays"].as_array().unwrap().len());
     let state = app.input(json!([{ "click": at(0.8, 0.5) }, { "click": frame(4.0) }, { "key": "Delete" }]));
     assert_eq!(count(&state), (9, 1));
@@ -726,6 +729,170 @@ fn every_slider_explains_itself() {
     explains("Mark size", "now 5% of the height");
 }
 
+impl App {
+    /// Where a frame of a row of clips is on screen, `part` of the way across the frame.
+    fn clips(&self) -> impl Fn(f64, usize) -> [f64; 2] + use<> {
+        let ui = self.get("/ui");
+        let area = ui.as_array().unwrap().iter().find(|e| e["label"] == "Reference clips").unwrap()["rect"].clone();
+        let area: [f64; 4] = serde_json::from_value(area).unwrap();
+        let state = self.state();
+        let cell = state["ui"]["timeline_zoom"].as_f64().unwrap();
+        let rows = state["project"]["overlays"].as_array().unwrap().iter().map(|o| o["row"].as_u64().unwrap() + 1).max();
+        let height = (area[3] - area[1]) / rows.unwrap() as f64;
+        move |frame, row| [area[0] + 12.0 + frame * cell, area[1] + (row as f64 + 0.5) * height]
+    }
+}
+
+/// `(name, row, first frame, frames)` of each clip, by row and start. Frames of 24 fps clips at 12.
+fn clips(state: &Value) -> Vec<(String, u64, i64, i64)> {
+    let mut all: Vec<_> = state["project"]["overlays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            let to = o["source_out"].as_f64().filter(|v| *v > 0.0).unwrap_or(o["count"].as_f64().unwrap());
+            let length = ((to - o["source_in"].as_f64().unwrap()) / 2.0).round() as i64;
+            (o["name"].as_str().unwrap().to_owned(), o["row"].as_u64().unwrap(), o["start"].as_i64().unwrap(), length)
+        })
+        .collect();
+    all.sort_by_key(|c| (c.1, c.2));
+    all
+}
+fn clip(name: &str, row: u64, start: i64, length: i64) -> (String, u64, i64, i64) {
+    (name.to_owned(), row, start, length)
+}
+
+#[test]
+fn a_reference_is_cut_dragged_and_trimmed_in_the_timeline() {
+    let app = App::start();
+    // 24 source frames at 24 fps last 12 frames here.
+    app.post("/simulate", json!({ "frames": 6, "overlay_frames": 24, "pos": 0, "ui": { "timeline_zoom": 40 } }));
+    let at = app.clips();
+    let state = app.input(json!([{ "key": "ArrowRight" }, { "key": "ArrowRight" }, { "key": "ArrowRight" }, { "key": "C" }]));
+    assert_eq!(clips(&state), [clip("Test clip", 0, 0, 3), clip("Test clip 2", 0, 3, 9)]);
+    // The menu cuts where it was opened.
+    app.input(json!({ "right_click": at(8.5, 0) }));
+    let state = app.input(json!({ "click": "Cut here, at frame 9" }));
+    let cut = [clip("Test clip", 0, 0, 3), clip("Test clip 2", 0, 3, 5), clip("Test clip 3", 0, 8, 4)];
+    assert_eq!(clips(&state), cut);
+
+    // The last part moves on, and the middle one then has room to show more again.
+    let state = app.input(json!({ "drag": { "from": at(9.5, 0), "to": at(15.5, 0) } }));
+    assert_eq!(clips(&state)[2], clip("Test clip 3", 0, 14, 4));
+    let state = app.input(json!({ "drag": { "from": at(7.95, 0), "to": at(10.95, 0) } }));
+    assert_eq!(clips(&state)[1], clip("Test clip 2", 0, 3, 8));
+    let state = app.input(json!({ "drag": { "from": at(3.03, 0), "to": at(5.0, 0) } }));
+    assert_eq!(clips(&state)[1], clip("Test clip 2", 0, 5, 6));
+    // Never on top of a neighbour.
+    let state = app.input(json!({ "drag": { "from": at(7.5, 0), "to": at(12.5, 0) } }));
+    assert_eq!(clips(&state)[1], clip("Test clip 2", 0, 8, 6));
+
+    // Under the last row is a new one.
+    let below = [at(15.5, 0)[0], at(15.5, 0)[1] + 40.0];
+    let state = app.input(json!({ "drag": { "from": at(15.5, 0), "to": below } }));
+    assert_eq!(clips(&state)[2], clip("Test clip 3", 1, 14, 4));
+
+    // Clicked, Delete means the clip. Everything can be undone.
+    let state = app.input(json!([{ "click": app.clips()(1.5, 0) }, { "key": "Delete" }]));
+    assert_eq!((clips(&state).len(), frames(&state)), (2, 6));
+    let undo = json!({ "key": "Z", "modifiers": ["command"] });
+    let state = app.input(json!(vec![undo; 6]));
+    assert_eq!(clips(&state), cut);
+}
+
+#[test]
+fn locked_clips_stay_put_and_bad_cuts_are_explained() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 6, "overlay_frames": 24, "pos": 3, "ui": { "timeline_zoom": 40 } }));
+    let id = state["project"]["overlays"][0]["id"].clone();
+    let before = clips(&state);
+    let at = app.clips();
+    app.input(json!({ "right_click": at(5.5, 0) }));
+    app.input(json!({ "click": "Lock" }));
+    let state = app.input(json!({ "drag": { "from": at(5.5, 0), "to": at(9.5, 0) } }));
+    assert_eq!(clips(&state), before);
+    assert!(app.fail(json!({ "type": "cut_overlay", "id": id })).contains("locked"));
+    assert!(app.fail(json!({ "type": "delete_overlay", "id": id })).contains("locked"));
+    app.act(json!([{ "type": "select", "item": "none" }, { "type": "goto_frame", "frame": 0 }]));
+    assert!(app.fail(json!({ "type": "cut_overlay" })).contains("no reference to cut"));
+}
+
+#[test]
+fn playing_everything_goes_to_the_end_of_the_longest_reference() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 4, "overlay_frames": 20, "project": { "fps": 12, "looped": false } }));
+    app.act(json!({ "type": "set_onion", "onion": { "enabled": false } }));
+    assert_eq!(app.state()["plays"], json!([0, 9]));
+    // The live slot is played over without showing the camera.
+    app.act(json!([{ "type": "goto_frame", "frame": 0 }, { "type": "play" }]));
+    let mut seen = std::collections::BTreeSet::new();
+    let state = loop {
+        let state = app.state();
+        if state["playing"] == false {
+            break state;
+        }
+        seen.insert(state["playhead"]["slot"].to_string());
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    assert!(!seen.contains("\"live\"") && seen.contains("{\"empty\":4}") && seen.contains("{\"empty\":8}"), "{seen:?}");
+    assert_eq!(state["playhead"]["pos"], 9);
+
+    let state = app.input(json!({ "click": "Play: Everything" }));
+    assert_eq!((&state["project"]["play_all"], &state["plays"]), (&json!(false), &json!([0, 3])));
+    app.act(json!([{ "type": "goto_frame", "frame": 0 }, { "type": "play" }]));
+    let state = app.until("playback ends", |s| s["playing"] == false);
+    assert_eq!(state["playhead"]["slot"], json!({ "frame": 3 }));
+}
+
+#[test]
+fn pictures_only_hides_references_while_playing() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 3, "overlay_frames": 6, "project": { "fps": 1 } }));
+    app.act(json!({ "type": "set_onion", "onion": { "enabled": false } }));
+    let at = app.canvas()(0.02, 0.5);
+    let edge = |action: Value| {
+        app.act(action);
+        // The clip has a green border; the picture has none there.
+        let [r, g, b] = look(&app.screenshot(), [at[0] - 8.0, at[1]]);
+        g > r + 20.0 && g > b + 20.0
+    };
+    assert!(edge(json!([{ "type": "goto_frame", "frame": 0 }, { "type": "play" }])));
+    assert!(!edge(json!([{ "type": "set_play_all", "on": false }, { "type": "goto_frame", "frame": 0 }, { "type": "play" }])));
+    assert!(edge(json!({ "type": "stop" })), "they are only hidden while playing");
+}
+
+#[test]
+fn speed_changes_keep_cut_clips_together_and_undo() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 4, "overlay_frames": 24, "project": { "fps": 12 } }));
+    let id = state["project"]["overlays"][0]["id"].clone();
+    app.act(json!({ "type": "cut_overlay", "id": id, "at": 5 }));
+    let state = app.act(json!({ "type": "set_fps", "fps": 24 }));
+    assert_eq!((clips(&state)[0].2, clips(&state)[1].2), (0, 10));
+    let state = app.act(json!({ "type": "undo" }));
+    assert_eq!((state["project"]["fps"].as_f64(), clips(&state)[1].2), (Some(12.0), 5));
+}
+
+#[test]
+fn several_references_are_added_at_once() {
+    let app = App::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut actions = Vec::new();
+    for name in ["one", "two", "three"] {
+        let clip = dir.path().join(format!("{name}.mp4"));
+        ffmpeg(&["-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=1", "-pix_fmt", "yuv420p", clip.to_str().unwrap()]);
+        actions.push(json!({ "type": "import_overlay", "source": clip }));
+    }
+    let state = app.act(json!(actions));
+    let mut names: Vec<_> = clips(&state).into_iter().map(|c| c.0).collect();
+    let rows: Vec<_> = clips(&state).into_iter().map(|c| c.1).collect();
+    names.sort();
+    assert_eq!((names, rows), (["one", "three", "two"].map(String::from).to_vec(), vec![0, 1, 2]));
+    // In the dialog, links go together in one field.
+    app.input(json!([{ "click": "Add references" }, { "click": "File or link" }, { "text": "https://a.example/1 https://a.example/2" }]));
+    assert!(app.get("/ui").to_string().contains("\"Add 2\""));
+}
+
 #[test]
 fn passing_over_a_point_does_not_pick_it() {
     let app = App::start();
@@ -749,6 +916,8 @@ fn typing_a_length_stretches_the_clip_to_it() {
     let state = app.post("/simulate", json!({ "frames": 4, "overlay_frames": 240, "project": { "fps": 12 } }));
     let id = &state["project"]["overlays"][0]["id"];
     app.act(json!({ "type": "select", "item": { "overlay": id } }));
+    let panel = [1300, 400];
+    app.input(json!({ "scroll": { "at": panel, "by": [0, -400] } }));
     let state = app.input(json!([{ "click": "Lasts" }, { "text": "3" }, { "text": "0" }, { "text": "0" }, { "key": "Enter" }]));
     let speed = &state["project"]["overlays"][0]["timing"]["speed"];
     // 240 frames of a 24 fps clip over 300 frames at 12 fps.

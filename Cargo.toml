@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["crates/speech", "crates/sound"]
 
 # Decoding and scaling pictures is unusably slow without optimisation, even while developing.
 [profile.dev]

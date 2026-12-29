@@ -21,10 +21,16 @@ pub enum Slot {
     /// The camera, at the place the next picture will take.
     Live,
     Frame(usize),
+    /// After the last picture, where only references go on. Holds the time.
+    Empty(usize),
 }
 
+/// No timeline is longer than this, however slowly someone plays a reference.
+const LONGEST: i64 = 100_000;
+
 /// The timeline is the frames with one live slot among them, at `live_at` (normally the end).
-/// A `pos` counts slots, 0..=frames.len(); an `index` counts frames only.
+/// A `pos` counts slots; an `index` counts frames only. References go by time: the number of
+/// frames that play before. The live slot has the time of the next picture.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
@@ -34,6 +40,8 @@ pub struct Project {
     pub height: u32,
     pub fps: f64,
     pub looped: bool,
+    /// Play the references along with the pictures, to the end of the longest; or only the pictures.
+    pub play_all: bool,
     pub frames: Vec<Frame>,
     /// Where the next picture goes, 0..=frames.len().
     pub live_at: usize,
@@ -58,6 +66,7 @@ impl Default for Project {
             height: 1080,
             fps: 12.0,
             looped: true,
+            play_all: true,
             frames: Vec::new(),
             live_at: 0,
             range: None,
@@ -85,11 +94,49 @@ impl Project {
 
     pub fn slot(&self, pos: usize) -> Slot {
         use std::cmp::Ordering::*;
-        match pos.min(self.frames.len()).cmp(&self.live_at) {
+        match pos.cmp(&self.live_at) {
             Less => Slot::Frame(pos),
             Equal => Slot::Live,
-            Greater => Slot::Frame(pos.min(self.frames.len()) - 1),
+            Greater if pos <= self.frames.len() => Slot::Frame(pos - 1),
+            Greater => Slot::Empty(self.time_at(pos as i64) as usize),
         }
+    }
+
+    /// The time of a timeline position, which may be off either end.
+    pub fn time_at(&self, pos: i64) -> i64 {
+        // With pictures on both sides of it, the live slot shares its time with the one after it.
+        let between = self.live_at < self.frames.len();
+        if between && pos > self.live_at as i64 { pos - 1 } else { pos }
+    }
+
+    /// Where a time is in the timeline. For that of the live slot, the picture after it if any.
+    pub fn pos_at(&self, time: i64) -> i64 {
+        let between = self.live_at < self.frames.len();
+        if between && time >= self.live_at as i64 { time + 1 } else { time }
+    }
+
+    /// The time after everything in the timeline ends. References that never end do not count.
+    pub fn end_time(&self) -> usize {
+        self.end_with(|_| true)
+    }
+
+    fn end_with(&self, counts: impl Fn(&Overlay) -> bool) -> usize {
+        let ends = self.overlays.iter().filter(|o| counts(o)).filter_map(|o| o.end(self.fps));
+        ends.max().unwrap_or(0).clamp(0, LONGEST).max(self.frames.len() as i64) as usize
+    }
+
+    /// The last position in the timeline.
+    pub fn last_pos(&self) -> usize {
+        let last = self.pos_at(self.end_time() as i64 - 1).max(0) as usize;
+        last.max(self.frames.len())
+    }
+
+    /// First and last time to play; None when there is nothing.
+    pub fn play_span(&self) -> Option<(usize, usize)> {
+        if !self.play_all || !self.show_overlays || self.range.is_some() {
+            return self.play_range();
+        }
+        Some((0, self.end_with(|o| o.visible).checked_sub(1)?))
     }
 
     pub fn pos_of(&self, slot: Slot) -> usize {
@@ -97,6 +144,7 @@ impl Project {
             Slot::Live => self.live_at,
             Slot::Frame(i) if i < self.live_at => i,
             Slot::Frame(i) => (i + 1).min(self.frames.len()),
+            Slot::Empty(time) => self.pos_at(time as i64) as usize,
         }
     }
 
@@ -105,6 +153,7 @@ impl Project {
         match slot {
             Slot::Live => self.live_at,
             Slot::Frame(i) => i,
+            Slot::Empty(time) => time,
         }
     }
 
@@ -230,6 +279,7 @@ impl Project {
             }
         }
         self.next_id = next;
+        self.untangle();
     }
 }
 
@@ -258,6 +308,13 @@ pub fn sanitize_overlay(o: &mut Overlay) {
     o.scale = crate::pt::pt(or(o.scale.x, 1.0).clamp(0.02, 50.0), or(o.scale.y, 1.0).clamp(0.02, 50.0));
     o.center = crate::pt::pt(or(o.center.x, 0.5).clamp(-20.0, 20.0), or(o.center.y, 0.5).clamp(-20.0, 20.0));
     o.fps = if o.fps.is_finite() { o.fps.clamp(0.1, 1000.0) } else { 24.0 };
+    o.length = o.length.map(|l| l.clamp(1, FAR));
+    if !o.looped {
+        (o.length, o.loop_from) = (None, 0.0);
+    }
+    for v in [&mut o.source_in, &mut o.source_out, &mut o.loop_from] {
+        *v = if v.is_finite() { v.max(0.0) } else { 0.0 };
+    }
     let rate = |v: f64| if v.is_finite() { v.clamp(0.001, 1000.0) } else { 1.0 };
     o.timing = match o.timing {
         Timing::RealTime { speed } => Timing::RealTime { speed: rate(speed) },
@@ -291,8 +348,47 @@ mod tests {
         p.live_at = 1;
         assert_eq!([0, 1, 2, 3, 4, 99].map(|i| p.slot(i)), {
             use Slot::*;
-            [Frame(0), Live, Frame(1), Frame(2), Frame(3), Frame(3)]
+            [Frame(0), Live, Frame(1), Frame(2), Frame(3), Empty(98)]
         });
+    }
+
+    #[test]
+    fn times_and_positions_agree() {
+        let mut p = project(4);
+        for live_at in 0..=4 {
+            p.live_at = live_at;
+            for time in 0..9 {
+                let pos = p.pos_at(time);
+                assert_eq!(p.time_at(pos), time, "live {live_at} time {time}");
+                assert_eq!(p.time_of(p.slot(pos as usize)), time as usize);
+                assert_eq!(p.pos_of(p.slot(pos as usize)), pos as usize);
+            }
+            assert_eq!(p.time_at(live_at as i64), live_at as i64);
+        }
+    }
+
+    #[test]
+    fn what_plays() {
+        let clip = Overlay { count: 24, fps: 24.0, start: 2, ..Default::default() };
+        let still = Overlay { count: 1, looped: true, ..Default::default() };
+        let mut p = project(5);
+        p.overlays = vec![still.clone(), clip.clone()];
+        assert_eq!((p.play_span(), p.last_pos()), (Some((0, 13)), 13));
+        p.live_at = 1;
+        assert_eq!(p.last_pos(), 14);
+        p.play_all = false;
+        assert_eq!(p.play_span(), Some((0, 4)));
+        p.play_all = true;
+        p.range = Some([1, 3]);
+        assert_eq!(p.play_span(), Some((1, 3)));
+        p.range = None;
+        p.overlays[1].visible = false;
+        assert_eq!(p.play_span(), Some((0, 4)));
+        // Without pictures the reference still plays, a still by itself does not.
+        let mut p = Project { overlays: vec![clip], ..project(0) };
+        assert_eq!(p.play_span(), Some((0, 13)));
+        p.overlays = vec![still];
+        assert_eq!((p.play_span(), p.last_pos()), (None, 0));
     }
 
     #[test]
@@ -384,6 +480,7 @@ mod tests {
         assert!(p.next_id < 10 && p.range.is_none());
         assert_eq!(p.guides[0].tick_for(3), None);
         assert_eq!(p.overlays[0].source_index(3, 12.0), None);
+        assert!(p.last_pos() <= 100_000);
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
     }

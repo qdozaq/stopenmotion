@@ -2,6 +2,7 @@
 
 use super::Actions;
 use super::canvas::paint_fitted;
+use super::clips::{self, Clips};
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK, icon_button};
 use crate::action::{Action, UiState};
 use crate::engine::Engine;
@@ -14,11 +15,15 @@ use egui_phosphor::regular as icon;
 use stopenmotion_core::Slot;
 use stopenmotion_core::project::{MAX_FPS, MIN_FPS};
 
-pub const HEIGHT: f32 = 160.0;
 const BAR: f32 = 48.0;
 const RULER: f32 = 22.0;
 const CELL: f32 = 66.0;
-const GAP: f32 = 2.0;
+pub const GAP: f32 = 2.0;
+
+/// The whole panel. It depends on how many rows of references there are.
+pub fn height(engine: &Engine) -> f32 {
+    BAR + RULER + CELL + clips::height(&engine.project) + 24.0
+}
 
 #[derive(Default)]
 pub struct Timeline {
@@ -27,6 +32,7 @@ pub struct Timeline {
     drag: Option<Drag>,
     /// Frame a context menu was opened on.
     menu: usize,
+    clips: Clips,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -51,12 +57,17 @@ impl Timeline {
 
     fn strip(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
         let project = &engine.project;
-        let slots = project.frames.len() + 1;
+        let slots = project.last_pos() + 1;
         let cell = engine.ui.timeline_zoom;
         const PAD: f32 = 12.0;
-        let width = slots as f32 * cell + 2.0 * PAD;
+        let mut width = slots as f32 * cell + 2.0 * PAD;
+        if !project.overlays.is_empty() {
+            // Room to drag a clip to past the end.
+            width += ui.available_width() * 0.4;
+        }
+        let rows = clips::height(project);
         ScrollArea::horizontal().auto_shrink(false).id_salt(engine.epoch).show_viewport(ui, |ui, visible| {
-            let (rect, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), RULER + CELL), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), RULER + CELL + rows), Sense::hover());
             let left = rect.left() + PAD;
             let x_of = |pos: usize| left + pos as f32 * cell;
             let pos_at = |x: f32| (((x - left) / cell).floor().max(0.0) as usize).min(slots - 1);
@@ -80,7 +91,7 @@ impl Timeline {
                 }
             }
             for pos in first..last {
-                if let Slot::Frame(i) = project.slot(pos)
+                if let Slot::Frame(i) | Slot::Empty(i) = project.slot(pos)
                     && (i == 0 || (i + 1).is_multiple_of(every))
                 {
                     let at = pos2(x_of(pos) + (cell - GAP) / 2.0, ruler.center().y - 3.0);
@@ -94,6 +105,9 @@ impl Timeline {
                 let radius = CornerRadius::same(if cell > 20.0 { 4 } else { 0 });
                 match project.slot(pos) {
                     Slot::Live => paint_live(ui, cell_rect, radius, engine),
+                    Slot::Empty(_) => {
+                        painter.rect_stroke(cell_rect, radius, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+                    }
                     Slot::Frame(i) => {
                         painter.rect_filled(cell_rect, radius, Color32::BLACK);
                         if let Some(texture) =
@@ -115,7 +129,7 @@ impl Timeline {
                     let color = match project.slot(pos) {
                         Slot::Live => LIVE,
                         Slot::Frame(i) if engine.picked.is_some_and(|(a, b)| (a..=b).contains(&i)) => ACCENT,
-                        Slot::Frame(_) => Color32::WHITE,
+                        Slot::Frame(_) | Slot::Empty(_) => Color32::WHITE,
                     };
                     painter.rect_stroke(cell_rect, radius, Stroke::new(2.0, color), StrokeKind::Inside);
                 }
@@ -136,10 +150,13 @@ impl Timeline {
             let on_cells = named(ui.interact(cells, ui.scope_id().with("cells"), Sense::click_and_drag()), "Frames");
             self.scrub(ui, &on_ruler, engine, &x_of, &pos_at, out);
             self.frames(ui, &on_cells, engine, cells, &x_of, &pos_at, out);
+            let below = Rect::from_min_max(cells.left_bottom(), rect.max);
+            self.clips.show(ui, below, left, cell, engine, images, out);
+            let dragging = self.drag.is_some() || self.clips.dragging();
 
             // Keep the playhead in sight when it moves, but let the user scroll away from it.
             let now = Some((engine.epoch, engine.pos, cell.to_bits()));
-            if self.shown != now && self.drag.is_none() {
+            if self.shown != now && !dragging {
                 let zoomed = self.shown.is_some_and(|s| s.2 != cell.to_bits());
                 let margin = if engine.playing() { cell * 2.0 } else { cell * 0.6 };
                 let around = Rect::from_x_y_ranges(x_of(engine.pos) - margin..=x_of(engine.pos) + cell + margin, cells.y_range());
@@ -147,7 +164,7 @@ impl Timeline {
                 ui.scroll_to_rect_animation(around, align, egui::style::ScrollAnimation::none());
             }
             // Dragging against an end of the strip goes on past it.
-            if self.drag.is_some()
+            if dragging
                 && let Some(p) = ui.input(|i| i.pointer.latest_pos())
             {
                 let sight = ui.clip_rect();
@@ -196,6 +213,7 @@ impl Timeline {
             let frame = match project.slot(pos_at(x)) {
                 Slot::Frame(i) => i,
                 Slot::Live => project.live_at.saturating_sub(1),
+                Slot::Empty(_) => project.frames.len().saturating_sub(1),
             };
             match (drag, project.range) {
                 (Drag::Scrub, _) if pos != engine.pos => out.push(Action::Goto { pos }),
@@ -237,6 +255,7 @@ impl Timeline {
             let anchor = match engine.slot() {
                 Slot::Frame(i) => i,
                 Slot::Live => project.live_at.min(n.saturating_sub(1)),
+                Slot::Empty(_) => n.saturating_sub(1),
             };
             match project.slot(pos) {
                 Slot::Frame(i) if ui.input(|i| i.modifiers.shift) => {
@@ -333,7 +352,7 @@ impl Timeline {
 }
 
 /// Shows the middle of the picture where the cell is too narrow for all of it.
-fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect) {
+pub fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect) {
     let part = rect.aspect_ratio() / texture.aspect_ratio();
     if part >= 1.0 {
         return paint_fitted(painter, texture, rect, Color32::WHITE);
@@ -377,22 +396,24 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         }
     });
 
-    let middle = Rect::from_center_size(area.center(), vec2(330.0, BAR));
+    let wide = area.width() > 1100.0;
+    let middle = Rect::from_center_size(area.center(), vec2(if wide { 456.0 } else { 366.0 }, BAR));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let loops = if project.looped { "Loop is on" } else { "Loop is off" };
         if icon_button(ui, icon::REPEAT, loops, project.looped, true).clicked() {
             out.push(Action::SetLoop { on: !project.looped });
         }
+        play_all_button(ui, project.play_all, wide, out);
         if icon_button(ui, icon::CARET_LEFT, "Previous frame (←)", false, engine.pos > 0).clicked() {
             out.push(Action::Step { by: -1 });
         }
         let (symbol, name) = if engine.playing() { (icon::PAUSE, "Stop (P)") } else { (icon::PLAY, "Play (P)") };
         let play = egui::Button::new(RichText::new(symbol).size(20.0)).min_size(vec2(44.0, 34.0));
-        if ui.add_enabled(n > 0, play).on_hover_text(name).accessible_name(name).clicked() {
+        if ui.add_enabled(project.play_span().is_some(), play).on_hover_text(name).accessible_name(name).clicked() {
             out.push(Action::TogglePlay);
         }
-        if icon_button(ui, icon::CARET_RIGHT, "Next frame (→)", false, engine.pos < n).clicked() {
+        if icon_button(ui, icon::CARET_RIGHT, "Next frame (→)", false, engine.pos < project.last_pos()).clicked() {
             out.push(Action::Step { by: 1 });
         }
         let live = engine.slot() == Slot::Live;
@@ -422,11 +443,25 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
         ui.separator();
+        let total = project.play_span().map_or(0, |(_, last)| last + 1).max(n);
         let seconds = |frames: usize| {
             let s = frames as f64 / project.fps;
             format!("{}:{:05.2}", (s / 60.0) as u64, s % 60.0)
         };
-        let text = format!("{} / {}", seconds(project.time_of(engine.slot())), seconds(n));
+        let text = format!("{} / {}", seconds(project.time_of(engine.slot())), seconds(total));
         ui.label(RichText::new(text).color(WEAK)).on_hover_text("Time at this speed");
     });
+}
+
+/// Whether playback is of everything in the timeline or only the pictures.
+fn play_all_button(ui: &mut Ui, all: bool, wide: bool, out: &mut Actions) {
+    let (symbol, name) = if all { (icon::STACK, "Everything") } else { (icon::IMAGES, "Pictures only") };
+    let text = if wide { format!("{symbol}  {name}") } else { symbol.to_owned() };
+    let tip = "What to play. Everything: your pictures with the references, to the end of the longest one. \
+               Pictures only: just what you have taken, as it will be exported. (A)";
+    // The same width for both, so that nothing beside it moves.
+    let button = egui::Button::new(text).min_size(vec2(if wide { 122.0 } else { 34.0 }, 28.0));
+    if ui.add(button).on_hover_text(tip).accessible_name(format!("Play: {name}")).clicked() {
+        out.push(Action::SetPlayAll { on: !all });
+    }
 }

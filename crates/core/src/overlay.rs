@@ -40,7 +40,17 @@ pub struct Overlay {
     /// Project frame (from 0) that shows its first frame. May be negative.
     pub start: i64,
     pub timing: Timing,
+    /// Starts over at the end of its part of the source.
     pub looped: bool,
+    /// The part of the source it uses, in source frames. An end of 0 means all the rest.
+    pub source_in: f64,
+    pub source_out: f64,
+    /// Looped only: how far into its part it begins, in source frames.
+    pub loop_from: f64,
+    /// Looped only: how many project frames it lasts; None = for ever.
+    pub length: Option<i64>,
+    /// Its row in the timeline. Row 0 is at the top, and in front in the picture.
+    pub row: usize,
 }
 
 impl Default for Overlay {
@@ -64,8 +74,18 @@ impl Default for Overlay {
             start: 0,
             timing: Timing::RealTime { speed: 1.0 },
             looped: false,
+            source_in: 0.0,
+            source_out: 0.0,
+            loop_from: 0.0,
+            length: None,
+            row: 0,
         }
     }
+}
+
+/// A length in frames, rounded up but not for a rounding error.
+fn frames(length: f64) -> i64 {
+    ((length - 1e-6).ceil() as i64).max(1)
 }
 
 impl Overlay {
@@ -77,30 +97,110 @@ impl Overlay {
         }
     }
 
+    /// The part of the source it uses, in source frames: from the first, up to the second.
+    pub fn used(&self) -> (f64, f64) {
+        let count = self.count.max(1) as f64;
+        let from = if (0.0..count).contains(&self.source_in) { self.source_in } else { 0.0 };
+        let to = if self.source_out > from && self.source_out <= count { self.source_out } else { count };
+        (from, to)
+    }
+
     /// Which of its frames shows at project frame `at`; None before its start or after its end.
     pub fn source_index(&self, at: usize, project_fps: f64) -> Option<usize> {
         let since = at as i64 - self.start;
-        if since < 0 || self.count == 0 {
+        if self.count == 0 || since < 0 || self.duration(project_fps).is_some_and(|d| since >= d) {
             return None;
         }
+        let (from, to) = self.used();
         // The nudge keeps 2.9999999 from showing frame 2 when 3 is meant.
-        let index = (since as f64 * self.step(project_fps) + 1e-6).floor().max(0.0) as usize;
-        if self.looped { Some(index % self.count) } else { (index < self.count).then_some(index) }
+        let mut along = since as f64 * self.step(project_fps) + 1e-6;
+        if self.looped {
+            along = (along + self.loop_from).rem_euclid(to - from);
+        }
+        Some(((from + along) as usize).min(to.ceil() as usize - 1))
     }
 
-    /// Length in project frames.
-    pub fn duration(&self, project_fps: f64) -> usize {
-        let step = self.step(project_fps);
-        if step <= 0.0 { usize::MAX } else { (self.count as f64 / step - 1e-6).ceil().max(0.0) as usize }
+    /// Project frames that one pass through its part of the source takes.
+    pub fn pass(&self, project_fps: f64) -> i64 {
+        let (from, to) = self.used();
+        frames((to - from) / self.step(project_fps))
     }
 
-    /// Changes the speed so that it lasts `frames` project frames.
-    pub fn fit_duration(&mut self, frames: usize, project_fps: f64) {
-        let step = self.count as f64 / frames.max(1) as f64;
+    /// Length in project frames; None if it goes on for ever.
+    pub fn duration(&self, project_fps: f64) -> Option<i64> {
+        if self.looped { self.length.map(|l| l.max(1)) } else { Some(self.pass(project_fps)) }
+    }
+
+    /// The project frame after its last; None if it goes on for ever.
+    pub fn end(&self, project_fps: f64) -> Option<i64> {
+        self.duration(project_fps).map(|d| self.start + d)
+    }
+
+    /// Changes the speed so that one pass takes `frames` project frames.
+    pub fn fit_pass(&mut self, frames: i64, project_fps: f64) {
+        let (from, to) = self.used();
+        let step = (to - from) / frames.max(1) as f64;
         self.timing = match self.timing {
             Timing::RealTime { .. } => Timing::RealTime { speed: step * project_fps / self.fps.max(0.01) },
             Timing::PerFrame { .. } => Timing::PerFrame { step },
         };
+    }
+
+    /// Cuts it in two. It keeps what comes before project frame `at`; the rest is returned, and
+    /// shows exactly what it showed before. None if `at` is not inside it.
+    pub fn cut(&mut self, at: i64, project_fps: f64) -> Option<Overlay> {
+        let before = at - self.start;
+        if before <= 0 || self.duration(project_fps).is_some_and(|d| before >= d) {
+            return None;
+        }
+        let rest = self.starting_at(at, project_fps);
+        if self.looped {
+            self.length = Some(before);
+        } else {
+            self.source_out = rest.source_in;
+        }
+        Some(rest)
+    }
+
+    /// Moves its start or end, showing more or less of the source while the rest stays where it is.
+    /// Goes as far as there is source, and never below one frame.
+    pub fn trim(&mut self, start: Option<i64>, end: Option<i64>, project_fps: f64) {
+        let step = self.step(project_fps);
+        let (from, _) = self.used();
+        if let Some(mut start) = start {
+            if !self.looped {
+                start = start.max(self.start - (from / step + 1e-6) as i64);
+            }
+            if let Some(end) = self.end(project_fps) {
+                start = start.min(end - 1);
+            }
+            *self = self.starting_at(start, project_fps);
+        }
+        let (from, _) = self.used();
+        if let Some(end) = end {
+            let length = (end - self.start).max(1);
+            if self.looped {
+                self.length = Some(length);
+            } else if length != self.pass(project_fps) {
+                let count = self.count.max(1) as f64;
+                self.source_out = (from + length as f64 * step).min(count);
+            }
+        }
+    }
+
+    /// The same clip with its start moved to `start` and everything after that as it was.
+    fn starting_at(&self, start: i64, project_fps: f64) -> Overlay {
+        let moved = start - self.start;
+        let by = moved as f64 * self.step(project_fps);
+        let (from, to) = self.used();
+        let mut clip = Overlay { start, source_in: from, source_out: to, ..self.clone() };
+        if self.looped {
+            clip.loop_from = (self.loop_from + by).rem_euclid(to - from);
+            clip.length = self.length.map(|l| l - moved);
+        } else {
+            clip.source_in = (from + by).max(0.0);
+        }
+        clip
     }
 
     pub fn file(&self, index: usize) -> String {
@@ -158,7 +258,7 @@ mod tests {
         let o = clip(24.0, 10);
         let shown: Vec<_> = (0..6).map(|f| o.source_index(f, 12.0)).collect();
         assert_eq!(shown, [Some(0), Some(2), Some(4), Some(6), Some(8), None]);
-        assert_eq!(o.duration(12.0), 5);
+        assert_eq!(o.duration(12.0), Some(5));
     }
 
     #[test]
@@ -194,13 +294,84 @@ mod tests {
     }
 
     #[test]
-    fn fit_duration_reaches_the_length_asked_for() {
+    fn fit_pass_reaches_the_length_asked_for() {
         for timing in [Timing::RealTime { speed: 1.0 }, Timing::PerFrame { step: 1.0 }] {
             let mut o = Overlay { timing, ..clip(29.97, 101) };
             for frames in [1, 7, 24, 101, 300] {
-                o.fit_duration(frames, 12.0);
-                assert_eq!(o.duration(12.0), frames, "{timing:?}");
+                o.fit_pass(frames, 12.0);
+                assert_eq!(o.duration(12.0), Some(frames), "{timing:?}");
             }
+        }
+    }
+
+    /// What it shows at each project frame.
+    fn shown(clips: &[Overlay], fps: f64) -> Vec<Option<usize>> {
+        (0..60).map(|at| clips.iter().find_map(|c| c.source_index(at, fps))).collect()
+    }
+
+    #[test]
+    fn cutting_changes_nothing_that_shows() {
+        let looped = Overlay { looped: true, source_in: 3.0, source_out: 10.0, ..clip(24.0, 30) };
+        for whole in [
+            Overlay { start: 2, ..clip(24.0, 40) },
+            Overlay { start: 2, ..clip(29.97, 61) },
+            Overlay { start: 2, ..clip(7.0, 13) },
+            Overlay { start: 2, timing: Timing::PerFrame { step: 0.3 }, ..clip(24.0, 9) },
+            Overlay { start: -5, ..clip(23.976, 77) },
+            Overlay { length: Some(33), ..looped.clone() },
+            looped,
+        ] {
+            for at in [3, 4, 9, 14] {
+                let mut left = whole.clone();
+                let mut middle = left.cut(at, 12.0).unwrap();
+                let right = middle.cut(at + 5, 12.0).unwrap();
+                assert_eq!(left.end(12.0), Some(at));
+                assert_eq!((middle.start, middle.end(12.0)), (at, Some(at + 5)));
+                assert_eq!(right.end(12.0), whole.end(12.0));
+                assert_eq!(shown(&[left, middle, right], 12.0), shown(std::slice::from_ref(&whole), 12.0), "{at} {whole:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cuts_outside_do_nothing() {
+        let mut o = Overlay { start: 2, ..clip(12.0, 5) };
+        for at in [-1, 2, 7, 90] {
+            assert_eq!(o.cut(at, 12.0), None);
+        }
+        assert_eq!(o, Overlay { start: 2, ..clip(12.0, 5) });
+    }
+
+    #[test]
+    fn trimming_hides_and_brings_back() {
+        let whole = Overlay { start: 4, ..clip(24.0, 40) };
+        let mut o = whole.clone();
+        o.trim(Some(9), Some(15), 12.0);
+        assert_eq!((o.start, o.end(12.0)), (9, Some(15)));
+        for at in 9..15 {
+            assert_eq!(o.source_index(at, 12.0), whole.source_index(at, 12.0));
+        }
+        // Not past either end of the source, nor away altogether.
+        o.trim(Some(-50), Some(500), 12.0);
+        assert_eq!((o.start, o.end(12.0)), (4, whole.end(12.0)));
+        o.trim(Some(500), None, 12.0);
+        assert_eq!(o.duration(12.0), Some(1));
+        o.trim(None, Some(-500), 12.0);
+        assert_eq!(o.duration(12.0), Some(1));
+
+        let mut still = Overlay { looped: true, ..clip(12.0, 1) };
+        assert_eq!(still.end(12.0), None);
+        still.trim(Some(-3), Some(8), 12.0);
+        assert_eq!((still.start, still.end(12.0)), (-3, Some(8)));
+        assert_eq!([0, 7, 8].map(|at| still.source_index(at, 12.0)), [Some(0), Some(0), None]);
+    }
+
+    #[test]
+    fn bad_numbers_mean_the_whole_source() {
+        for (source_in, source_out) in [(f64::NAN, f64::NAN), (-3.0, 900.0), (99.0, 0.0)] {
+            let o = Overlay { source_in, source_out, ..clip(12.0, 5) };
+            assert_eq!(o.duration(12.0), Some(5));
+            assert_eq!(o.source_index(4, 12.0), Some(4));
         }
     }
 

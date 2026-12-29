@@ -7,7 +7,8 @@ use crate::engine::{Engine, count, is_link};
 use crate::files;
 use crate::settings::home;
 use eframe::egui::{self, Align, Context, DragValue, Event, Id, Key, Layout, Modal, ModalResponse, RichText, Ui, vec2};
-use std::path::PathBuf;
+use egui_phosphor::regular as icon;
+use std::path::{Path, PathBuf};
 use stopenmotion_media::{Format, find_tool};
 
 #[derive(Default)]
@@ -17,8 +18,8 @@ pub struct Dialogs {
     reference: Reference,
     rename: Option<String>,
     waiting_for_key: bool,
-    /// A file dropped on the window, for the reference dialog about to open.
-    offered: Option<String>,
+    /// Files dropped on the window, for the reference dialog about to open.
+    offered: Vec<PathBuf>,
 }
 
 struct Export {
@@ -37,7 +38,9 @@ impl Default for Export {
 }
 
 struct Reference {
-    source: String,
+    /// Files and folders picked or dropped.
+    chosen: Vec<PathBuf>,
+    typed: String,
     start: f64,
     limited: bool,
     duration: f64,
@@ -45,7 +48,26 @@ struct Reference {
 
 impl Default for Reference {
     fn default() -> Self {
-        Reference { source: String::new(), start: 0.0, limited: true, duration: 60.0 }
+        Reference { chosen: Vec::new(), typed: String::new(), start: 0.0, limited: true, duration: 60.0 }
+    }
+}
+
+impl Reference {
+    fn add(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            if !self.chosen.contains(&path) {
+                self.chosen.push(path);
+            }
+        }
+    }
+
+    /// Everything to import: what was picked, and the path or links in the text field.
+    fn sources(&self) -> Vec<String> {
+        let typed = self.typed.trim();
+        let links: Vec<&str> = typed.split_whitespace().collect();
+        let typed = if links.iter().all(|l| is_link(l)) { links } else { vec![typed] };
+        let chosen = self.chosen.iter().map(|p| p.to_string_lossy().into_owned());
+        chosen.chain(typed.into_iter().map(str::to_owned)).collect()
     }
 }
 
@@ -64,10 +86,11 @@ impl Export {
 impl Dialogs {
     pub fn show(&mut self, ctx: &Context, engine: &Engine, headless: bool, out: &mut Actions) {
         let open = engine.ui.dialog;
-        if open == Some(Dialog::ImportOverlay)
-            && let Some(source) = self.offered.take()
-        {
-            self.reference = Reference { source, ..Default::default() };
+        if open == Some(Dialog::ImportOverlay) && !self.offered.is_empty() {
+            if self.open != open {
+                self.reference = Reference::default();
+            }
+            self.reference.add(std::mem::take(&mut self.offered));
             self.open = open;
         }
         if open != self.open {
@@ -202,46 +225,63 @@ impl Dialogs {
 
     fn reference(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
         let r = &mut self.reference;
-        ui.heading("Add a reference");
-        ui.weak("A video or pictures to animate along with");
+        ui.heading("Add references");
+        ui.weak("Videos or pictures to animate along with. You can add several at once.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let picked = if ui.button("Video or picture…").clicked() {
+            if ui.button("Videos or pictures…").clicked() {
                 let types: Vec<&str> = files::VIDEOS.iter().chain(files::IMAGES).copied().collect();
-                pick(headless, |d| d.add_filter("Videos and pictures", &types).pick_file())
-            } else if ui.button("Folder of pictures…").clicked() {
-                pick(headless, |d| d.pick_folder())
-            } else {
-                None
-            };
-            if let Some(path) = picked {
-                r.source = path.to_string_lossy().into_owned();
+                r.add(pick(headless, |d| d.add_filter("Videos and pictures", &types).pick_files()).unwrap_or_default());
+            }
+            if ui.button("Folders of pictures…").clicked() {
+                r.add(pick(headless, |d| d.pick_folders()).unwrap_or_default());
             }
         });
-        let field = egui::TextEdit::singleline(&mut r.source)
-            .hint_text("or paste a YouTube link here")
+        if !r.chosen.is_empty() {
+            let mut unwanted = None;
+            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                for (i, path) in r.chosen.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let close = egui::Button::new(icon::X).frame(false);
+                        if ui.add(close).accessible_name(format!("Leave out {name}")).clicked() {
+                            unwanted = Some(i);
+                        }
+                        ui.add(egui::Label::new(name).truncate()).on_hover_text(short(path));
+                    });
+                }
+            });
+            if let Some(i) = unwanted {
+                r.chosen.remove(i);
+            }
+        }
+        let field = egui::TextEdit::singleline(&mut r.typed)
+            .hint_text("or paste YouTube links here, with a space between them")
             .desired_width(f32::INFINITY);
         let field = ui.add(field).accessible_name("File or link");
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
 
-        let is_url = is_link(&r.source);
-        let path = PathBuf::from(r.source.trim());
-        let still = files::is_image(&path) || path.is_dir();
-        if !still {
+        let sources = r.sources();
+        let still = |source: &String| files::is_image(Path::new(source)) || Path::new(source).is_dir();
+        let any_video = sources.is_empty() || !sources.iter().all(still);
+        if any_video {
             ui.horizontal(|ui| {
                 ui.label("Start at");
                 ui.add(DragValue::new(&mut r.start).range(0.0..=86_400.0).speed(0.1).max_decimals(2).suffix(" s"))
+                    .on_hover_text("How far into the video to begin. The same for each one you add.")
                     .accessible_name("Clip start");
                 ui.add_space(10.0);
                 ui.checkbox(&mut r.limited, "Use only");
                 let length = DragValue::new(&mut r.duration).range(0.1..=86_400.0).speed(0.1).max_decimals(2).suffix(" s");
-                ui.add_enabled(r.limited, length).accessible_name("Clip length");
+                ui.add_enabled(r.limited, length)
+                    .on_hover_text("How much of the video to use. You can cut it further in the timeline.")
+                    .accessible_name("Clip length");
             });
             ui.weak("Long clips take up space in the project, so use just the part you need.");
         }
-        let missing = if is_url && find_tool("yt-dlp").is_none() {
+        let missing = if sources.iter().any(|s| is_link(s)) && find_tool("yt-dlp").is_none() {
             Some("Links need yt-dlp. Install it with: brew install yt-dlp")
-        } else if !still && find_tool("ffmpeg").is_none() {
+        } else if any_video && find_tool("ffmpeg").is_none() {
             Some("Videos need ffmpeg. Install it with: brew install ffmpeg")
         } else {
             None
@@ -249,14 +289,19 @@ impl Dialogs {
         if let Some(missing) = missing {
             ui.colored_label(LIVE, missing);
         } else {
-            ui.weak(format!("It will start at frame {}.", engine.project.time_of(engine.slot()) + 1));
+            let each = if sources.len() > 1 { "Each will start" } else { "It will start" };
+            ui.weak(format!("{each} at frame {}.", engine.project.time_of(engine.slot()) + 1));
         }
-        let ready = missing.is_none() && !r.source.trim().is_empty();
-        let go = buttons(ui, "Add", ready).or((entered && ready).then_some(true));
+        let ready = missing.is_none() && !sources.is_empty();
+        let add = if sources.len() > 1 { format!("Add {}", sources.len()) } else { "Add".into() };
+        let go = buttons(ui, &add, ready).or((entered && ready).then_some(true));
         if go == Some(true) {
-            let duration = (r.limited && !still).then_some(r.duration);
-            let start = if still { 0.0 } else { r.start };
-            out.push(Action::ImportOverlay { source: r.source.clone(), start, duration });
+            for source in sources {
+                let still = still(&source);
+                let duration = (r.limited && !still).then_some(r.duration);
+                let start = if still { 0.0 } else { r.start };
+                out.push(Action::ImportOverlay { source, start, duration });
+            }
         }
         go.is_some()
     }
@@ -283,6 +328,8 @@ impl Dialogs {
                 ("L", "Live camera"),
                 ("S", "Onion skin"),
                 ("E", "Even brightness"),
+                ("A", "Play all or pictures"),
+                ("C", "Cut reference"),
                 ("G", "Motion paths"),
                 ("R", "References"),
                 ("V, B", "Select, draw a path"),
@@ -313,8 +360,8 @@ impl Dialogs {
         button_row(ui, |ui| primary_button(ui, "Done", true).clicked())
     }
 
-    pub fn offer(&mut self, source: String) {
-        self.offered = Some(source);
+    pub fn offer(&mut self, files: Vec<PathBuf>) {
+        self.offered = files;
     }
 
     /// While a key is being chosen, takes the next one pressed. True when it is in charge of the keys.

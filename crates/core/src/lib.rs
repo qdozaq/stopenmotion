@@ -6,6 +6,7 @@ pub mod onion;
 pub mod overlay;
 pub mod pt;
 pub mod project;
+pub mod rows;
 pub mod store;
 
 pub use guide::{Anchor, Easing, Guide};

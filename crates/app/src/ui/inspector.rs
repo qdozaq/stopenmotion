@@ -129,7 +129,7 @@ fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::SetEvenBrightness { on });
         }
         let text = match (engine.project.even_brightness, engine.measuring(), engine.slot()) {
-            (false, ..) | (true, 0, Slot::Live) => return,
+            (false, ..) | (true, 0, Slot::Live | Slot::Empty(_)) => return,
             (true, 0, Slot::Frame(i)) => match ((engine.frame_gain(i) - 1.0) * 100.0).round() as i32 {
                 0 => "0%".to_owned(),
                 percent => format!("{percent:+}%"),
@@ -327,7 +327,7 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         if eye(ui, project.show_overlays, "references") {
             out.push(Action::ShowOverlays { on: !project.show_overlays });
         }
-        if icon_button(ui, icon::PLUS, "Add a reference video", false, true).clicked() {
+        if icon_button(ui, icon::PLUS, "Add references", false, true).clicked() {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
         }
     });
@@ -335,7 +335,7 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.weak("Lay a video over the picture and animate along with it. It is never part of an export.");
         return;
     }
-    for overlay in &project.overlays {
+    for overlay in project.front_first() {
         let chosen = engine.selected == Selected::Overlay(overlay.id);
         let mut edited = overlay.clone();
         ui.push_id(overlay.id, |ui| {
@@ -348,7 +348,7 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
                 }
             });
             if chosen {
-                overlay_fields(ui, engine, &mut edited);
+                overlay_fields(ui, engine, &mut edited, out);
             }
         });
         if edited != *overlay {
@@ -357,7 +357,7 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     }
 }
 
-fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
     let fps = engine.project.fps;
     name_field(ui, &mut o.name);
     let tip = "How strongly the reference shows over the picture. At 0% you see none of it, at 100% \
@@ -458,17 +458,28 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
                 ui.weak("of its frames each");
             }
         });
-        let tip = "How many frames of your film the clip lasts. Change it to stretch or squeeze the clip; \
-                   the rate above follows.";
-        tipped_row(ui, "Lasts", tip, |ui, tip| {
-            let mut frames = o.duration(fps);
+        let (label, tip) = if o.looped {
+            (
+                "One loop",
+                "How many frames of your film the clip takes before it starts over. Change it to stretch \
+                 or squeeze the clip; the rate above follows.",
+            )
+        } else {
+            (
+                "Lasts",
+                "How many frames of your film the clip lasts. Change it to stretch or squeeze the clip; \
+                 the rate above follows. To show less of it, drag its ends in the timeline.",
+            )
+        };
+        tipped_row(ui, label, tip, |ui, tip| {
+            let mut frames = o.pass(fps);
             if ui
                 .add(DragValue::new(&mut frames).range(1..=100_000).speed(0.3).suffix(" frames").update_while_editing(false))
                 .on_hover_text(tip)
                 .accessible_name("Lasts")
                 .changed()
             {
-                o.fit_duration(frames, fps);
+                o.fit_pass(frames, fps);
             }
         });
         row(ui, "Loop", |ui| {
@@ -482,6 +493,18 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
                 .accessible_name("Clip fps");
             ui.weak(format!("{} frames", o.count));
         });
+    }
+    let time = engine.project.time_of(engine.slot());
+    let inside = o.source_index(time, fps).is_some() && time as i64 > o.start && !o.locked;
+    let cut = egui::Button::new(format!("{}  Cut at frame {}", icon::SCISSORS, time + 1)).shortcut_text("C");
+    if ui
+        .add_enabled(inside, cut)
+        .on_hover_text("Cuts it in two in front of this frame. Then move, stretch or delete either part.")
+        .on_disabled_hover_text("Go to a frame inside the reference to cut it there.")
+        .accessible_name("Cut reference")
+        .clicked()
+    {
+        out.push(Action::CutOverlay { id: Some(o.id), at: Some(time) });
     }
     ui.add_space(6.0);
 }

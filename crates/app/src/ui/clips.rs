@@ -1,0 +1,362 @@
+//! The references in the timeline: rows of clips under the pictures, to move, trim and cut.
+
+use super::Actions;
+use super::theme::{self, ACCENT, TEXT};
+use super::timeline::{GAP, paint_thumb};
+use crate::action::{Action, Selected};
+use crate::engine::{Engine, count};
+use crate::images::{Images, Size};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, pos2, vec2,
+};
+use egui_phosphor::regular as icon;
+use stopenmotion_core::{Overlay, Project};
+
+const ROW: f32 = 32.0;
+const SPACE: f32 = 4.0;
+/// More rows than fit in this get lower ones.
+const MOST: f32 = 170.0;
+const EDGE: f32 = 7.0;
+
+#[derive(Default)]
+pub struct Clips {
+    drag: Option<Drag>,
+    /// The clip and time the context menu was opened on.
+    menu: Option<(u64, usize)>,
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    /// With how far into the clip it was grabbed, in frames.
+    Move { id: u64, grip: i64 },
+    Trim { id: u64, end: bool },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Start,
+    Middle,
+    End,
+}
+
+fn row_heights(project: &Project) -> Vec<f32> {
+    let rows = project.rows();
+    vec![ROW.min(MOST / rows.max(1) as f32).max(12.0); rows]
+}
+
+pub fn height(project: &Project) -> f32 {
+    row_heights(project).iter().sum::<f32>() + if project.rows() > 0 { SPACE } else { 0.0 }
+}
+
+/// Where things are on screen.
+struct Layout<'a> {
+    project: &'a Project,
+    /// Left edge of the first slot.
+    left: f32,
+    cell: f32,
+    /// Top and bottom of each row.
+    rows: Vec<(f32, f32)>,
+}
+
+impl Layout<'_> {
+    fn new(project: &Project, area: Rect, left: f32, cell: f32) -> Layout<'_> {
+        let mut top = area.top();
+        let rows = row_heights(project)
+            .into_iter()
+            .map(|height| {
+                top += height;
+                (top - height, top)
+            })
+            .collect();
+        Layout { project, left, cell, rows }
+    }
+
+    fn x(&self, pos: i64) -> f32 {
+        self.left + pos.max(0) as f32 * self.cell
+    }
+
+    /// The left edge of what starts at `time`. The live slot counts to the clip that covers it.
+    fn start_x(&self, time: i64) -> f32 {
+        let live = time == self.project.live_at as i64;
+        self.x(if live { time } else { self.project.pos_at(time) })
+    }
+
+    fn rect(&self, start: i64, end: Option<i64>, row: usize) -> Rect {
+        let last = end.map_or(self.project.last_pos() as i64, |end| self.project.pos_at(end - 1));
+        let (top, bottom) = self.rows.get(row).copied().unwrap_or_default();
+        let left = self.start_x(start);
+        Rect::from_min_max(pos2(left, top + 1.0), pos2((self.x(last + 1) - GAP).max(left + 1.0), bottom - 1.0))
+    }
+
+    fn clip_rect(&self, o: &Overlay) -> Rect {
+        self.rect(o.start, o.end(self.project.fps), o.row)
+    }
+
+    fn slot(&self, x: f32) -> i64 {
+        ((x - self.left) / self.cell).floor() as i64
+    }
+
+    fn time(&self, x: f32) -> i64 {
+        self.project.time_at(self.slot(x))
+    }
+
+    /// One past the last for a new row.
+    fn row(&self, y: f32) -> usize {
+        self.rows.iter().position(|(_, bottom)| y < *bottom).unwrap_or(self.rows.len())
+    }
+
+    fn at(&self, p: Pos2) -> Option<(&Overlay, Part)> {
+        let clips = self.project.front_first();
+        let (o, rect) = clips.into_iter().map(|o| (o, self.clip_rect(o))).find(|(_, r)| r.contains(p))?;
+        let edge = EDGE.min(rect.width() / 3.0);
+        let part = if o.locked {
+            Part::Middle
+        } else if p.x < rect.left() + edge {
+            Part::Start
+        } else if p.x > rect.right() - edge {
+            Part::End
+        } else {
+            Part::Middle
+        };
+        Some((o, part))
+    }
+}
+
+impl Clips {
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// `left` is where the first slot begins, `cell` how wide one is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self, ui: &Ui, area: Rect, left: f32, cell: f32, engine: &Engine, images: &mut Images, out: &mut Actions,
+    ) {
+        let project = &engine.project;
+        if project.overlays.is_empty() {
+            self.drag = None;
+            return;
+        }
+        let layout = Layout::new(project, area, left, cell);
+        let r = ui.interact(area, ui.scope_id().with("clips"), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Reference clips"));
+
+        let painter = ui.painter_at(area.expand2(vec2(0.0, 2.0)).intersect(ui.clip_rect()));
+        let here = Rect::from_x_y_ranges(
+            layout.x(engine.pos as i64)..=layout.x(engine.pos as i64 + 1) - GAP,
+            area.y_range(),
+        );
+        painter.rect_filled(here, 0.0, Color32::from_white_alpha(14));
+        for clip in project.front_first() {
+            let rect = layout.clip_rect(clip);
+            if rect.intersects(painter.clip_rect()) {
+                paint(&painter, &layout, rect, clip, engine, images);
+            }
+        }
+        painter.vline(here.left(), area.y_range(), Stroke::new(1.5, Color32::WHITE));
+
+        self.drag(ui, &r, &layout, &painter, out);
+        if r.clicked()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            out.push(match layout.at(p) {
+                Some((clip, _)) => Action::Select { item: Selected::Overlay(clip.id) },
+                None => Action::Goto { pos: layout.slot(p.x).max(0) as usize },
+            });
+        }
+        if let Some((clip, part)) = r.hover_pos().and_then(|p| layout.at(p))
+            && self.drag.is_none()
+        {
+            if part != Part::Middle {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+            let tip = describe(clip, project.fps);
+            r.clone().on_hover_text_at_pointer(tip);
+        }
+        self.menu(&r, &layout, engine, out);
+    }
+
+    fn drag(&mut self, ui: &Ui, r: &Response, layout: &Layout, painter: &Painter, out: &mut Actions) {
+        if r.drag_started_by(PointerButton::Primary)
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            && let Some((clip, part)) = layout.at(p)
+        {
+            out.push(Action::Select { item: Selected::Overlay(clip.id) });
+            if !clip.locked {
+                self.drag = Some(match part {
+                    Part::Middle => Drag::Move { id: clip.id, grip: layout.time(p.x) - clip.start },
+                    part => Drag::Trim { id: clip.id, end: part == Part::End },
+                });
+            }
+        }
+        let Some(drag) = self.drag else { return };
+        let project = layout.project;
+        // Escape ends a drag too, but without letting go of the button.
+        let dropped = r.drag_stopped() && ui.input(|i| i.pointer.primary_released());
+        if let Some(p) = r.interact_pointer_pos().or(ui.input(|i| i.pointer.latest_pos())) {
+            match drag {
+                Drag::Move { id, grip } => {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                    let (start, row) = (layout.time(p.x) - grip, layout.row(p.y));
+                    if let (Some(clip), Some(place)) = (project.overlay(id), project.place(id, start, row)) {
+                        let length = clip.duration(project.fps);
+                        let mut ghost = layout.rect(place.start, length.map(|l| place.start + l), place.row);
+                        if place.new_row {
+                            // Between two rows.
+                            let below = layout.rows.last().map_or(0.0, |r| r.1);
+                            let y = layout.rows.get(place.row).map_or(below, |r| r.0);
+                            ghost = Rect::from_x_y_ranges(ghost.x_range(), y - 4.0..=y + 4.0);
+                        }
+                        paint_ghost(painter, ghost, place.start);
+                        if dropped {
+                            out.push(Action::MoveOverlay { id, start, row: Some(row) });
+                        }
+                    }
+                }
+                Drag::Trim { id, end } => {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    // The gap between slots nearest the pointer.
+                    let gap = ((p.x - layout.left) / layout.cell).round() as i64;
+                    let (start, end) = if end {
+                        (None, Some(project.time_at(gap - 1) + 1))
+                    } else {
+                        (Some(project.time_at(gap).max(0)), None)
+                    };
+                    if let Some(clip) = project.trimmed(id, start, end) {
+                        paint_ghost(painter, layout.clip_rect(&clip), clip.start);
+                        if dropped {
+                            out.push(Action::TrimOverlay { id, start, end });
+                        }
+                    }
+                }
+            }
+        }
+        if r.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+            self.drag = None;
+        }
+    }
+
+    fn menu(&mut self, r: &Response, layout: &Layout, engine: &Engine, out: &mut Actions) {
+        if r.secondary_clicked() {
+            let clip = r.interact_pointer_pos().and_then(|p| Some((layout.at(p)?.0.id, layout.time(p.x).max(0) as usize)));
+            self.menu = clip;
+            if let Some((id, _)) = clip {
+                out.push(Action::Select { item: Selected::Overlay(id) });
+            }
+        }
+        let project = &engine.project;
+        let Some((clip, at)) = self.menu.and_then(|(id, at)| Some((project.overlay(id)?, at))) else { return };
+        let id = clip.id;
+        let inside = |at: usize| {
+            !clip.locked && at as i64 > clip.start && clip.end(project.fps).is_none_or(|end| (at as i64) < end)
+        };
+        r.context_menu(|ui| {
+            ui.set_min_width(210.0);
+            ui.weak(&clip.name);
+            let cut = |ui: &mut Ui, text: String, at: usize| {
+                ui.add_enabled(inside(at), egui::Button::new(format!("{}  {text}", icon::SCISSORS))).clicked()
+            };
+            if cut(ui, format!("Cut here, at frame {}", at + 1), at) {
+                out.push(Action::CutOverlay { id: Some(id), at: Some(at) });
+            }
+            let playhead = project.time_of(engine.slot());
+            if playhead != at && cut(ui, format!("Cut at the playhead, frame {}", playhead + 1), playhead) {
+                out.push(Action::CutOverlay { id: Some(id), at: Some(playhead) });
+            }
+            let start = egui::Button::new(format!("Move its start to frame {}", playhead + 1));
+            if ui.add_enabled(!clip.locked && clip.start != playhead as i64, start).clicked() {
+                out.push(Action::MoveOverlay { id, start: playhead as i64, row: None });
+            }
+            ui.separator();
+            if ui.button(if clip.visible { "Hide" } else { "Show" }).clicked() {
+                out.push(Action::PutOverlay { overlay: Overlay { visible: !clip.visible, ..clip.clone() } });
+            }
+            if ui.button(if clip.locked { "Unlock" } else { "Lock" }).clicked() {
+                out.push(Action::PutOverlay { overlay: Overlay { locked: !clip.locked, ..clip.clone() } });
+            }
+            if ui.add_enabled(!clip.locked, egui::Button::new("Delete")).clicked() {
+                out.push(Action::DeleteOverlay { id });
+            }
+        });
+    }
+}
+
+fn describe(clip: &Overlay, fps: f64) -> String {
+    let from = clip.start + 1;
+    let span = match clip.end(fps) {
+        Some(end) => format!("Frames {from} to {end}, {}", count((end - clip.start) as usize, "frame", "frames")),
+        None => format!("From frame {from} on"),
+    };
+    let help = if clip.locked {
+        "Locked. Right-click to unlock it."
+    } else {
+        "Drag it to move it, also to another row: the top row is in front. Drag an end to show more or \
+         less of it. C cuts it at the playhead."
+    };
+    format!("{}\n{span}\n\n{help}", clip.name)
+}
+
+fn paint_ghost(painter: &Painter, rect: Rect, start: i64) {
+    painter.rect(rect, 4.0, ACCENT.gamma_multiply(0.25), Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+    if rect.height() > 14.0 {
+        let at = rect.left_center() + vec2(8.0, 0.0);
+        label(painter, at, &format!("Frame {}", start + 1), Color32::WHITE);
+    }
+}
+
+fn label(painter: &Painter, at: Pos2, text: &str, color: Color32) {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
+    let rect = Align2::LEFT_CENTER.anchor_size(at, galley.size());
+    painter.rect_filled(rect.expand2(vec2(4.0, 1.0)), 3.0, Color32::from_black_alpha(170));
+    painter.galley(rect.min, galley, color);
+}
+
+fn paint(
+    painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, engine: &Engine, images: &mut Images,
+) {
+    let shown = clip.visible && engine.project.show_overlays;
+    let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(36, 50, 66));
+
+    // A strip of its pictures, each as many frames wide as it needs.
+    let first = clip.start.max(0);
+    let width = rect.height() * clip.width.max(1) as f32 / clip.height.max(1) as f32;
+    let every = (width / layout.cell).ceil().max(1.0) as i64;
+    let sight = inside.clip_rect();
+    let skip = ((sight.left() - layout.start_x(first)) / (every as f32 * layout.cell)).floor().max(1.0) as i64 - 1;
+    let mut time = first + skip * every;
+    while layout.start_x(time) < sight.right() {
+        let part = Rect::from_x_y_ranges(layout.start_x(time)..=layout.start_x(time + every), rect.y_range());
+        if let Some(index) = clip.source_index(time as usize, engine.project.fps) {
+            let path = engine.overlay_path(clip, index);
+            if let Some(texture) = images.get(&path, Size::Thumb, 1.0).or_else(|| images.any(&path, 1.0)) {
+                paint_thumb(&inside, &texture, part);
+            }
+        }
+        time += every;
+    }
+    if !shown {
+        painter.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
+    }
+
+    let chosen = engine.selected == Selected::Overlay(clip.id);
+    let border = if chosen { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, theme::LATER.gamma_multiply(0.7)) };
+    painter.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
+    if chosen && !clip.locked && rect.width() > 24.0 {
+        for x in [rect.left() + 4.0, rect.right() - 4.0] {
+            let grip = Rect::from_center_size(pos2(x, rect.center().y), vec2(3.0, rect.height() * 0.45));
+            painter.rect_filled(grip, 1.5, ACCENT);
+        }
+    }
+    if rect.width() > 40.0 {
+        let mark = match (clip.locked, shown) {
+            (true, _) => format!("{}  ", icon::LOCK_SIMPLE),
+            (_, false) => format!("{}  ", icon::EYE_SLASH),
+            _ => String::new(),
+        };
+        // Stays in sight while part of the clip does.
+        let at = pos2(rect.left().max(sight.left()) + 12.0, rect.center().y);
+        label(&inside, at, &format!("{mark}{}", clip.name), TEXT);
+    }
+}
