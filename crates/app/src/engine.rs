@@ -13,6 +13,7 @@ use crate::films::{self, Film};
 use crate::log::{EventLog, Level};
 use crate::panels::{Layout, Pane};
 use crate::settings::{Places, Settings, Start};
+use crate::shortcuts::Command;
 use crate::sim;
 use crate::sound::{self, Sound, Word};
 use serde_json::{Value, json};
@@ -466,6 +467,14 @@ impl Engine {
     pub fn has_sound(&self) -> bool {
         !self.heard().is_empty()
     }
+    /// The key of a command as it is shown; empty if it has none.
+    pub fn key(&self, command: Command) -> String {
+        self.settings.shortcuts.label(command)
+    }
+    /// A hint with the key after it.
+    pub fn hint(&self, text: &str, command: Command) -> String {
+        self.settings.shortcuts.hint(text, command)
+    }
     pub fn models_dir(&self) -> PathBuf {
         self.places.data.join("models")
     }
@@ -528,6 +537,7 @@ impl Engine {
             }),
             "sounding": self.mix.as_ref().map(|m| m.clips.len()),
             "words": self.words_state(),
+            "shortcuts": self.settings.shortcuts.list(),
             "films": self.films.iter().map(|f| json!({ "path": f.path, "name": f.name, "exposures": f.pictures, "seconds": f.seconds })).collect::<Vec<_>>(),
             "taken_out": self.taken_out.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>(),
             "speech_models": speech::models().iter().map(|m| json!({
@@ -1388,15 +1398,12 @@ impl Engine {
                 return result;
             }
 
-            Action::SetCaptureKey { key } => {
-                let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
-                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Z", "W", "Y", "K", "U", "X", "Comma", "Period", "OpenBracket", "CloseBracket", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
-                    .contains(&known.name())
-                    || known.name().starts_with("Arrow")
-                {
-                    return Err(format!("{} already does something else. Choose another key.", known.symbol_or_name()));
-                }
-                self.settings.capture_key = known.name().into();
+            Action::SetShortcut { command, keys, replace } => {
+                self.settings.shortcuts.set(command, keys, replace)?;
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::ResetShortcuts { command } => {
+                self.settings.shortcuts.reset(command)?;
                 self.settings_dirty = Some(Instant::now());
             }
             Action::SetScale { scale } => {

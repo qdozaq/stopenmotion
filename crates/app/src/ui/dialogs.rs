@@ -3,7 +3,8 @@
 use super::theme::{ACCENT, LIVE, WEAK, primary_button};
 use super::cameras::Connect;
 use super::films::{self, Wish};
-use super::{encoding, keys};
+use super::keys::{self, Assign};
+use super::encoding;
 use crate::images::{Images, Size};
 use super::inspector::{megabytes, speech_download, speech_model};
 use super::{Actions, reveal};
@@ -11,7 +12,8 @@ use crate::action::{Action, Dialog, UiState};
 use crate::engine::{Engine, count, is_link};
 use crate::files;
 use crate::settings::{Start, home};
-use eframe::egui::{self, Align, Context, DragValue, Event, Id, Key, Layout, Modal, ModalResponse, RichText, Ui, vec2};
+use crate::shortcuts::Command;
+use eframe::egui::{self, Align, Context, DragValue, Id, Key, Layout, Modal, ModalResponse, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
 use stopenmotion_core::project::{ratio, shape_of};
@@ -37,7 +39,10 @@ pub struct Dialogs {
     new_name: Option<String>,
     /// Whether it gets the settings of this one.
     alike: bool,
-    waiting_for_key: bool,
+    /// The key that is being chosen.
+    assign: Option<Assign>,
+    /// Typed on the page of shortcuts to find some.
+    find_key: String,
     /// Files dropped on the window, for the reference dialog about to open.
     offered: Vec<PathBuf>,
 }
@@ -160,7 +165,8 @@ impl Dialogs {
         }
         if open != self.open {
             self.open = open;
-            self.waiting_for_key = false;
+            self.assign = None;
+            self.find_key.clear();
             match open {
                 Some(Dialog::Export) => self.prepare_export(engine),
                 Some(Dialog::ImportOverlay) => self.reference = Reference::new(engine),
@@ -184,7 +190,7 @@ impl Dialogs {
                 let shelf = (ctx.content_rect().width() - 90.0).min(1050.0);
                 ui.set_width(match dialog {
                     Dialog::Films | Dialog::TakenOut => shelf,
-                    Dialog::Keys => 640.0,
+                    Dialog::Keys => 780.0_f32.min(ctx.content_rect().width() - 60.0),
                     _ => 430.0,
                 });
                 match dialog {
@@ -200,7 +206,7 @@ impl Dialogs {
                             true
                         }
                     },
-                    Dialog::Keys => keys::show(ui, engine),
+                    Dialog::Keys => keys::show(ui, engine, &mut self.assign, &mut self.find_key, out),
                     Dialog::TakenOut => taken_out(ui, engine, images, out),
                     Dialog::NewFilm => self.new_film(ui, engine, out),
                     Dialog::Export => self.export(ui, engine, images, headless, out),
@@ -215,7 +221,7 @@ impl Dialogs {
                     }
                 }
             });
-            close = shown.inner || (shown.should_close() && !self.waiting_for_key);
+            close = shown.inner || (shown.should_close() && self.assign.is_none());
         }
         if close {
             out.push(Action::Ui { ui: UiState { dialog: None, ..engine.ui.clone() } });
@@ -586,12 +592,9 @@ impl Dialogs {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label("Capture key");
-            let text = if self.waiting_for_key { "Press a key…" } else { &engine.settings.capture_key };
-            let button = egui::Button::new(text).selected(self.waiting_for_key).min_size(vec2(110.0, 26.0));
-            if ui.add(button).accessible_name("Capture key").clicked() {
-                self.waiting_for_key = !self.waiting_for_key;
-            }
+            keys::binding(ui, engine, Command::Capture, 0, &mut self.assign);
         });
+        keys::question(ui, engine, Command::Capture, &mut self.assign, out);
         let mut click = engine.settings.click;
         if ui.checkbox(&mut click, "Capture sound").on_hover_text("A click on capture, two low tones if it failed").changed() {
             out.push(Action::SetClick { on: click });
@@ -684,28 +687,8 @@ impl Dialogs {
     }
 
     /// While a key is being chosen, takes the next one pressed. True when it is in charge of the keys.
-    pub fn assign_key(&mut self, ctx: &Context, out: &mut Actions) -> bool {
-        if !self.waiting_for_key {
-            return false;
-        }
-        let pressed = ctx.input_mut(|i| {
-            let mut found = None;
-            i.events.retain(|e| match e {
-                Event::Key { key, pressed: true, .. } => {
-                    found.get_or_insert(*key);
-                    false
-                }
-                _ => true,
-            });
-            found
-        });
-        if let Some(key) = pressed {
-            self.waiting_for_key = false;
-            if key != Key::Escape {
-                out.push(Action::SetCaptureKey { key: key.name().into() });
-            }
-        }
-        true
+    pub fn assign_key(&mut self, ctx: &Context, engine: &Engine, out: &mut Actions) -> bool {
+        keys::take(ctx, engine, &mut self.assign, out)
     }
 
     // ---- Rename ----

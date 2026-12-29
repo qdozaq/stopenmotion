@@ -7,6 +7,7 @@ use super::theme::{self, ACCENT, LIVE, TEXT, WEAK, icon_button};
 use crate::action::{Action, UiState};
 use crate::engine::{Engine, count};
 use crate::images::{Images, Size};
+use crate::shortcuts::Command;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, DragValue, FontId, Layout, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
@@ -479,19 +480,19 @@ impl Timeline {
                 });
             }
             let earlier = from.checked_sub(1).map(|before| project.pos_of(Slot::Frame(project.held(before).0)));
-            if ui.add_enabled(earlier.is_some(), egui::Button::new("Move earlier").shortcut_text(",")).clicked()
+            if ui.add_enabled(earlier.is_some(), egui::Button::new("Move earlier").shortcut_text(engine.key(Command::MoveEarlier))).clicked()
                 && let Some(pos) = earlier
             {
                 out.push(Action::MoveFrames { from, to, pos });
             }
             let later = Some(to + 1).filter(|after| *after < n).map(|after| project.pos_of(Slot::Frame(project.held(after).1)) + 1);
-            if ui.add_enabled(later.is_some(), egui::Button::new("Move later").shortcut_text(".")).clicked()
+            if ui.add_enabled(later.is_some(), egui::Button::new("Move later").shortcut_text(engine.key(Command::MoveLater))).clicked()
                 && let Some(pos) = later
             {
                 out.push(Action::MoveFrames { from, to, pos });
             }
             ui.separator();
-            if ui.button("Duplicate").clicked() {
+            if ui.add(egui::Button::new("Duplicate").shortcut_text(engine.key(Command::Duplicate))).clicked() {
                 out.push(Action::DuplicateFrames { from, to });
             }
             if ui.button("Delete").clicked() {
@@ -514,10 +515,10 @@ impl Timeline {
                     out.push(Action::SetRange { range: Some([from, to]) });
                 }
             } else {
-                if ui.add(egui::Button::new("Set in point").shortcut_text("I")).clicked() {
+                if ui.add(egui::Button::new("Set in point").shortcut_text(engine.key(Command::SetIn))).clicked() {
                     out.push(Action::SetRange { range: Some([first, b.max(last)]) });
                 }
-                if ui.add(egui::Button::new("Set out point").shortcut_text("O")).clicked() {
+                if ui.add(egui::Button::new("Set out point").shortcut_text(engine.key(Command::SetOut))).clicked() {
                     out.push(Action::SetRange { range: Some([a.min(first), last]) });
                 }
             }
@@ -625,7 +626,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = if tiny { 4.0 } else { 6.0 };
         if choice {
-            play_all_button(ui, project.play_all, wide, out);
+            play_all_button(ui, engine, wide, out);
         } else {
             ui.add_space(if wide { 128.0 } else if tiny { 38.0 } else { 40.0 });
         }
@@ -633,15 +634,16 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         if icon_button(ui, icon::REPEAT, loops, project.looped, true).clicked() {
             out.push(Action::SetLoop { on: !project.looped });
         }
-        if icon_button(ui, icon::CARET_LEFT, "Previous frame (←)", false, engine.pos > 0).clicked() {
+        if icon_button(ui, icon::CARET_LEFT, &engine.hint("Previous frame", Command::StepBack), false, engine.pos > 0).clicked() {
             out.push(Action::Step { by: -1 });
         }
-        let (symbol, name) = if engine.playing() { (icon::PAUSE, "Stop (P)") } else { (icon::PLAY, "Play (P)") };
+        let (symbol, name) = if engine.playing() { (icon::PAUSE, "Stop") } else { (icon::PLAY, "Play") };
+        let name = &engine.hint(name, Command::Play);
         let play = egui::Button::new(RichText::new(symbol).size(20.0)).min_size(vec2(44.0, 34.0));
         if ui.add_enabled(project.play_span().is_some(), play).on_hover_text(name).accessible_name(name).clicked() {
             out.push(Action::TogglePlay);
         }
-        if icon_button(ui, icon::CARET_RIGHT, "Next frame (→)", false, engine.pos < project.last_pos()).clicked() {
+        if icon_button(ui, icon::CARET_RIGHT, &engine.hint("Next frame", Command::StepForward), false, engine.pos < project.last_pos()).clicked() {
             out.push(Action::Step { by: 1 });
         }
         ui.add_space(4.0);
@@ -651,8 +653,8 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         if ui
             .add_enabled(engine.can_capture(), button)
             .on_hover_text(match project.angles.len() {
-                0 => format!("Capture a frame ({})", engine.settings.capture_key),
-                _ => format!("Capture a frame from every angle ({})", engine.settings.capture_key),
+                0 => engine.hint("Capture a frame", Command::Capture),
+                _ => engine.hint("Capture a frame from every angle", Command::Capture),
             })
             .accessible_name("Capture")
             .clicked()
@@ -664,7 +666,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     ui.scope_builder(UiBuilder::new().max_rect(lower).layout(Layout::right_to_left(Align::Center)), |ui| {
         let mut zoom = engine.ui.timeline_zoom;
         ui.spacing_mut().item_spacing.x = 5.0;
-        let tip = "Zoom to fit (W)";
+        let tip = &engine.hint("Zoom to fit", Command::Fit);
         if icon_button(ui, icon::ARROWS_OUT_LINE_HORIZONTAL, tip, false, !project.frames.is_empty()).clicked() {
             fit = true;
         }
@@ -712,10 +714,11 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
 }
 
 /// Whether playback is of everything in the timeline or only the pictures.
-fn play_all_button(ui: &mut Ui, all: bool, wide: bool, out: &mut Actions) {
+fn play_all_button(ui: &mut Ui, engine: &Engine, wide: bool, out: &mut Actions) {
+    let all = engine.project.play_all;
     let (symbol, name) = if all { (icon::STACK, "All layers") } else { (icon::FILM_STRIP, "Film only") };
     let text = if wide { format!("{symbol}  {name}") } else { symbol.to_owned() };
-    let tip = "All layers: includes references, to the end of the longest clip. Film only: what is exported. (A)";
+    let tip = engine.hint("All layers: includes references, to the end of the longest clip. Film only: what is exported.", Command::PlayAll);
     // The same width for both, so that nothing beside it moves.
     let button = egui::Button::new(text).min_size(vec2(if wide { 122.0 } else { 34.0 }, 28.0));
     if ui.add(button).on_hover_text(tip).accessible_name(format!("Play: {name}")).clicked() {

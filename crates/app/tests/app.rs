@@ -174,11 +174,81 @@ fn space_takes_distinct_pictures_that_survive_a_restart() {
 #[test]
 fn the_capture_key_can_be_changed() {
     let app = App::start();
-    app.input(json!([{ "click": "Settings" }, { "click": "Capture key" }, { "key": "F5" }, { "click": "Close" }]));
+    app.input(json!([{ "click": "Settings" }, { "click": "Key for Capture frame: Space" }, { "key": "F5" }, { "click": "Close" }]));
     let state = app.input(json!([{ "key": "Space" }, { "key": "F5" }]));
-    assert_eq!(state["settings"]["capture_key"], "F5");
-    assert!(app.fail(json!({ "type": "set_capture_key", "key": "P" })).contains("already does something"));
+    assert_eq!(state["shortcuts"]["capture"], json!(["F5"]));
+    assert!(app.fail(json!({ "type": "set_shortcut", "command": "capture", "keys": ["P"] })).contains("Play / stop"));
     assert_eq!(frames(&state), 1, "only F5 takes pictures now");
+}
+
+#[test]
+fn every_shortcut_can_be_changed() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6, "pos": 2 }));
+    let shows = |app: &App, label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    let keys = |state: &Value, command: &str| state["shortcuts"][command].clone();
+    let grid = |state: &Value| state["project"]["show_grid"].clone();
+    // One that is free, also with others held down.
+    let state = app.input(json!([{ "key": "K" }, { "click": "Key for Grid: D" }, { "key": "G", "modifiers": ["shift"] }]));
+    assert_eq!((keys(&state, "grid"), &state["ui"]["dialog"]), (json!(["Shift+G"]), &json!("keys")), "nothing was done with it yet");
+    app.input(json!({ "click": "Close" }));
+    assert_eq!(grid(&app.input(json!({ "key": "D" }))), false);
+    assert_eq!(grid(&app.input(json!({ "key": "G", "modifiers": ["shift"] }))), true);
+    // One that is taken: it says by what, and only takes it when told to.
+    app.input(json!([{ "key": "K" }, { "click": "Key for Onion skinning: S" }, { "key": "T" }]));
+    assert!(app.get("/ui").to_string().contains("is used by “Retake frame”, which gets S instead"));
+    assert_eq!(keys(&app.state(), "retake"), json!(["T"]));
+    let state = app.input(json!({ "click": "Replace shortcut" }));
+    assert_eq!((keys(&state, "onion"), keys(&state, "retake")), (json!(["T"]), json!(["S"])));
+    // Another key for the same, and one that cannot be used. Esc only leaves the choice.
+    let state = app.input(json!([{ "click": "Add key for Play / stop" }, { "key": "Tab" }]));
+    assert!(app.get("/ui").to_string().contains("Tab always goes to the next control") && keys(&state, "play") == json!(["P"]));
+    let state = app.input(json!({ "key": "Q" }));
+    assert_eq!(keys(&state, "play"), json!(["P", "Q"]));
+    app.input(json!([{ "click": "Search shortcuts" }, { "text": "marker" }]));
+    let state = app.input(json!([{ "click": "Key for Next marker: N" }, { "key": "Escape" }]));
+    assert_eq!((keys(&state, "next_marker"), &state["ui"]["dialog"]), (json!(["N"]), &json!("keys")));
+    let state = app.input(json!([{ "click": "Key for Next marker: N" }, { "click": "Remove key" }]));
+    assert_eq!(keys(&state, "next_marker"), json!([]));
+    // By name or by key.
+    app.input(json!([{ "click": "Search shortcuts" }, { "key": "A", "modifiers": ["command"] }, { "text": "defl" }]));
+    assert!(shows(&app, "Key for Deflicker: E") && !shows(&app, "Key for Undo: ⌘Z"));
+    app.input(json!({ "click": "Close" }));
+
+    // The hints say the new ones, after a restart too.
+    let app = App::start_in(app.quit());
+    app.post("/simulate", json!({ "frames": 6, "pos": 2 }));
+    assert_eq!(app.input(json!({ "key": "S" }))["retaking"], true);
+    let state = app.input(json!([{ "key": "Escape" }, { "key": "T" }]));
+    assert!(state["project"]["onion"]["enabled"] == false && state["notices"].to_string().contains("Onion skinning off (T)"), "{}", state["notices"]);
+    assert_eq!(app.input(json!({ "key": "Q" }))["playing"], true);
+    let state = app.input(json!([{ "key": "Q" }, { "key": "K" }, { "click": "Search shortcuts" }, { "text": "grid" }, { "click": "Reset Grid" }]));
+    assert_eq!(keys(&state, "grid"), json!(["D"]));
+    let state = app.input(json!([{ "click": "Reset all shortcuts" }, { "click": "Close" }, { "key": "D" }]));
+    assert_eq!((grid(&state), &state["settings"]["shortcuts"]), (json!(true), &json!({})));
+}
+
+#[test]
+fn the_flip_key_is_held_wherever_it_is() {
+    let app = App::start();
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    app.act(json!({ "type": "set_shortcut", "command": "flip", "keys": ["J"] }));
+    app.input(json!({ "key": "F" }));
+    assert!(app.state()["flipped"].is_null());
+    app.input(json!({ "key": "J" }));
+    app.until("it flips", |s| !s["flipped"].is_null());
+    app.input(json!({ "key": "J" }));
+    app.until("it stops", |s| s["flipped"].is_null());
+}
+
+#[test]
+fn an_older_capture_key_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/settings.json"), r#"{"capture_key":"Enter"}"#).unwrap();
+    let app = App::start_in(dir);
+    let state = app.input(json!({ "key": "Enter" }));
+    assert_eq!((frames(&state), &state["shortcuts"]["play_last_second"]), (1, &json!(["Space"])));
 }
 
 #[test]
@@ -542,7 +612,7 @@ fn sounds_go_into_the_film() {
 #[test]
 fn enter_finishes_a_path_even_when_it_takes_pictures() {
     let app = App::start();
-    app.act(json!({ "type": "set_capture_key", "key": "Enter" }));
+    app.act(json!({ "type": "set_shortcut", "command": "capture", "keys": ["Enter"], "replace": true }));
     let at = app.canvas();
     let state = app.input(json!([{ "key": "B" }, { "click": at(0.3, 0.5) }, { "click": at(1.2, 0.5) }, { "key": "Enter" }]));
     assert_eq!((state["project"]["overlays"].as_array().unwrap().len(), frames(&state)), (1, 0));

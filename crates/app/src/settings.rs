@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use crate::panels::{Layout, Panels};
+use crate::shortcuts::{Command, Shortcuts};
 use std::path::{Path, PathBuf};
 use stopenmotion_core::store::write_atomic;
 use stopenmotion_core::{Onion, Project};
@@ -41,8 +42,8 @@ impl Start {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// An egui key name such as "Space" or "F5".
-    pub capture_key: String,
+    /// Keys that were changed.
+    pub shortcuts: Shortcuts,
     pub camera: Option<String>,
     /// Their addresses, with any passwords in them.
     pub network_cameras: Vec<String>,
@@ -82,7 +83,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            capture_key: "Space".into(),
+            shortcuts: Default::default(),
             camera: None,
             network_cameras: Vec::new(),
             speech_model: stopenmotion_speech::models()[0].id.into(),
@@ -110,11 +111,6 @@ impl Settings {
         self.encoding.get(&format).cloned().unwrap_or_default()
     }
 
-    /// The key that plays the last second: Enter, or Space for those who take pictures with Enter.
-    pub fn last_second_key(&self) -> &'static str {
-        if self.capture_key == "Enter" { "Space" } else { "Enter" }
-    }
-
     /// Settings that cannot be read are not worth refusing to start over.
     pub fn load(dir: &Path) -> Settings {
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
@@ -123,6 +119,10 @@ impl Settings {
         let old: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
         if let (None, Some(height)) = (old.get("panels"), old["layers_height"].as_f64()) {
             let _ = settings.panels.size(None, &[], &[480.0, 176.0 + height as f32]);
+        }
+        // From before there were others that could be changed.
+        if let (None, Some(Ok(key))) = (old.get("shortcuts"), old["capture_key"].as_str().map(str::parse)) {
+            let _ = settings.shortcuts.set(Command::Capture, vec![key], true);
         }
         let known = |id: &str| id == "none" || stopenmotion_speech::models().iter().any(|m| m.id == id);
         if !known(&settings.speech_model) {

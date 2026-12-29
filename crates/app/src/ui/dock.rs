@@ -340,7 +340,7 @@ impl App {
                 // Without windows of the system it is drawn in the main one.
                 let inside = class == ViewportClass::EmbeddedWindow;
                 if !inside {
-                    self.flip.notice(&ctx);
+                    self.flip.notice(&ctx, &self.engine.settings.shortcuts);
                     self.keys(&ctx, out);
                     self.dropped_files(&ctx, out);
                 }

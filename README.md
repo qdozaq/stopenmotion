@@ -97,6 +97,10 @@ Viewer, timeline, layer, onion skinning, shot, markers and angles are panels, ar
 - **Stacks and tabs:** single panels in a stack collapse from their titles. A group can be shown either way.
 - **Layout** at the top right saves the arrangement under a name, switches between saved ones, and opens closed panels. The button beside it hides all but the viewer and the timeline.
 
+### Keyboard shortcuts
+
+`K` opens the page with all of them. Click a key and press another to change it, also with ⇧, ⌥, ⌃ or ⌘ held down; `+` adds a second key for the same thing. If a key is taken, it says by what and offers to replace it. Buttons and menus show the keys as they are set. Only Esc, Tab, and Enter while drawing a path are fixed. The keys in this document are those the app comes with.
+
 ### Projects
 
 - **Projects** at the top left shows all of them. They save themselves in `~/Movies/stopenmotion`. A project is a folder with `project.json`, `frames/` and `overlays/`. Deleted frames stay on disk in `frames/`.

@@ -6,6 +6,7 @@ use super::theme::{self, ACCENT};
 use super::Actions;
 use crate::action::{Action, UiState};
 use crate::engine::Engine;
+use crate::shortcuts::Command;
 use eframe::egui::{self, Align, Button, Color32, Frame, Key, Layout, Margin, Panel, ProgressBar, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use std::time::{Duration, Instant};
@@ -28,13 +29,12 @@ pub struct Simple {
 impl Simple {
     /// The keys: that for pictures, and P or Enter to watch.
     pub fn keys(&mut self, ctx: &egui::Context, engine: &Engine, out: &mut Actions) {
-        let capture = Key::from_name(&engine.settings.capture_key).unwrap_or(Key::Space);
         let pressed = ctx.input_mut(|i| {
             let mut pressed = Vec::new();
             i.events.retain(|event| match event {
-                egui::Event::Key { key, pressed: true, repeat, .. } => {
+                egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => {
                     if !repeat {
-                        pressed.push(*key);
+                        pressed.push((*key, engine.settings.shortcuts.command(*key, *modifiers)));
                     }
                     false
                 }
@@ -42,11 +42,12 @@ impl Simple {
             });
             pressed
         });
-        for key in pressed {
-            if key == capture {
-                self.take(engine, out);
-            } else if matches!(key, Key::P | Key::Enter) {
-                watch(engine, out);
+        for (key, command) in pressed {
+            match command {
+                Some(Command::Capture) => self.take(engine, out),
+                Some(Command::Play) => watch(engine, out),
+                _ if key == Key::Enter => watch(engine, out),
+                _ => {}
             }
         }
     }

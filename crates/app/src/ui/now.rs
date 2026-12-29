@@ -6,6 +6,7 @@ use super::{Actions, delete_near};
 use crate::action::{Action, Selected};
 use crate::engine::recording::Listening;
 use crate::engine::{Deed, Engine};
+use crate::shortcuts::Command;
 use eframe::egui::{self, Align, Button, Layout, Rect, RichText, Sense, TextEdit, Ui, UiBuilder, vec2};
 use egui_phosphor::regular as icon;
 use std::time::{Duration, Instant};
@@ -95,7 +96,7 @@ impl Now {
             match engine.slot() {
                 Slot::Live => self.live(ui, &bar, engine, out),
                 Slot::Frame(i) => frame(ui, &bar, engine, i, &mut self.note, out),
-                Slot::Empty(_) => bar.back(ui, out),
+                Slot::Empty(_) => bar.back(ui, engine, out),
             }
         });
     }
@@ -126,15 +127,15 @@ impl Now {
             let tip = if engine.selected == Selected::None {
                 "Deletes the last captured frame"
             } else {
-                "Deletes the selection. Press Esc or L first to delete the last captured frame instead."
+                "Deletes the selection. Press Esc first to delete the last captured frame instead."
             };
-            if bar.button(ui, icon::TRASH, name, "⌫", tip, last.is_some() || engine.selected != Selected::None) {
+            if bar.button(ui, icon::TRASH, name, &engine.key(Command::Delete), tip, last.is_some() || engine.selected != Selected::None) {
                 out.extend(delete_near(engine));
             }
         }
         let tip = "Plays the last second into the live view, to check the next increment";
-        let key = if engine.settings.last_second_key() == "Enter" { "⏎" } else { "Space" };
-        if bar.button(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Play last second", key, tip, last.is_some()) {
+        let key = engine.key(Command::PlayLastSecond);
+        if bar.button(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Play last second", &key, tip, last.is_some()) {
             out.push(Action::PlayEnd);
         }
         let tip = if engine.retaking() {
@@ -142,7 +143,7 @@ impl Now {
         } else {
             "Hold to show the last captured frame. Tap to auto-flip between it and the live view."
         };
-        let r = bar.add(ui, icon::SWAP, "Flip", "F", tip, engine.can_flip());
+        let r = bar.add(ui, icon::SWAP, "Flip", &engine.key(Command::Flip), tip, engine.can_flip());
         self.flip = r.is_pointer_button_down_on();
     }
 }
@@ -184,7 +185,7 @@ fn record(ui: &mut Ui, below: Option<Rect>, engine: &Engine, recording: Listenin
         out.push(Action::StopRecording { keep: false });
     }
     let keep = Button::new(RichText::new(format!("{}  Stop recording", icon::STOP)).size(13.5).color(theme::ON_ACCENT)).fill(ACCENT);
-    if ui.add_enabled(!opening, keep.min_size(vec2(36.0, 30.0)).shortcut_text(RichText::new("Space").color(theme::ON_ACCENT))).accessible_name("Stop recording").clicked() {
+    if ui.add_enabled(!opening, keep.min_size(vec2(36.0, 30.0)).shortcut_text(RichText::new(engine.key(Command::Capture)).color(theme::ON_ACCENT))).accessible_name("Stop recording").clicked() {
         out.push(Action::StopRecording { keep: true });
     }
 }
@@ -196,7 +197,7 @@ impl Now {
         ui.label(RichText::new("Auto-flip").size(size).strong());
         ui.add(egui::Label::new(RichText::new("previous frame / current").size(size * 0.7).color(WEAK)).truncate());
         let stop = Button::new(RichText::new(format!("{}  Stop", icon::STOP)).size(13.5)).min_size(vec2(36.0, 30.0));
-        if buttons(ui, below).add(stop.shortcut_text("F")).accessible_name("Stop auto-flip").clicked() {
+        if buttons(ui, below).add(stop.shortcut_text(engine.key(Command::Flip))).accessible_name("Stop auto-flip").clicked() {
             self.still = true;
         }
     }
@@ -289,10 +290,10 @@ fn big(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             }
             let large = |text: String| Button::new(RichText::new(text).size(15.0)).min_size(vec2(0.0, 34.0));
             let (symbol, name) = if engine.playing() { (icon::STOP, "Stop") } else { (icon::PLAY, "Play") };
-            if ui.add_enabled(!engine.project.frames.is_empty(), large(format!("{symbol}  {name}")).shortcut_text("P")).accessible_name(name).clicked() {
+            if ui.add_enabled(!engine.project.frames.is_empty(), large(format!("{symbol}  {name}")).shortcut_text(engine.key(Command::Play))).accessible_name(name).clicked() {
                 out.push(if engine.playing() { Action::Stop } else { Action::Watch });
             }
-            let button = large(format!("{}  Exit", icon::ARROWS_IN)).shortcut_text("Z");
+            let button = large(format!("{}  Exit", icon::ARROWS_IN)).shortcut_text(engine.key(Command::Monitor));
             if ui.add(button).on_hover_text("Back to the full interface").accessible_name("Exit monitor view").clicked() {
                 out.push(Action::Ui { ui: crate::action::UiState { big: false, ..engine.ui.clone() } });
             }
@@ -380,7 +381,10 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             } else {
                 match project.picture_count() {
                     0 if engine.live_frame().is_none() => String::new(),
-                    0 => format!("{} to capture", engine.settings.capture_key),
+                    0 => match engine.key(Command::Capture) {
+                        key if key.is_empty() => String::new(),
+                        key => format!("{key} to capture"),
+                    },
                     _ => format!("next: frame {}", project.live_at + 1),
                 }
             };
@@ -447,7 +451,7 @@ fn frame(
     ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, note: &mut Option<(u64, bool)>, out: &mut Actions,
 ) {
     let project = &engine.project;
-    bar.back(ui, out);
+    bar.back(ui, engine, out);
     bar.pin(ui, engine, note, out);
     let (first, last) = project.held(i);
     let frames = last - first + 1;
@@ -459,7 +463,7 @@ fn frame(
         let small = |icon: &str| Button::new(RichText::new(icon).size(15.0)).min_size(vec2(if tiny { 24.0 } else { 28.0 }, 30.0));
         let tip = "Exposure length in frames. You can also drag the right edge of the frame in the timeline.";
         let mut wanted = frames;
-        if ui.add(small(icon::PLUS)).on_hover_text("Hold one frame longer (+)").accessible_name("Increase hold").clicked() {
+        if ui.add(small(icon::PLUS)).on_hover_text(engine.hint("Hold one frame longer", Command::HoldLonger)).accessible_name("Increase hold").clicked() {
             wanted += 1;
         }
         ui.scope(|ui| {
@@ -469,7 +473,7 @@ fn frame(
         });
         if ui
             .add_enabled(frames > 1, small(icon::MINUS))
-            .on_hover_text("Hold one frame shorter (−)")
+            .on_hover_text(engine.hint("Hold one frame shorter", Command::HoldShorter))
             .accessible_name("Decrease hold")
             .clicked()
         {
@@ -483,11 +487,11 @@ fn frame(
         }
         ui.add_space(4.0);
     }
-    if bar.button(ui, icon::TRASH, delete_name(engine), "⌫", "Deletes it from the timeline. The file stays in the project.", true) {
+    if bar.button(ui, icon::TRASH, delete_name(engine), &engine.key(Command::Delete), "Deletes it from the timeline. The file stays in the project.", true) {
         out.extend(delete_near(engine));
     }
     let tip = "The next capture replaces this frame. The original is onion skinned over the live view until then.";
-    if !many && bar.button(ui, icon::CAMERA_ROTATE, "Retake", "T", tip, true) {
+    if !many && bar.button(ui, icon::CAMERA_ROTATE, "Retake", &engine.key(Command::Retake), tip, true) {
         out.push(Action::RetakeFrame { frame: i });
     }
 }
@@ -565,9 +569,9 @@ impl Bar {
         self.add(ui, icon, name, key, tip, enabled).clicked()
     }
 
-    fn back(&self, ui: &mut Ui, out: &mut Actions) {
+    fn back(&self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let tip = "Go to the live view, at the capture position";
-        if self.button(ui, icon::VIDEO_CAMERA, "Live", "L", tip, true) {
+        if self.button(ui, icon::VIDEO_CAMERA, "Live", &engine.key(Command::Live), tip, true) {
             out.push(Action::GotoLive);
         }
     }
@@ -576,10 +580,13 @@ impl Bar {
     fn pin(&self, ui: &mut Ui, engine: &Engine, note: &mut Option<(u64, bool)>, out: &mut Actions) {
         let Slot::Frame(i) = engine.slot() else { return };
         let frame = &engine.project.frames[engine.project.held(i).0];
-        let tip = "Adds a marker, also during playback. N goes to the next one.";
+        let tip = &match engine.key(Command::NextMarker) {
+            key if key.is_empty() => "Adds a marker, also during playback".to_owned(),
+            key => format!("Adds a marker, also during playback. {key} goes to the next one."),
+        };
         // The same width for both, so that nothing beside it moves.
         let name = if frame.pin.is_some() { "Unmark" } else { "Marker" };
-        if self.button(ui, icon::PUSH_PIN, name, "M", tip, true) {
+        if self.button(ui, icon::PUSH_PIN, name, &engine.key(Command::AddMarker), tip, true) {
             let pinned = frame.pin.is_some();
             *note = (!pinned).then_some((frame.id, true));
             out.push(Action::Pin { frame: Some(i), note: (!pinned).then(String::new) });

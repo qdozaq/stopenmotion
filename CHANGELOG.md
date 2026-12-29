@@ -6,6 +6,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **All keyboard shortcuts can be changed,** on the page that `K` opens, with several keys for one thing, a warning when a key is taken, search, and a way back. Agents and scripts have `set_shortcut`, which replaces `set_capture_key`. A capture key set before is kept.
 - **Panels and groups collapse to their titles,** as in Photoshop: double-click a tab or the bar, or the double arrow. Others take the room, and a click on a title brings the panel back as large as it was. Layouts remember it.
 - **Landing zones for panels.** While you drag one, the place under the pointer lights up, with a line at the seam it goes into and a tint for the room it gets. Every place leads somewhere; where there is no room, it says so.
 - **Whole groups can be dragged** by the bar at their top.

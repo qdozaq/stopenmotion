@@ -15,6 +15,7 @@ pub mod log;
 pub mod panels;
 pub mod settings;
 pub mod share;
+pub mod shortcuts;
 pub mod sim;
 pub mod sound;
 pub mod ui;

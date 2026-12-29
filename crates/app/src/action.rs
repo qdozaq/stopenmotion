@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use crate::panels::{Pane, Place};
+use crate::shortcuts::{Command, Keys};
 use stopenmotion_core::{Onion, Overlay};
 use stopenmotion_media::{Format, encoding::Encoding};
 
@@ -341,8 +342,18 @@ pub enum Action {
     },
 
     // Interface
-    /// The key that captures a frame, such as Space, Enter or F5.
-    SetCaptureKey { key: String },
+    /// Remaps a keyboard shortcut: gives a command these keys and no others. `shortcuts` in the state has all
+    /// commands with their keys.
+    SetShortcut {
+        command: Command,
+        /// None = no key.
+        keys: Vec<Keys>,
+        /// Take a key from the command that has it. Without this it fails and says which one that is.
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Gives a command the keys it came with. Null = all commands.
+    ResetShortcuts { command: Option<Command> },
     /// Interface scale, 0.8 to 2. 1 = 100%.
     SetScale { scale: f32 },
     /// Whether agents and scripts may reach this app. Turned off, only the user can turn it on again, in Settings.
@@ -578,7 +589,9 @@ pub const EXAMPLES: &str = r#"[
 {"type":"export","format":"mov","out":"/tmp/film.mov","encoding":{"codec":"h265","crf":20,"ten_bit":true}},
 {"type":"set_encoding","format":"mp4","encoding":{"codec":"h264","bitrate":8.0,"speed":"slow","keyframes":24,"audio_bitrate":256}},
 {"type":"set_encoding","format":"gif","encoding":{"colors":64,"dither":"bayer","repeat":true}},
-{"type":"set_capture_key","key":"Space"},
+{"type":"set_shortcut","command":"capture","keys":["Space","F5"]},
+{"type":"set_shortcut","command":"grid","keys":["Cmd+Shift+G"],"replace":true},
+{"type":"reset_shortcuts","command":"grid"},
 {"type":"move_panel","panel":"onion","to":{"window":{"at":[100,100],"size":[300,240]}}},
 {"type":"move_panel","panel":"onion","to":"back"},
 {"type":"move_panel","panel":"layer","to":{"beside":{"panel":"viewer","side":"left","size":300}}},

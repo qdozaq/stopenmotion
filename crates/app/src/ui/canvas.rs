@@ -3,6 +3,7 @@
 use super::theme::{self, ACCENT, LIVE, WEAK};
 use super::Actions;
 use crate::action::{Action, Selected, Tool};
+use crate::shortcuts::Command;
 use crate::engine::Engine;
 use crate::images::{Images, Size};
 use eframe::egui::epaint::{Mesh, Vertex};
@@ -326,10 +327,10 @@ impl Canvas {
     }
 
     /// Keys that mean something here. True when used.
-    pub fn key(&mut self, key: Key, modifiers: Modifiers, engine: &Engine, out: &mut Actions) -> bool {
-        if modifiers.command {
-            // Undo takes back the last point, not something from before the path was begun.
-            return key == Key::Z && !modifiers.shift && self.draft.pop().is_some();
+    pub fn key(&mut self, key: Key, command: Option<Command>, engine: &Engine, out: &mut Actions) -> bool {
+        // Undo takes back the last point, not something from before the path was begun.
+        if command == Some(Command::Undo) {
+            return self.draft.pop().is_some();
         }
         if engine.tool == Tool::Pen {
             match key {
@@ -337,14 +338,13 @@ impl Canvas {
                 Key::Enter => self.finish_path(engine, out),
                 Key::Escape if self.draft.is_empty() => out.push(Action::SetTool { tool: Tool::Select }),
                 Key::Escape => self.draft.clear(),
-                Key::Delete | Key::Backspace => drop(self.draft.pop()),
+                _ if command == Some(Command::Delete) => drop(self.draft.pop()),
                 _ => return false,
             }
             return true;
         }
         // With one point of a path picked, Delete removes that point.
-        if let (Key::Delete | Key::Backspace, Selected::Overlay(id), Some((of, index))) =
-            (key, engine.selected, self.anchor)
+        if let (Some(Command::Delete), Selected::Overlay(id), Some((of, index))) = (command, engine.selected, self.anchor)
             && of == id
             && engine.picked.is_none()
             && let Some((layer, path)) = editable_path(engine, id)

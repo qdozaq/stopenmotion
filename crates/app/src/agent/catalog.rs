@@ -22,12 +22,12 @@ const GROUPS: [(&str, &str); 9] = [
     ("Layers", "import_overlay put_overlay move_layer set_layer move_overlay trim_overlay cut_overlay delete_overlay show_overlays select set_tool start_recording stop_recording find_words set_speech_model"),
     ("Projects", "new_project open_project save_as rename trash_film list_films set_start undo redo"),
     ("Export", "export set_encoding cancel_job"),
-    ("Window and settings", "ui move_panel show_panel collapse_panels stack_panels size_panels place_window close_window save_layout use_layout delete_layout collapse_section set_capture_key set_scale allow_agents dismiss"),
+    ("Window and settings", "ui move_panel show_panel collapse_panels stack_panels size_panels place_window close_window save_layout use_layout delete_layout collapse_section set_shortcut reset_shortcuts set_scale allow_agents dismiss"),
     ("Testing the app itself", "simulate simulate_trouble simulate_camera_error"),
 ];
 
 /// Other words for them, for the search.
-const ALSO: [(&str, &str); 13] = [
+const ALSO: [(&str, &str); 14] = [
     ("capture", "take a picture photo snapshot shoot shot image"),
     ("put_overlay", "transform resize move rotate transparency faster slower animate curve"),
     ("set_encoding", "quality size prores h264 h265 hevc av1 bitrate crf codec"),
@@ -39,6 +39,7 @@ const ALSO: [(&str, &str); 13] = [
     ("set_timer", "timelapse interval automatic"),
     ("move_panel", "undock dock float arrange"),
     ("set_layer", "eye"),
+    ("set_shortcut", "hotkey keybinding key keyboard remap rebind"),
     ("collapse_panels", "minimize fold hide room space"),
     ("move_frames", "reorder"),
 ];
@@ -246,7 +247,7 @@ mod tests {
             ("export prores", "set_encoding"), ("export the film as mp4", "export"), ("undo", "undo"), ("onion skin", "set_onion"), ("opacity of a layer", "put_overlay"),
             ("motion path easing", "put_overlay"), ("delete frames", "delete_frames"), ("shoot on twos", "set_per_picture"), ("flicker", "set_even_brightness"),
             ("record voice", "start_recording"), ("lip sync words", "find_words"), ("time lapse", "set_timer"), ("save workspace", "save_layout"), ("pop out panel window", "move_panel"),
-            ("restore deleted frame", "put_back"), ("marker note", "pin"), ("in and out points", "set_range"), ("mute audio layer", "set_layer"), ("open project", "open_project"),
+            ("restore deleted frame", "put_back"), ("change keyboard shortcut", "set_shortcut"), ("marker note", "pin"), ("in and out points", "set_range"), ("mute audio layer", "set_layer"), ("open project", "open_project"),
         ] {
             let found: Vec<_> = search(query).iter().map(|e| e.name.as_str()).take(4).collect();
             assert!(found.contains(&wanted), "{query}: {found:?}");

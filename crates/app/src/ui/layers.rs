@@ -7,6 +7,7 @@ use super::timeline::{GAP, paint_thumb};
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
 use crate::engine::{Engine, count};
 use crate::images::{Images, Size};
+use crate::shortcuts::Command;
 use eframe::egui::epaint::Mesh;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke,
@@ -220,7 +221,7 @@ impl Layers {
             let on = engine.project.show_overlays;
             let (symbol, verb) = if on { (icon::EYE, "Hide") } else { (icon::EYE_SLASH, "Show") };
             let all = Button::new(RichText::new(symbol).size(15.0).color(if on { TEXT } else { ACCENT })).fill(Color32::TRANSPARENT).min_size(vec2(25.0, 24.0));
-            let tip = format!("{verb} all visual layers (R)");
+            let tip = engine.hint(&format!("{verb} all visual layers"), Command::Layers);
             if ui.add(all).on_hover_text(&tip).accessible_name(tip).clicked() {
                 out.push(Action::ShowOverlays { on: !on });
             }
@@ -296,7 +297,7 @@ impl Layers {
             r.context_menu(|ui| {
                 ui.set_min_width(190.0);
                 ui.weak(&clip.name);
-                arrange(ui, project, row, out);
+                arrange(ui, engine, row, out);
                 ui.separator();
                 if ui.add_enabled(!clip.locked, Button::new("Delete")).clicked() {
                     out.push(Action::DeleteOverlay { id: clip.id });
@@ -527,7 +528,7 @@ impl Layers {
             if ui.add_enabled(!clip.locked && clip.start != playhead as i64, start).clicked() {
                 out.push(Action::MoveOverlay { id, start: playhead as i64, row: None });
             }
-            arrange(ui, project, clip.row, out);
+            arrange(ui, engine, clip.row, out);
             ui.separator();
             let hide = match (clip.is_sound(), clip.visible) {
                 (true, true) => "Mute",
@@ -560,7 +561,7 @@ pub fn add_entries(ui: &mut Ui, engine: &Engine, at: Option<usize>, out: &mut Ac
     if ui.button(format!("{}  Video, image or audio…", icon::FILM_STRIP)).accessible_name("Video, image or audio…").clicked() {
         add(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
     }
-    let path = Button::new(format!("{}  Motion path", icon::BEZIER_CURVE)).shortcut_text("B");
+    let path = Button::new(format!("{}  Motion path", icon::BEZIER_CURVE)).shortcut_text(engine.key(Command::Pen));
     if ui.add(path).accessible_name("Motion path").clicked() {
         add(Action::SetTool { tool: Tool::Pen });
     }
@@ -572,19 +573,19 @@ pub fn add_entries(ui: &mut Ui, engine: &Engine, at: Option<usize>, out: &mut Ac
 }
 
 /// The entries of a menu that move a layer in front of others or behind them.
-fn arrange(ui: &mut Ui, project: &Project, row: usize, out: &mut Actions) {
-    let last = project.rows() - 1;
+fn arrange(ui: &mut Ui, engine: &Engine, row: usize, out: &mut Actions) {
+    let last = engine.project.rows() - 1;
     if last == 0 {
         return;
     }
     ui.separator();
     for (name, key, to) in [
-        ("Bring to front", "", 0),
-        ("Bring forward", "⌘]", row.saturating_sub(1)),
-        ("Send backward", "⌘[", (row + 1).min(last)),
-        ("Send to back", "", last),
+        ("Bring to front", None, 0),
+        ("Bring forward", Some(Command::LayerForward), row.saturating_sub(1)),
+        ("Send backward", Some(Command::LayerBackward), (row + 1).min(last)),
+        ("Send to back", None, last),
     ] {
-        if ui.add_enabled(to != row, Button::new(name).shortcut_text(key)).clicked() {
+        if ui.add_enabled(to != row, Button::new(name).shortcut_text(key.map(|c| engine.key(c)).unwrap_or_default())).clicked() {
             out.push(Action::MoveLayer { row, to });
         }
     }

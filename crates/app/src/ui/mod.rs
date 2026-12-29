@@ -25,7 +25,8 @@ use crate::images::Images;
 use crate::log::Level;
 use crate::panels::Pane;
 use crate::share;
-use eframe::egui::{self, Align, Button, Event, Frame, Key, Layout, Margin, Modifiers, Panel, RichText, Ui, vec2};
+use crate::shortcuts::{Command, Shortcuts};
+use eframe::egui::{self, Align, Button, Event, Frame, Key, Layout, Margin, Panel, RichText, Ui, vec2};
 use eframe::egui::containers::menu::MenuButton;
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
@@ -82,10 +83,10 @@ struct Flip {
 
 impl Flip {
     /// The key, in a window other than the main one.
-    fn notice(&mut self, ctx: &egui::Context) {
+    fn notice(&mut self, ctx: &egui::Context, keys: &Shortcuts) {
         if !ctx.text_edit_focused() {
-            self.elsewhere.0 |= ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command);
-            self.elsewhere.1 |= ctx.input(|i| i.key_pressed(Key::F));
+            self.elsewhere.0 |= ctx.input(|i| keys.is_down(Command::Flip, i));
+            self.elsewhere.1 |= ctx.input(|i| keys.is_pressed(Command::Flip, i));
         }
     }
 }
@@ -299,13 +300,13 @@ impl App {
                     Action::Ui { ui }
                 };
                 dock::layout_menu(ui, engine, &mut self.dialogs, out);
-                if icon_button(ui, icon::SIDEBAR_SIMPLE, "Show or hide the side panels", state.inspector, true).clicked() {
+                if icon_button(ui, icon::SIDEBAR_SIMPLE, &engine.hint("Show or hide the side panels", Command::SidePanels), state.inspector, true).clicked() {
                     out.push(toggle(&|s| s.inspector = !s.inspector));
                 }
-                if icon_button(ui, icon::KEYBOARD, "Keyboard shortcuts (K)", false, true).clicked() {
+                if icon_button(ui, icon::KEYBOARD, &engine.hint("Keyboard shortcuts", Command::ShowShortcuts), false, true).clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Keys)));
                 }
-                if icon_button(ui, icon::ARROWS_OUT, "Monitor view: viewer only, with a large readout (Z)", false, true).clicked() {
+                if icon_button(ui, icon::ARROWS_OUT, &engine.hint("Monitor view: viewer only, with a large readout", Command::Monitor), false, true).clicked() {
                     out.push(toggle(&|s| s.big = true));
                 }
                 if icon_button(ui, icon::GEAR_SIX, "Settings", false, true).clicked() {
@@ -477,23 +478,25 @@ impl App {
         if self.cancel_drag(ctx) {
             return;
         }
-        if self.dialogs.assign_key(ctx, out) || self.engine.ui.dialog.is_some() || self.dialogs.renaming() {
+        if self.dialogs.assign_key(ctx, &self.engine, out) || self.engine.ui.dialog.is_some() || self.dialogs.renaming() {
             return;
         }
         if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
             return;
         }
-        let capture = Key::from_name(&self.engine.settings.capture_key).unwrap_or(Key::Space);
+        let shortcuts = self.engine.settings.shortcuts.clone();
         let focused = ctx.memory(|m| m.focused().is_some());
         let mut pressed = Vec::new();
         let mut said = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|event| {
                 let &Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true };
-                let wanted = key == capture
-                    || !matches!(key, Key::Tab) && !(focused && matches!(key, Key::Enter | Key::Escape));
+                let command = shortcuts.command(key, modifiers);
+                // A button that has the focus is pressed with Enter, or with Space where that does nothing else.
+                let for_button = focused && (matches!(key, Key::Enter | Key::Escape) || key == Key::Space && command.is_none());
+                let wanted = command == Some(Command::Capture) || key != Key::Tab && !for_button;
                 if wanted {
-                    pressed.push((key, repeat, modifiers));
+                    pressed.push((key, repeat, command));
                 }
                 !wanted
             });
@@ -502,17 +505,18 @@ impl App {
             // Or the arrows would also walk from button to button.
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        for (key, repeat, modifiers) in pressed {
+        for (key, repeat, command) in pressed {
+            let capture = command == Some(Command::Capture);
             if self.engine.recording().is_some() {
                 // Only its end matters now.
                 // Esc keeps it, too. It can be deleted afterwards, but not said again.
-                if !repeat && (key == capture || matches!(key, Key::Enter | Key::P | Key::Escape)) {
+                if !repeat && (capture || command == Some(Command::Play) || matches!(key, Key::Enter | Key::Escape)) {
                     out.push(Action::StopRecording { keep: true });
                 }
                 continue;
             }
             // Enter may take pictures, but first it finishes the path that is being drawn.
-            if key == capture && !modifiers.command && !(self.canvas.drawing() && key == Key::Enter) {
+            if capture && !(self.canvas.drawing() && key == Key::Enter) {
                 // Holding the key down must not fill the project with pictures.
                 if !repeat && self.engine.playing() {
                     self.stopped = Some(std::time::Instant::now());
@@ -520,10 +524,14 @@ impl App {
                 } else if !repeat && self.stopped.is_none_or(|at| at.elapsed() > AFTER_STOP) {
                     out.push(Action::Capture);
                 }
-            } else if !self.canvas.key(key, modifiers, &self.engine, out) {
+            } else if !self.canvas.key(key, command, &self.engine, out) {
                 let first = out.len();
-                self.shortcut(key, modifiers, repeat, out);
-                said.extend(out[first..].iter().filter_map(switched));
+                match command {
+                    _ if key == Key::Escape => self.escape(out),
+                    Some(command) if !repeat || command.repeats() => self.run(command, out),
+                    _ => {}
+                }
+                said.extend(out[first..].iter().filter_map(|a| switched(a, &shortcuts)));
             }
         }
         for text in said {
@@ -545,10 +553,11 @@ impl App {
             return;
         }
         let elsewhere = std::mem::take(&mut self.flip.elsewhere);
+        let keys = &self.engine.settings.shortcuts;
         let now = ctx.input(|i| i.time);
         let quiet = self.engine.ui.dialog.is_none() && !self.dialogs.renaming() && !ctx.text_edit_focused();
-        let down = quiet && (ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command) || self.now.flip || elsewhere.0);
-        let tapped = ctx.input(|i| i.key_pressed(Key::F)) || elsewhere.1;
+        let down = quiet && (ctx.input(|i| keys.is_down(Command::Flip, i)) || self.now.flip || elsewhere.0);
+        let tapped = ctx.input(|i| keys.is_pressed(Command::Flip, i)) || elsewhere.1;
         match (self.flip.down, down) {
             (None, true) => {
                 self.flip.down = Some(now);
@@ -585,7 +594,26 @@ impl App {
         }
     }
 
-    fn shortcut(&mut self, key: Key, modifiers: Modifiers, repeat: bool, out: &mut Actions) {
+    /// Leaves whatever is the innermost thing one is in.
+    fn escape(&mut self, out: &mut Actions) {
+        let engine = &self.engine;
+        if self.flip.blinking.is_some() {
+            self.flip.blinking = None;
+        } else if engine.timer_at.is_some() {
+            out.push(Action::SetTimer { seconds: None });
+        } else if engine.ui.big {
+            out.push(Action::Ui { ui: UiState { big: false, ..engine.ui.clone() } });
+        } else if engine.retaking() {
+            out.push(Action::KeepOld);
+        } else {
+            out.extend(engine.notices.iter().filter(|n| n.path.is_some()).map(|n| Action::Dismiss { id: n.id }));
+            out.push(Action::SelectFrames { range: None });
+            out.push(Action::Select { item: Selected::None });
+        }
+    }
+
+    /// What a key does that was given to this command.
+    fn run(&mut self, command: Command, out: &mut Actions) {
         let engine = &self.engine;
         let project = &engine.project;
         let frame = match engine.slot() {
@@ -593,52 +621,57 @@ impl App {
             Slot::Live | Slot::Empty(_) => None,
         };
         let open = |dialog| Action::Ui { ui: UiState { dialog: Some(dialog), ..engine.ui.clone() } };
-        if modifiers.command {
-            match key {
-                Key::Z if modifiers.shift => out.push(Action::Redo),
-                Key::Z => out.push(Action::Undo),
-                Key::Y => out.push(Action::Redo),
-                Key::N if !repeat => out.push(open(Dialog::NewFilm)),
-                Key::O if !repeat => out.push(open(Dialog::Films)),
-                Key::I if !repeat => self.dialogs.pick_pictures(self.headless, false, out),
-                Key::E if !repeat && !project.frames.is_empty() => out.push(open(Dialog::Export)),
-                Key::D => {
-                    if let Some((from, to)) = engine.picked.or(frame.map(|i| project.held(i))) {
-                        out.push(Action::DuplicateFrames { from, to });
+        let filmed = !project.frames.is_empty();
+        match command {
+            // Where keys are read, and where they are held down.
+            Command::Capture | Command::Flip => {}
+            Command::PlayLastSecond => out.push(if engine.playing() { Action::Stop } else { Action::PlayEnd }),
+            Command::Live => out.push(Action::GotoLive),
+            Command::Retake => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
+            Command::Play => out.push(Action::TogglePlay),
+            Command::StepBack => out.push(Action::Step { by: -1 }),
+            Command::StepForward => out.push(Action::Step { by: 1 }),
+            Command::JumpBack => out.push(Action::Step { by: -10 }),
+            Command::JumpForward => out.push(Action::Step { by: 10 }),
+            Command::First => out.push(Action::Goto { pos: 0 }),
+            Command::Last => out.push(Action::Goto { pos: project.frames.len() }),
+            Command::SetIn | Command::SetOut => {
+                if let (Some(i), Some((a, b))) = (frame, project.play_range()) {
+                    let (first, last) = project.held(i);
+                    let range = if command == Command::SetIn { [first, b.max(last)] } else { [a.min(first), last] };
+                    out.push(Action::SetRange { range: Some(range) });
+                }
+            }
+            Command::Slower | Command::Faster => {
+                let speeds = [4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0, 24.0, 25.0, 30.0];
+                let next = if command == Command::Faster {
+                    speeds.into_iter().find(|s| *s > project.fps + 0.01)
+                } else {
+                    speeds.into_iter().rev().find(|s| *s < project.fps - 0.01)
+                };
+                out.extend(next.map(|fps| Action::SetFps { fps }));
+            }
+            Command::PlayAll => out.push(Action::SetPlayAll { on: !project.play_all }),
+            // What flies past is not what one means.
+            Command::Delete if engine.playing() => out.push(Action::Stop),
+            Command::Delete => out.extend(delete_near(engine)),
+            Command::Duplicate => {
+                if let Some((from, to)) = engine.picked.or(frame.map(|i| project.held(i))) {
+                    out.push(Action::DuplicateFrames { from, to });
+                }
+            }
+            Command::HoldLonger | Command::HoldShorter => {
+                if let Some((first, last)) = project.frame_near(engine.slot()).map(|i| project.held(i)) {
+                    let frames = last - first + 1;
+                    let frames = if command == Command::HoldShorter { frames - 1 } else { frames + 1 };
+                    if frames > 0 {
+                        out.push(Action::Hold { frame: Some(first), frames });
                     }
                 }
-                Key::Comma => out.push(open(Dialog::Settings)),
-                Key::OpenBracket | Key::CloseBracket => {
-                    if let Selected::Overlay(id) = engine.selected
-                        && let Some(row) = project.overlay(id).map(|o| o.row)
-                    {
-                        let to = if key == Key::CloseBracket { row.checked_sub(1) } else { Some(row + 1).filter(|to| *to < project.rows()) };
-                        out.extend(to.map(|to| Action::MoveLayer { row, to }));
-                    }
-                }
-                _ => {}
             }
-            return;
-        }
-        match key {
-            Key::ArrowLeft => out.push(Action::Step { by: if modifiers.shift { -10 } else { -1 } }),
-            Key::ArrowRight => out.push(Action::Step { by: if modifiers.shift { 10 } else { 1 } }),
-            Key::Home => out.push(Action::Goto { pos: 0 }),
-            Key::End => out.push(Action::Goto { pos: project.frames.len() }),
-            Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9 => {
-                let number = key as usize - Key::Num1 as usize;
-                out.extend(project.angle_ids().nth(number).map(|angle| Action::ShowAngle { angle }));
-            }
-            Key::P if !repeat => out.push(Action::TogglePlay),
-            _ if key.name() == engine.settings.last_second_key() => {
-                if !repeat {
-                    out.push(if engine.playing() { Action::Stop } else { Action::PlayEnd });
-                }
-            }
-            Key::W if !repeat => self.timeline.fit(),
-            Key::D if !repeat => out.push(Action::ShowGrid { on: !project.show_grid }),
-            Key::T if !repeat => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
-            Key::M if !repeat => {
+            Command::MoveEarlier => out.extend(moved(engine, false)),
+            Command::MoveLater => out.extend(moved(engine, true)),
+            Command::AddMarker => {
                 if let Some(i) = frame {
                     let first = project.held(i).0;
                     let pinned = project.frames[first].pin.is_some();
@@ -651,75 +684,54 @@ impl App {
                     }
                 }
             }
-            Key::N if !repeat => out.push(Action::NextPin),
-            Key::Z if !repeat => out.push(Action::Ui { ui: UiState { big: !engine.ui.big, ..engine.ui.clone() } }),
-            Key::Escape if self.flip.blinking.is_some() => self.flip.blinking = None,
-            Key::Escape if engine.timer_at.is_some() => out.push(Action::SetTimer { seconds: None }),
-            Key::Escape if engine.ui.big => out.push(Action::Ui { ui: UiState { big: false, ..engine.ui.clone() } }),
-            Key::Escape if engine.retaking() => out.push(Action::KeepOld),
-            Key::K if !repeat => out.push(open(Dialog::Keys)),
-            Key::U => out.push(Action::Undo),
-            Key::X if !repeat && !project.frames.is_empty() => out.push(open(Dialog::Export)),
-            Key::OpenBracket | Key::CloseBracket if !repeat => {
-                let speeds = [4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0, 24.0, 25.0, 30.0];
-                let next = if key == Key::CloseBracket {
-                    speeds.into_iter().find(|s| *s > project.fps + 0.01)
-                } else {
-                    speeds.into_iter().rev().find(|s| *s < project.fps - 0.01)
-                };
-                out.extend(next.map(|fps| Action::SetFps { fps }));
+            Command::NextMarker => out.push(Action::NextPin),
+            Command::SelectTool => out.push(Action::SetTool { tool: Tool::Select }),
+            Command::Pen => out.push(Action::SetTool { tool: Tool::Pen }),
+            Command::Split => out.push(Action::CutOverlay { id: None, at: None }),
+            Command::LayerForward | Command::LayerBackward => {
+                if let Selected::Overlay(id) = engine.selected
+                    && let Some(row) = project.overlay(id).map(|o| o.row)
+                {
+                    let to = if command == Command::LayerForward { row.checked_sub(1) } else { Some(row + 1).filter(|to| *to < project.rows()) };
+                    out.extend(to.map(|to| Action::MoveLayer { row, to }));
+                }
             }
-            Key::Comma => out.extend(moved(engine, false)),
-            Key::Period => out.extend(moved(engine, true)),
-            Key::L if !repeat => out.push(Action::GotoLive),
-            Key::S if !repeat => {
+            Command::Onion => {
                 let onion = Onion { enabled: !project.onion.enabled, ..project.onion };
                 out.push(Action::SetOnion { onion });
             }
-            Key::E if !repeat => out.push(Action::SetEvenBrightness { on: !project.even_brightness }),
-            Key::A if !repeat => out.push(Action::SetPlayAll { on: !project.play_all }),
-            Key::C if !repeat => out.push(Action::CutOverlay { id: None, at: None }),
-            Key::R if !repeat => out.push(Action::ShowOverlays { on: !project.show_overlays }),
-            Key::V => out.push(Action::SetTool { tool: Tool::Select }),
-            Key::B => out.push(Action::SetTool { tool: Tool::Pen }),
-            Key::I | Key::O => {
-                if let (Some(i), Some((a, b))) = (frame, project.play_range()) {
-                    let (first, last) = project.held(i);
-                    let range = if key == Key::I { [first, b.max(last)] } else { [a.min(first), last] };
-                    out.push(Action::SetRange { range: Some(range) });
-                }
+            Command::Grid => out.push(Action::ShowGrid { on: !project.show_grid }),
+            Command::Layers => out.push(Action::ShowOverlays { on: !project.show_overlays }),
+            Command::Deflicker => out.push(Action::SetEvenBrightness { on: !project.even_brightness }),
+            Command::Monitor => out.push(Action::Ui { ui: UiState { big: !engine.ui.big, ..engine.ui.clone() } }),
+            Command::Fit => self.timeline.fit(),
+            Command::SidePanels => out.push(Action::Ui { ui: UiState { inspector: !engine.ui.inspector, ..engine.ui.clone() } }),
+            Command::Undo => out.push(Action::Undo),
+            Command::Redo => out.push(Action::Redo),
+            Command::NewProject => out.push(open(Dialog::NewFilm)),
+            Command::Projects => out.push(open(Dialog::Films)),
+            Command::Import => self.dialogs.pick_pictures(self.headless, false, out),
+            Command::Export => out.extend(filmed.then(|| open(Dialog::Export))),
+            Command::Settings => out.push(open(Dialog::Settings)),
+            Command::ShowShortcuts => out.push(open(Dialog::Keys)),
+            Command::Angle1 | Command::Angle2 | Command::Angle3 | Command::Angle4 | Command::Angle5 | Command::Angle6 | Command::Angle7
+            | Command::Angle8 | Command::Angle9 => {
+                let angle = command.angle().and_then(|n| project.angle_ids().nth(n));
+                out.extend(angle.map(|angle| Action::ShowAngle { angle }));
             }
-            Key::Plus | Key::Equals | Key::Minus => {
-                if let Some((first, last)) = project.frame_near(engine.slot()).map(|i| project.held(i)) {
-                    let frames = last - first + 1;
-                    let frames = if key == Key::Minus { frames - 1 } else { frames + 1 };
-                    if frames > 0 {
-                        out.push(Action::Hold { frame: Some(first), frames });
-                    }
-                }
-            }
-            Key::Escape => {
-                out.extend(engine.notices.iter().filter(|n| n.path.is_some()).map(|n| Action::Dismiss { id: n.id }));
-                out.push(Action::SelectFrames { range: None });
-                out.push(Action::Select { item: Selected::None });
-            }
-            // What flies past is not what one means.
-            Key::Delete | Key::Backspace if engine.playing() => out.push(Action::Stop),
-            Key::Delete | Key::Backspace if !repeat => out.extend(delete_near(engine)),
-            _ => {}
         }
     }
 }
 
 /// What to say when a key has switched something that is easy to miss.
-fn switched(action: &Action) -> Option<String> {
-    let onoff = |what: &str, on: bool, key: &str| Some(format!("{what} {} ({key})", if on { "on" } else { "off" }));
+fn switched(action: &Action, keys: &Shortcuts) -> Option<String> {
+    let onoff = |what: &str, on: bool, command| Some(keys.hint(&format!("{what} {}", if on { "on" } else { "off" }), command));
     match action {
-        Action::SetOnion { onion } => onoff("Onion skinning", onion.enabled, "S"),
-        Action::SetEvenBrightness { on } => onoff("Deflicker", *on, "E"),
-        Action::ShowGrid { on } => onoff("Grid", *on, "D"),
-        Action::ShowOverlays { on } => onoff("Layers", *on, "R"),
-        Action::SetPlayAll { on } => Some(if *on { "Playing all layers (A)" } else { "Playing film only (A)" }.into()),
+        Action::SetOnion { onion } => onoff("Onion skinning", onion.enabled, Command::Onion),
+        Action::SetEvenBrightness { on } => onoff("Deflicker", *on, Command::Deflicker),
+        Action::ShowGrid { on } => onoff("Grid", *on, Command::Grid),
+        Action::ShowOverlays { on } => onoff("Layers", *on, Command::Layers),
+        Action::SetPlayAll { on } => Some(keys.hint(if *on { "Playing all layers" } else { "Playing film only" }, Command::PlayAll)),
         Action::SetFps { fps } => Some(format!("{fps} fps")),
         Action::SetRange { range: Some([a, b]) } => Some(format!("In {}, out {}", a + 1, b + 1)),
         _ => None,
@@ -776,40 +788,40 @@ impl eframe::App for App {
 
 fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, headless: bool, out: &mut Actions) {
     ui.set_min_width(230.0);
-    let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
-    let item = |ui: &mut Ui, text: &str, key: &str| {
+    let item = |ui: &mut Ui, text: &str, command: Option<Command>| {
+        let key = command.map(|c| engine.key(c)).unwrap_or_default();
         let button = Button::new(text);
-        let button = if key.is_empty() { button } else { button.shortcut_text(format!("{command}{key}")) };
+        let button = if key.is_empty() { button } else { button.shortcut_text(key) };
         ui.add(button).clicked()
     };
     let open = |dialog| Action::Ui { ui: UiState { dialog: Some(dialog), ..engine.ui.clone() } };
-    if item(ui, "New project…", "N") {
+    if item(ui, "New project…", Some(Command::NewProject)) {
         out.push(open(Dialog::NewFilm));
     }
-    if item(ui, "Projects…", "O") {
+    if item(ui, "Projects…", Some(Command::Projects)) {
         out.push(open(Dialog::Films));
     }
     ui.separator();
-    if item(ui, "Rename…", "") {
+    if item(ui, "Rename…", None) {
         dialogs.rename(&engine.project.name);
     }
-    if item(ui, "Duplicate project…", "") {
+    if item(ui, "Duplicate project…", None) {
         dialogs.save_as(headless, &engine.project.name, out);
     }
-    if engine.dir.exists() && item(ui, "Show project folder", "") {
+    if engine.dir.exists() && item(ui, "Show project folder", None) {
         reveal(&engine.dir);
     }
     ui.separator();
-    if item(ui, "Import images…", "I") {
+    if item(ui, "Import images…", Some(Command::Import)) {
         dialogs.pick_pictures(headless, false, out);
     }
-    if item(ui, "Import image sequence folder…", "") {
+    if item(ui, "Import image sequence folder…", None) {
         dialogs.pick_pictures(headless, true, out);
     }
-    if engine.dir.exists() && item(ui, "Deleted frames…", "") {
+    if engine.dir.exists() && item(ui, "Deleted frames…", None) {
         out.push(open(Dialog::TakenOut));
     }
-    if ui.add_enabled_ui(!engine.project.frames.is_empty(), |ui| item(ui, "Export…", "E")).inner {
+    if ui.add_enabled_ui(!engine.project.frames.is_empty(), |ui| item(ui, "Export…", Some(Command::Export))).inner {
         out.push(open(Dialog::Export));
     }
     ui.separator();

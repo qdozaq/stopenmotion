@@ -6,6 +6,7 @@ use super::flow::Flow;
 use crate::action::{Action, Selected};
 use crate::engine::{Engine, count};
 use crate::panels::Pane;
+use crate::shortcuts::Command;
 use eframe::egui::{
     self, Align, Color32, CursorIcon, DragValue, Id, Layout, Rect, RichText, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -110,7 +111,9 @@ fn pins(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
     let pinned: Vec<usize> = (0..project.frames.len()).filter(|i| project.frames[*i].pin.is_some()).collect();
     if pinned.is_empty() {
-        f.add(|ui| ui.weak("No markers. M adds one to the current frame."));
+        let key = engine.key(Command::AddMarker);
+        let text = if key.is_empty() { "No markers".to_owned() } else { format!("No markers. {key} adds one to the current frame.") };
+        f.add(|ui| ui.weak(text));
     }
     for i in pinned {
         let note = project.frames[i].pin.as_deref().unwrap_or_default();
@@ -210,7 +213,7 @@ fn picture(f: &mut Flow, engine: &Engine, out: &mut Actions) {
         let size = vec2(LABEL, ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_width(LABEL);
-            if ui.checkbox(&mut on, "Grid").on_hover_text("Composition grid. Not exported. (D)").changed() {
+            if ui.checkbox(&mut on, "Grid").on_hover_text(engine.hint("Composition grid. Not exported.", Command::Grid)).changed() {
                 out.push(Action::ShowGrid { on });
             }
         });
@@ -339,10 +342,11 @@ fn brightness(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     f.add(|ui| ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::left_to_right(Align::Center), |ui| {
         if ui
             .checkbox(&mut on, "Deflicker")
-            .on_hover_text(
+            .on_hover_text(engine.hint(
                 "Evens out exposure flicker in playback and export. Keeps fades and cuts; source files are \
-                 not changed. (E)",
-            )
+                 not changed.",
+                Command::Deflicker,
+            ))
             .changed()
         {
             out.push(Action::SetEvenBrightness { on });
@@ -627,7 +631,7 @@ fn timing_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay, out: &mut Actio
 fn split(f: &mut Flow, engine: &Engine, o: &Overlay, out: &mut Actions) {
     let time = engine.project.time_of(engine.slot());
     let inside = o.end(engine.project.fps).is_none_or(|end| (time as i64) < end) && time as i64 > o.start;
-    let cut = egui::Button::new(format!("{}  Split at frame {}", icon::SCISSORS, time + 1)).shortcut_text("C");
+    let cut = egui::Button::new(format!("{}  Split at frame {}", icon::SCISSORS, time + 1)).shortcut_text(engine.key(Command::Split));
     let clicked = f.add(|ui| {
         ui.add_enabled(inside, cut)
         .on_hover_text("Splits the clip before the current frame")
