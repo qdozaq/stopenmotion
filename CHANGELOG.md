@@ -2,6 +2,42 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, fifth round: safe hands
+
+Twelve test users tried the app again, eight for the second time. All eight said they would use it tomorrow; two found a way to lose a picture. That came first.
+
+### Fixed
+
+- **"Take again" can no longer lose a picture.** The old one used to leave the film until the new one was taken. Deleting, undoing or quitting in between could lose it, and one way crashed the app. Now it stays in the film until the new one has taken its place, together with its pin and hold. Delete, U and Esc all keep the old one.
+- Undo from an old message could take back the wrong thing.
+- Deleting a title moved nothing back, so sound came too late. A title added to an empty film ended up behind it.
+- Two exports at the same time could overwrite each other. Long GIFs used too much memory.
+- A path or subtitle that was still selected was deleted instead of the last picture. The button now says what the key will delete.
+- With Enter as the key for pictures, "Last second" had no key. It moves to Space.
+- Dialogs grew for a moment when they opened.
+- Names and titles in Arabic, Hebrew, Korean, Chinese, Hindi and Thai show in every field and list.
+
+### New
+
+- **Simple view** (in Settings): the picture and four large buttons, for small children and for visitors at a table. Other keys do nothing, hammering takes one picture, and only holding a lock for two seconds leads out.
+- **The word being said**, and the next one, in large type under the picture, to shape a mouth by.
+- **The whole film in the timeline (W)**, also after adding a title.
+- Several pictures deleted in a row come back with one Undo.
+- "Change all" next to "Each is up", to slow down a film that is already there.
+- Subtitles are typed one below the other, keep whole sentences together and end with the voice.
+- Drag in the picture to choose which part an upright or square film shows.
+- Settings for new films, so that every group or family starts the same.
+- The timer counts down in the picture.
+
+### Changed
+
+- Words stay on buttons at every text size.
+- Upright and square films are exported at 1080 pixels; GIFs at 480.
+- A film without a name goes by its title. Its card on the shelf shows a picture, not the black title.
+- Words over the pictures, and the first sound, go with the whole film unless you say otherwise.
+- Moving a film to the Trash asks first.
+- After a picture it says what happened: "Taken", "Replaced, frame 9 has the new picture", "Deleted". In the big view the line turns green.
+
 ## 29 December, fourth round: a second pair of eyes
 
 ### New

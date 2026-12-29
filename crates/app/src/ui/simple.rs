@@ -61,7 +61,8 @@ impl Simple {
     pub fn bar(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let line = Frame::new().fill(big_color(engine)).inner_margin(Margin::symmetric(20, 10));
         Panel::bottom("simple").frame(line).exact_size(HEIGHT).resizable(false).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            let line = vec2(ui.available_width(), 46.0);
+            ui.allocate_ui_with_layout(line, Layout::left_to_right(Align::Center), |ui| {
                 headline(ui, engine, 1.7, out);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.leave(ui, engine, out);

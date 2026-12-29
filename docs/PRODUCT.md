@@ -34,6 +34,15 @@ Eight people tested the app. They are not real: each was an AI agent playing one
 | [Ji-woo, 29](research/round-1/ji-woo.md), Busan, ceramics shop | a vertical 5 second loop with music | no shapes, no GIF, no music in the film |
 | [Ingrid, 58](research/round-1/ingrid.md), Tromsø, sand animation | working for days, two metres from the screen | could not read anything from there, nor hear whether a picture was taken |
 
+In a second round these eight came back, and four more joined them:
+
+| Who | Wanted | What stopped them |
+| --- | --- | --- |
+| [Amina, 15](research/round-2/amina.md), Berlin | an upright film with an Arabic title | her own title was unreadable in the app's fields |
+| [Bernd, 44, and Lea, 5](research/round-2/bernd-and-lea.md), Hamburg | a film before dinner | Lea's hands on every key |
+| [Sam, 31](research/round-2/sam.md), Seattle, Deaf | to animate a voice he cannot hear | the timer only clicked; Delete removed a subtitle |
+| [Thandiwe, 27](research/round-2/thandiwe.md), Johannesburg, museum | a new family every ten minutes | visitors could reach everything |
+
 Also read: [what other apps do](research/other-apps.md) and [how animators really work](research/how-animators-work.md).
 
 ## Decisions
@@ -48,13 +57,15 @@ Also read: [what other apps do](research/other-apps.md) and [how animators reall
 - **Developer tools moved into Settings.**
 - **A title is a picture made of words,** not a special object. What works on pictures works on it.
 - **Few colours and typefaces for text,** chosen to work together, instead of a colour picker and a font list.
-- **The app may notice, never nag.** A false alarm is worse than a missed one, so it needs to be sure for almost a second before it says that the camera moved, and about two before it mentions the light. It says it in one line, without a sound or a window. In 36,000 drawn scenes that should have stayed silent it spoke up in 0.2%. It has not seen a real set yet.
+- **The app may notice, never nag.** A false alarm is worse than a missed one, so it needs to be sure for almost a second before it says that the camera moved, and about two before it mentions the light. It says it in one line, without a sound or a window. In 36,000 drawn scenes that should have stayed silent it spoke up in 0.16%. It has not seen a real set yet.
+- **A picture never leaves the film before its replacement is there.** The first version of "Take again" broke rule 2, and testers found it within minutes.
+- **The simple view is a different door, not a different app.** Same film, same files, four buttons. Hiding things one by one would have made the normal view worse for everyone.
+- **The button names what the key does.** Where Delete could mean two things, the label changes with it.
 - **Blinking is slow and starts by hand.** Fast flicker can hurt people. (Ingrid's idea.)
 
 ## Ideas kept for later
 
-- Subtitles from the words the app already hears (Luana).
-- A film ticket: a small picture, name and number to copy into an exercise book (Wanjiru).
+- A cover picture for a film that is not in the film, such as a family holding up a number (Thandiwe). A film ticket: a small picture, name and number to copy into an exercise book (Wanjiru).
 - Name a film by holding the puppet up to the camera (Kofi).
 - Several shapes from one export (Ji-woo).
 - The interface in other languages (Luana, Marguerite).

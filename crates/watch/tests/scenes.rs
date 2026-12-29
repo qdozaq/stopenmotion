@@ -1,5 +1,6 @@
 //! Compares hundreds of drawn pictures and counts false alarms and misses. To see the table, with
 //! more rounds or others: `ROUNDS=400 SEED=2 cargo test --release --test scenes -- --nocapture`
+//! `ONLY=arm` plays only what has that in its name.
 
 mod scene;
 
@@ -8,7 +9,8 @@ use std::f32::consts::TAU;
 use stopenmotion_watch::{Change, Look, Note, compare};
 
 const SIZES: [(u32, u32); 5] = [(1280, 720), (1920, 1080), (640, 480), (1000, 750), (424, 240)];
-const SETS: [Set; 5] = [Set::Textured, Set::Sparse, Set::Plain, Set::Stripes, Set::Bricks];
+const SETS: [Set; 6] =
+    [Set::Textured, Set::Sparse, Set::Plain, Set::Stripes, Set::Bricks, Set::Studio];
 
 /// Sets up a round: what is before, and what is now.
 type Setup = fn(&mut Dice, &mut Scene, &mut Scene);
@@ -52,6 +54,11 @@ fn brighter(d: &mut Dice, from: f32, to: f32) -> f32 {
 fn lamp(d: &mut Dice, scene: &mut Scene, soft: f32) {
     let at = (scene.wide * d.range(0.4, 0.6), d.range(0.4, 0.6));
     scene.light.part = Some((brighter(d, 0.18, 0.4), at, d.range(0.0, TAU), soft));
+    if d.chance(0.5) {
+        // Lamps are warmer or cooler than the day.
+        let warm = d.range(-0.12, 0.12);
+        scene.light.part_tint = (1.0 + warm, 1.0 - warm);
+    }
 }
 
 fn arm(d: &mut Dice, scene: &mut Scene, edge: u64) {
@@ -139,6 +146,19 @@ const CASES: &[(&str, Option<Note>, &[Note], Setup)] = &[
         let edge = d.roll() % 4;
         arm(d, a, edge);
     }),
+    ("white balance drifts", None, QUIET, |d, a, b| {
+        puppet(d, a, b, 0.02, 0.35);
+        moves(d, &mut b.things[0]);
+        b.light.tint = (brighter(d, 0.02, 0.1), brighter(d, 0.02, 0.1));
+    }),
+    ("arm-shaped puppet moves", None, QUIET, |d, a, b| {
+        puppet(d, a, b, 0.04, 0.35);
+        let long = Thing { size: (d.range(0.2, 0.32), d.range(0.07, 0.11)), ..a.things[0] };
+        a.things[0] = Thing { at: (a.wide / 2.0, 0.5), ..long };
+        b.things[0] = a.things[0];
+        moves(d, &mut b.things[0]);
+        b.things[0].angle += d.range(-0.3, 0.3);
+    }),
     ("light drifts up to 4 %", None, QUIET, |d, a, b| {
         puppet(d, a, b, 0.02, 0.35);
         b.light.all *= brighter(d, 0.0, 0.02);
@@ -197,6 +217,18 @@ const CASES: &[(&str, Option<Note>, &[Note], Setup)] = &[
         let edge = d.roll() % 4;
         arm(d, b, edge);
     }),
+    ("arm of the same grey", Some(Note::Intruder), NOT_MOVED, |d, _, b| {
+        let edge = d.roll() % 4;
+        arm(d, b, edge);
+        b.hide_arm();
+    }),
+    ("same grey, at a puppet", Some(Note::Intruder), NOT_MOVED, |d, a, b| {
+        puppet(d, a, b, 0.02, 0.2);
+        moves(d, &mut b.things[0]);
+        let edge = d.roll() % 4;
+        arm(d, b, edge);
+        b.hide_arm();
+    }),
 ];
 
 /// How often each must be noticed at least, in % over all kinds of sets.
@@ -211,11 +243,13 @@ const LEAST_RIGHT: &[(&str, f32)] = &[
     ("light, puppet moves", 70.0),
     ("lamp on half, soft", 85.0),
     ("shadow on half, sharp", 75.0),
-    ("arm from the left", 45.0),
-    ("arm from above", 50.0),
-    ("arm from the right", 45.0),
-    ("arm from below", 45.0),
-    ("arm at a puppet", 25.0),
+    ("arm from the left", 70.0),
+    ("arm from above", 85.0),
+    ("arm from the right", 70.0),
+    ("arm from below", 80.0),
+    ("arm at a puppet", 70.0),
+    ("arm of the same grey", 70.0),
+    ("same grey, at a puppet", 60.0),
 ];
 
 struct Round {
@@ -225,6 +259,8 @@ struct Round {
     /// How far everything really moved, in shares of the width, and how the light really changed.
     bump: (f32, f32),
     light: f32,
+    /// Whether nearly all of the arm has another colour than what is behind it.
+    stands_out: bool,
 }
 
 /// One round: draws both pictures as a webcam would show them, and compares.
@@ -235,13 +271,17 @@ fn round(seed: u64, set: Set, setup: Setup) -> Round {
     let mut now = before.clone();
     setup(&mut d, &mut before, &mut now);
     // Exposure and white balance never stay quite the same.
-    let tint = (d.range(0.985, 1.015), d.range(0.985, 1.015));
+    let far = if d.chance(0.3) { 0.06 } else { 0.015 };
+    let (red, blue) = now.light.tint;
+    let tint = (red * d.range(1.0 - far, 1.0 + far), blue * d.range(1.0 - far, 1.0 + far));
     now.light = Light { all: now.light.all * d.range(0.98, 1.02), tint, ..now.light };
     let noise = d.range(2.0, 6.0);
     let a = Look::of(w, h, 4, &before.draw(w, h, noise, &mut d));
     let b = Look::of(w, h, 4, &now.draw(w, h, noise, &mut d));
     let bump = (now.bump.0 / now.wide, now.bump.1 / now.wide);
-    Round { set, change: compare(&a, &b), seed, bump, light: now.light.all / before.light.all - 1.0 }
+    let stands_out = now.arm.is_some() && now.arm_stands_out(&before) > 0.9;
+    let light = now.light.all / before.light.all - 1.0;
+    Round { set, change: compare(&a, &b), seed, bump, light, stands_out }
 }
 
 /// Plays rounds with a set of each kind, on all processors.
@@ -275,8 +315,11 @@ fn false_alarms_and_misses() {
     println!("Per kind of set: % right / % false alarms, {count} rounds each");
     println!("{:26}{}", "", SETS.map(|s| format!("{:>14}", format!("{s:?}"))).concat());
     let (mut alarms, mut quiet, mut missed) = (0, 0, Vec::new());
-    let (mut moves_off, mut lights_off) = (Vec::new(), Vec::new());
+    let (mut moves_off, mut lights_off, mut arms) = (Vec::new(), Vec::new(), Vec::new());
     for (case, &(name, right, wrong, setup)) in CASES.iter().enumerate() {
+        if !std::env::var("ONLY").map_or(true, |only| name.contains(&only)) {
+            continue;
+        }
         let rounds = play(count, seed * 1000 + case as u64, setup);
         let is_wrong = |r: &Round| r.change.note().is_some_and(|n| wrong.contains(&n));
         let share = |of: &dyn Fn(&Round) -> bool, is: &dyn Fn(&Round) -> bool| {
@@ -289,6 +332,14 @@ fn false_alarms_and_misses() {
             format!("{:>7.1} /{:>5.1}", share(&of, &is_right), share(&of, &is_wrong))
         });
         println!("{name:26}{}", row.concat());
+        if right == Some(Note::Intruder) {
+            let row = SETS.map(|set| {
+                let share = share(&|r: &Round| r.set == set && r.stands_out, &is_right);
+                format!("{share:>7.1}       ")
+            });
+            println!("  where it stands out     {}", row.concat());
+            arms.extend(rounds.iter().filter(|r| r.stands_out).map(is_right));
+        }
         for r in rounds.iter().filter(|r| is_wrong(r)) {
             println!("  false alarm: {:?} {:#x} {:?}", r.set, r.seed, r.change);
         }
@@ -317,10 +368,13 @@ fn false_alarms_and_misses() {
         }
     }
     println!("{alarms} false alarms in {quiet} rounds that should be quiet");
+    let noticed = 100.0 * arms.iter().filter(|a| **a).count() as f32 / arms.len() as f32;
+    println!("{noticed:.1} % of {} arms that stand out are noticed", arms.len());
     let of = |v: &Vec<f32>| [0.5, 0.95, 1.0].map(|s| at_share(v.clone(), s) * 100.0);
     println!("Movement of textured sets is off by {:.3?} % of the width (middle, 95 %, worst)", of(&moves_off));
     println!("Light is off by {:.1?} % (middle, 95 %, worst)", of(&lights_off));
-    assert!(alarms * 100 <= quiet, "{alarms} false alarms in {quiet}");
+    assert!(alarms * 200 <= quiet, "{alarms} false alarms in {quiet}");
+    assert!(arms.is_empty() || noticed > 80.0, "{noticed} % of arms");
     assert!(missed.is_empty(), "{missed:?}");
     assert!(at_share(moves_off, 0.95) < 0.001);
     assert!(at_share(lights_off, 0.95) < 0.05);

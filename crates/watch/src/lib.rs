@@ -19,6 +19,8 @@ const CORNER: f32 = 0.27;
 const SPAN: f32 = 0.87;
 /// Light that changed less than this is not worth a note. Webcams drift by 0.02 on their own.
 pub const NOTE_LIGHT: f32 = 0.07;
+/// Colours that differ by more than this much, and this share of the brightness, are not the same.
+const TONE: (f32, f32) = (6.0, 0.04);
 /// An intruder covers at least and at most this share of the picture. More is another scene.
 pub const INTRUDER_SHARE: std::ops::RangeInclusive<f32> = 0.05..=0.6;
 
@@ -27,9 +29,12 @@ pub const INTRUDER_SHARE: std::ops::RangeInclusive<f32> = 0.05..=0.6;
 pub struct Look {
     /// Size of the picture it was made from. Only looks at pictures of the same size compare.
     size: (u32, u32),
-    fine: Grey,
+    /// Grey.
+    fine: Plane,
     /// Half the size of `fine`, to search for movement quickly.
-    half: Grey,
+    half: Plane,
+    /// Red, green and blue at a third of the size of `fine`, to tell a hand from wood as bright.
+    colour: [Plane; 3],
 }
 
 /// What changed from one picture to the next.
@@ -78,12 +83,19 @@ impl Look {
     pub fn of(width: u32, height: u32, channels: usize, pixels: &[u8]) -> Look {
         let (w, h) = (width as usize, height as usize);
         let fits = w.checked_mul(h).and_then(|n| n.checked_mul(channels)) == Some(pixels.len());
-        let fine = match channels {
-            3 if fits => Grey::shrunk::<3>(w, h, pixels),
-            4 if fits => Grey::shrunk::<4>(w, h, pixels),
-            _ => Grey::default(),
+        let (fine, colour) = match channels {
+            3 if fits => shrunk::<3>(w, h, pixels),
+            4 if fits => shrunk::<4>(w, h, pixels),
+            _ => Default::default(),
         };
-        Look { size: (width, height), half: fine.halved(), fine }
+        Look { size: (width, height), half: fine.halved(), fine, colour }
+    }
+
+    /// What it would be without a movement of (x, y) pixels of `fine`, which is `fine` then.
+    fn moved_back(&self, (x, y): (f32, f32), fine: Plane) -> Look {
+        let coarse = (x / COARSE as f32, y / COARSE as f32);
+        let colour = self.colour.each_ref().map(|c| c.moved_back(coarse));
+        Look { size: self.size, fine, half: Plane::default(), colour }
     }
 }
 
@@ -93,48 +105,70 @@ pub fn compare(before: &Look, now: &Look) -> Change {
         return Change::default();
     }
     let moved = movement(before, now);
-    let shift = moved.unwrap_or_default();
+    let shift = moved.as_ref().map(|m| m.0);
     let mut cells = match moved {
-        Some(shift) => Cells::of(&before.fine, &now.fine.moved_back(shift), shift),
-        None => Cells::of(&before.fine, &now.fine, shift),
+        Some((shift, fine)) => Cells::of(before, &now.moved_back(shift, fine), shift),
+        None => Cells::of(before, now, (0.0, 0.0)),
     };
     let width = before.fine.width as f32;
     let (light, different, intruder) = cells.judge();
-    Change { moved: moved.map(|(x, y)| (x / width, y / width)), light, different, intruder }
+    Change { moved: shift.map(|(x, y)| (x / width, y / width)), light, different, intruder }
 }
 
+/// Grey or one colour of a picture.
 #[derive(Clone, Default)]
-struct Grey {
+struct Plane {
     width: usize,
     height: usize,
     px: Vec<i16>,
 }
 
-impl Grey {
-    /// Every pixel is the average of a square of whole pixels, so that all get the same sharpness.
-    fn shrunk<const N: usize>(w: usize, h: usize, pixels: &[u8]) -> Grey {
-        let side = w.max(h).div_ceil(LOOK_SIZE).max(1);
-        let (width, height) = (w / side, h / side);
-        if width == 0 || height == 0 {
-            return Grey::default();
-        }
-        let mut px = Vec::with_capacity(width * height);
-        let mut columns = vec![0u32; width * side];
-        let scale = LEVEL / (256 * side * side) as f32;
-        for rows in pixels.chunks_exact(w * N * side) {
-            columns.fill(0);
-            for row in rows.chunks_exact(w * N) {
-                for (sum, p) in columns.iter_mut().zip(row.as_chunks::<N>().0) {
-                    *sum += 77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32;
-                }
-            }
-            let sums = columns.chunks_exact(side).map(|c| c.iter().sum::<u32>());
-            px.extend(sums.map(|sum| (sum as f32 * scale + 0.5) as i16));
-        }
-        Grey { width, height, px }
-    }
+/// Pixels of `fine` along the side of one of `colour`.
+const COARSE: usize = 3;
 
-    fn halved(&self) -> Grey {
+/// The grey copy and the coarser colours. Every pixel is the average of a square of whole pixels, so
+/// that all get the same sharpness.
+fn shrunk<const N: usize>(w: usize, h: usize, pixels: &[u8]) -> (Plane, [Plane; 3]) {
+    let side = w.max(h).div_ceil(LOOK_SIZE).max(1);
+    let (width, height) = (w / side, h / side);
+    if width == 0 || height == 0 {
+        return Default::default();
+    }
+    let mut fine = Plane { width, height, px: Vec::with_capacity(width * height) };
+    let coarse = (width / COARSE, height / COARSE);
+    let empty = || vec![0u32; coarse.0 * coarse.1];
+    let mut totals = [empty(), empty(), empty()];
+    let mut columns = vec![[0u32; 3]; width * side];
+    let scale = LEVEL / (256 * side * side) as f32;
+    for (y, rows) in pixels.chunks_exact(w * N * side).enumerate() {
+        columns.fill([0; 3]);
+        for row in rows.chunks_exact(w * N) {
+            for (sum, p) in columns.iter_mut().zip(row.as_chunks::<N>().0) {
+                *sum = [sum[0] + p[0] as u32, sum[1] + p[1] as u32, sum[2] + p[2] as u32];
+            }
+        }
+        for (x, square) in columns.chunks_exact(side).enumerate() {
+            let [r, g, b] = square.iter().fold([0; 3], |s, c| [s[0] + c[0], s[1] + c[1], s[2] + c[2]]);
+            fine.px.push(((77 * r + 150 * g + 29 * b) as f32 * scale + 0.5) as i16);
+            let at = (x / COARSE, y / COARSE);
+            if at.0 < coarse.0 && at.1 < coarse.1 {
+                let at = at.1 * coarse.0 + at.0;
+                totals[0][at] += r;
+                totals[1][at] += g;
+                totals[2][at] += b;
+            }
+        }
+    }
+    let scale = LEVEL / (side * side * COARSE * COARSE) as f32;
+    let colour = totals.map(|sums| {
+        let px = sums.iter().map(|sum| (*sum as f32 * scale + 0.5) as i16).collect();
+        Plane { width: coarse.0, height: coarse.1, px }
+    });
+    (fine, colour)
+}
+
+impl Plane {
+    fn halved(&self) -> Plane {
         let (width, height) = (self.width / 2, self.height / 2);
         let px = (0..width * height)
             .map(|i| {
@@ -143,15 +177,16 @@ impl Grey {
                 (self.px[at] + self.px[at + 1] + self.px[below] + self.px[below + 1] + 2) / 4
             })
             .collect();
-        Grey { width, height, px }
+        Plane { width, height, px }
     }
 
     /// The picture with a movement of (x, y) pixels undone. At the edges it repeats the last pixel.
-    fn moved_back(&self, (x, y): (f32, f32)) -> Grey {
+    fn moved_back(&self, (x, y): (f32, f32)) -> Plane {
         let (left, top) = (x.floor(), y.floor());
         let (fx, fy) = (x - left, y - top);
         let weights = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
-        let inside = |at: usize, by: f32, size: usize| (at as i32 + by as i32).clamp(0, size as i32 - 1) as usize;
+        let inside =
+            |at: usize, by: f32, size: usize| (at as i32 + by as i32).clamp(0, size as i32 - 1) as usize;
         let mut px = Vec::with_capacity(self.px.len());
         for row in 0..self.height {
             let upper = &self.px[inside(row, top, self.height) * self.width..][..self.width];
@@ -163,7 +198,7 @@ impl Grey {
                 (sum + 0.5) as i16
             }));
         }
-        Grey { px, ..*self }
+        Plane { px, ..*self }
     }
 }
 
@@ -178,7 +213,7 @@ struct Match {
 
 impl Match {
     /// Squares of up to 30 pixels, or the sums overflow.
-    fn of(a: &Grey, a_at: (usize, usize), b: &Grey, b_at: (usize, usize), side: usize) -> Match {
+    fn of(a: &Plane, a_at: (usize, usize), b: &Plane, b_at: (usize, usize), side: usize) -> Match {
         let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0i32, 0i32, 0i32, 0i32, 0i32);
         for row in 0..side {
             let a = &a.px[(a_at.1 + row) * a.width + a_at.0..][..side];
@@ -210,8 +245,8 @@ impl Match {
     }
 }
 
-/// How far the whole picture moved, in pixels of `fine`.
-fn movement(before: &Look, now: &Look) -> Option<(f32, f32)> {
+/// How far the whole picture moved, in pixels of `fine`, and `fine` with that undone.
+fn movement(before: &Look, now: &Look) -> Option<((f32, f32), Plane)> {
     let long = before.half.width.max(before.half.height);
     let (side, reach) = (long / 16, long / 30);
     if side < 4 {
@@ -229,11 +264,11 @@ fn movement(before: &Look, now: &Look) -> Option<(f32, f32)> {
         return None;
     }
     let back = now.fine.moved_back(shift);
-    agreed(&before.fine, &now.fine, &back, &tiles, side).then_some(shift)
+    agreed(&before.fine, &now.fine, &back, &tiles, side).then_some((shift, back))
 }
 
 /// Corners of squares that cover the picture, far enough from its edges to look `reach` around.
-fn tiles(of: &Grey, side: usize, reach: usize) -> Vec<(usize, usize)> {
+fn tiles(of: &Plane, side: usize, reach: usize) -> Vec<(usize, usize)> {
     let along = |size: usize| {
         let room = size.saturating_sub(2 * reach);
         let count = room / side;
@@ -244,8 +279,8 @@ fn tiles(of: &Grey, side: usize, reach: usize) -> Vec<(usize, usize)> {
 
 /// The shift within `reach` of `around` that explains most tiles, whole and with its fraction.
 fn best_shift(
-    a: &Grey,
-    b: &Grey,
+    a: &Plane,
+    b: &Plane,
     tiles: &[(usize, usize)],
     side: usize,
     around: (i32, i32),
@@ -283,7 +318,7 @@ fn best_shift(
 
 /// Whether nearly everything that shows movement moved along, in all parts of the picture. `back`
 /// is `now` with the movement undone.
-fn agreed(before: &Grey, now: &Grey, back: &Grey, tiles: &[(usize, usize)], side: usize) -> bool {
+fn agreed(before: &Plane, now: &Plane, back: &Plane, tiles: &[(usize, usize)], side: usize) -> bool {
     let fits: Vec<(Match, Match)> =
         tiles.iter().map(|&t| (Match::of(before, t, now, t, side), Match::of(before, t, back, t, side))).collect();
     let mut left: Vec<f32> = fits.iter().map(|(stay, go)| stay.misfit().min(go.misfit())).collect();
@@ -318,28 +353,64 @@ fn agreed(before: &Grey, now: &Grey, back: &Grey, tiles: &[(usize, usize)], side
     everywhere && still * 10 < moved && other < moved
 }
 
-/// Side of a cell in pixels. The picture is judged cell by cell.
-const CELL: usize = 6;
+/// Side of a cell in pixels of `fine`. The picture is judged cell by cell.
+const CELL: usize = 2 * COARSE;
 
 /// The part of the picture that both looks show, in cells.
 struct Cells {
     width: usize,
     height: usize,
     cells: Vec<Match>,
+    /// The colour of each cell before and now, in levels.
+    colours: Vec<(Rgb, Rgb)>,
+}
+
+type Rgb = [f32; 3];
+
+fn dot(a: Rgb, b: Rgb) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn minus(a: Rgb, b: Rgb) -> Rgb {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// How far apart two colours are in levels, however bright each is.
+fn tone_between(a: Rgb, b: Rgb) -> f32 {
+    let along = dot(a, b) / dot(a, a).max(1.0);
+    let off = minus(b, a.map(|c| c * along));
+    dot(off, off).sqrt()
 }
 
 impl Cells {
-    fn of(before: &Grey, back: &Grey, (x, y): (f32, f32)) -> Cells {
+    fn of(before: &Look, back: &Look, (x, y): (f32, f32)) -> Cells {
         // What a movement brought into view was not there before.
         let along = |size: usize, by: f32| {
-            let first = (-by).max(0.0).ceil() as usize;
-            let last = size.saturating_sub(by.max(0.0).ceil() as usize);
-            (first, last.saturating_sub(first) / CELL)
+            let first = ((-by).max(0.0) / CELL as f32).ceil() as usize;
+            let last = size.saturating_sub(by.max(0.0).ceil() as usize) / CELL;
+            (first, last.saturating_sub(first))
         };
-        let ((left, width), (top, height)) = (along(before.width, x), along(before.height, y));
-        let place = |i: usize| (left + i % width * CELL, top + i / width * CELL);
-        let cells = (0..width * height).map(|i| Match::of(before, place(i), back, place(i), CELL)).collect();
-        Cells { width, height, cells }
+        let (a, b) = (&before.fine, &back.fine);
+        let ((left, width), (top, height)) = (along(a.width, x), along(a.height, y));
+        let places = || (0..width * height).map(|i| (left + i % width, top + i / width));
+        let grey = |(x, y)| Match::of(a, (x * CELL, y * CELL), b, (x * CELL, y * CELL), CELL);
+        let mean = |plane: &Plane, (x, y): (usize, usize)| {
+            let at = 2 * y * plane.width + 2 * x;
+            let below = at + plane.width;
+            let sum: i16 = [at, at + 1, below, below + 1].iter().map(|&i| plane.px[i]).sum();
+            sum as f32 / (4.0 * LEVEL)
+        };
+        let colour = |look: &Look, at| look.colour.each_ref().map(|plane| mean(plane, at));
+        let colours = places().map(|at| (colour(before, at), colour(back, at))).collect();
+        Cells { width, height, cells: places().map(grey).collect(), colours }
+    }
+
+    /// What most of the picture was multiplied by, as a logarithm. 0 if there is no such thing.
+    fn common(&self, ratios: impl Iterator<Item = f32>) -> f32 {
+        let mut ratios: Vec<f32> = ratios.collect();
+        let middle = median(&mut ratios);
+        let near = ratios.iter().filter(|r| (*r - middle).abs() < 0.04 + 0.25 * middle.abs()).count();
+        if near as f32 >= 0.4 * self.cells.len() as f32 { middle } else { 0.0 }
     }
 
     /// The light, the share that is different, and whether that is an intruder.
@@ -347,34 +418,35 @@ impl Cells {
         let all = self.cells.len() as f32;
         // Near black there is only noise, and white has lost how bright it was.
         let usable = |v: f32| (10.0..=245.0).contains(&v);
-        let ratio = |c: &Match| {
-            (usable(c.mean.0) && usable(c.mean.1)).then(|| (c.mean.1 / c.mean.0).ln())
-        };
-        let mut ratios: Vec<f32> = self.cells.iter().filter_map(ratio).collect();
-        let middle = median(&mut ratios);
-        let near = ratios.iter().filter(|r| (*r - middle).abs() < 0.04 + 0.25 * middle.abs()).count();
-        let common = if near as f32 >= 0.4 * all { middle } else { 0.0 };
-
+        let change = |a: f32, b: f32| (usable(a) && usable(b)).then(|| (b / a).ln());
+        let ratio = |c: &Match| change(c.mean.0, c.mean.1);
+        let common = self.common(self.cells.iter().filter_map(ratio));
         for c in &mut self.cells {
             c.mean.0 = (c.mean.0 * common.exp()).min(255.0);
+        }
+        // Each colour by itself, because cameras also change their white balance.
+        for i in 0..3 {
+            let common = self.common(self.colours.iter().filter_map(|(a, b)| change(a[i], b[i])));
+            for (before, _) in &mut self.colours {
+                before[i] = (before[i] * common.exp()).min(255.0);
+            }
         }
         let noise = self.noise();
         let mut different: Vec<bool> = self
             .cells
             .iter()
-            .map(|c| {
-                let other = (c.mean.1 - c.mean.0).abs() > 6.0 + 0.08 * c.mean.0.max(c.mean.1);
+            .zip(&self.colours)
+            .map(|(c, (before, now))| {
+                let brightest = c.mean.0.max(c.mean.1);
+                let light = (c.mean.1 - c.mean.0) / (6.0 + 0.08 * brightest);
+                let tone = tone_between(*before, *now) / (TONE.0 + TONE.1 * brightest);
                 let back = Match { detail: (c.detail.1, c.detail.0), ..*c };
-                other || c.misfit().max(back.misfit()) > 4.0 * noise + 11.0
+                light.hypot(tone) > 1.0 || c.misfit().max(back.misfit()) > 4.0 * noise + 11.0
             })
             .collect();
-        let regions = self.regions(&different);
-        let mut largest: &[usize] = &[];
-        for region in &regions {
-            if self.only_lit(region) {
+        for region in self.regions(&different) {
+            if self.only_lit(&region) {
                 region.iter().for_each(|&i| different[i] = false);
-            } else if region.len() > largest.len() {
-                largest = region;
             }
         }
         let count = different.iter().filter(|d| **d).count();
@@ -388,9 +460,12 @@ impl Cells {
         } else {
             0.0
         };
-        let intruder = largest.len() * 2 > count
-            && self.same_scene(&different, noise)
-            && self.reaches_in(largest, &different);
+        let thick = self.regions(&self.thick(&different));
+        let largest = thick.iter().max_by_key(|r| r.len());
+        let intruder = self.same_scene(&different, noise)
+            && largest.is_some_and(|largest| {
+                largest.len() * 2 > thick.iter().map(Vec::len).sum() && self.reaches_in(largest, &different)
+            });
         (light, count as f32 / all.max(1.0), intruder)
     }
 
@@ -418,6 +493,20 @@ impl Cells {
             regions.push(region);
         }
         regions
+    }
+
+    /// The marked cells without what is thinner than three of them. A puppet that moved a little
+    /// leaves only thin traces, and an arm that touches them must not be taken for a part of it.
+    fn thick(&self, marked: &[bool]) -> Vec<bool> {
+        let around = |i: usize| {
+            let (x, y) = (i % self.width, i / self.width);
+            let rows = y.saturating_sub(1)..(y + 2).min(self.height);
+            rows.flat_map(move |y| {
+                (x.saturating_sub(1)..(x + 2).min(self.width)).map(move |x| y * self.width + x)
+            })
+        };
+        let core: Vec<bool> = (0..marked.len()).map(|i| around(i).all(|j| marked[j])).collect();
+        (0..marked.len()).map(|i| around(i).any(|j| core[j])).collect()
     }
 
     /// Whether a region shows the same things as before in another light, as by a lamp or a shadow.
@@ -467,7 +556,7 @@ impl Cells {
         let wide = region.len() as f32 / long;
         // What a moved puppet leaves along its outline is thinner than an arm.
         let thin = 0.1 * w.min(h) as f32;
-        if wide < thin || long < 2.0 * wide || (crossing.len() as f32) < 0.6 * wide {
+        if wide < thin || long < 1.8 * wide || (crossing.len() as f32) < 0.6 * wide {
             return false;
         }
 
@@ -485,13 +574,15 @@ impl Cells {
                 };
                 let (Some(inner), Some(next), Some(outer)) = (at(-1), at(1), at(2)) else { continue };
                 if different[inner] && !different[next] && !different[outer] {
-                    let changed = self.cells[inner].mean.1 - self.cells[inner].mean.0;
-                    outline += (self.cells[outer].mean.0 - self.cells[inner].mean.0) * changed.signum();
-                    change += changed.abs();
+                    let (before, now) = self.colours[inner];
+                    let changed = minus(now, before);
+                    let much = dot(changed, changed).sqrt().max(0.1);
+                    outline += dot(minus(self.colours[outer].0, before), changed) / much;
+                    change += much;
                 }
             }
         }
-        outline < 0.25 * change
+        outline < 0.3 * change
     }
 }
 
@@ -581,6 +672,44 @@ mod tests {
         ] {
             assert_eq!(compare(&look, &other), Change::default());
             assert_eq!(compare(&other, &look), Change::default());
+        }
+    }
+
+    /// A wall and a wooden table with fine lines, and what `arm` puts before them.
+    fn room(balance: Rgb, arm: impl Fn(u32, u32) -> Option<Rgb>) -> Look {
+        let (w, h) = (1280, 720);
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let line = 1.0 + 0.03 * (y as f32 * 0.9 + (x as f32 * 0.01).sin() * 3.0).sin();
+                let table = [190.0, 147.0, 100.0].map(|c| c * line);
+                let c = arm(x, y).unwrap_or(if y < 400 { [160.0, 190.0, 196.0] } else { table });
+                [0, 1, 2].map(|i| (c[i] * balance[i]).min(255.0) as u8)
+            })
+            .collect();
+        Look::of(w, h, 3, &pixels)
+    }
+
+    #[test]
+    fn a_hand_as_bright_as_the_wall_and_the_table_is_seen() {
+        let before = room([1.0; 3], |_, _| None);
+        let (skin, sleeve) = ([212.0, 158.0, 128.0], [52.0, 60.0, 96.0]);
+        for balance in [[1.0; 3], [1.06, 1.0, 0.94], [0.95, 1.0, 1.06]] {
+            assert_eq!(compare(&before, &room(balance, |_, _| None)).note(), None);
+            for middle in [250, 400, 560] {
+                for cuff in [1140, 1280] {
+                    let arm = |x: u32, y: u32| {
+                        let inside = x > 700 && y.abs_diff(middle) < 70;
+                        inside.then_some(if x < cuff { skin } else { sleeve })
+                    };
+                    let change = compare(&before, &room(balance, arm));
+                    assert_eq!(change.note(), Some(Note::Intruder), "{middle} {cuff} {change:?}");
+                    assert!((change.different - 0.088).abs() < 0.02, "{change:?}");
+                    // Not at an edge, it is a puppet.
+                    let puppet = |x: u32, y: u32| arm(x + 200, y).filter(|_| x < 1000);
+                    assert_eq!(compare(&before, &room(balance, puppet)).note(), None);
+                }
+            }
         }
     }
 

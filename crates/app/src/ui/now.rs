@@ -284,7 +284,7 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             ui.label(RichText::new(text).size(size).color(TEXT).strong());
         }
     }
-    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none()) {
+    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none()) {
         ui.add_space(4.0);
         ui.label(RichText::new(icon::CHAT_CIRCLE_DOTS).size(size * 0.8).color(ACCENT)).on_hover_text("What is said now, and next");
         ui.label(RichText::new(now).size(size).color(ACCENT).strong());

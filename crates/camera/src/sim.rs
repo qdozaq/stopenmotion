@@ -75,7 +75,7 @@ fn spoil(rgba: &mut [u8], trouble: Trouble) {
     if trouble.hand {
         // From the right edge to the middle, with a sleeve.
         fill(rgba, WIDTH as f32 - 260.0, 330.0, 330.0, 75.0, |dx, dy| {
-            let color = if dx > -140.0 { [52.0, 60.0, 96.0] } else { [212.0, 158.0, 128.0] };
+            let color = if dx > 60.0 { [52.0, 60.0, 96.0] } else { [212.0, 158.0, 128.0] };
             (color, 70.0 - dy.abs())
         });
     }
