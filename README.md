@@ -90,9 +90,9 @@ What you animate against is on layers under the frames: video, images, audio and
 
 Viewer, timeline, layer, onion skinning, shot, markers and angles are panels, arranged as in Adobe programs.
 
-- **Move:** drag a tab or a title to a side of another panel, among its tabs, into its stack, or along a whole side of the window. Esc cancels. Right-click a tab or title for the same without dragging.
-- **Pop out:** drop a panel on the picture or outside the window. It gets a window of its own, also on another screen. Closing that window puts the panel back.
-- **Resize:** drag the line between two panels.
+- **Move:** drag a panel by its tab or title, or a whole group by the bar at its top. The place under the pointer lights up: a line shows the seam it goes into, and a tint how much room it gets. That can be a side of another panel, among its tabs, between two panels of a stack, or, at the edge of the window, along all of that side. Esc cancels. Right-click a tab, title or bar for the same without dragging.
+- **Pop out:** drop it outside the window, or anywhere with ⌘ held down. It gets a window of its own, also on another screen. Closing that window puts the panel back.
+- **Resize:** drag the line between two panels. All panels adapt: at the bottom their rows stand in columns, in a narrow place labels go above the fields and buttons shrink.
 - **Stacks and tabs:** panels in a stack collapse from their titles. A group can be shown either way.
 - **Layout** at the top right saves the arrangement under a name, switches between saved ones, and opens closed panels. The button beside it hides all but the viewer and the timeline.
 

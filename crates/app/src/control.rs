@@ -35,6 +35,7 @@ POST /simulate            put the app in a state (scratch project): {\"frames\":
 POST /input               one or a list of: {\"click\":\"Label\"} {\"click\":[x,y]} {\"double_click\":..} {\"right_click\":..}
                           {\"key\":\"Space\",\"modifiers\":[\"shift\"]} {\"text\":\"abc\"} {\"move\":[x,y]}
                           {\"drag\":{\"from\":[x,y],\"to\":[x,y],\"modifiers\":[\"alt\"]}} {\"scroll\":{\"at\":[x,y],\"by\":[0,-50]}}
+                          {\"press\":[x,y]} then {\"move\":[x,y]} and {\"release\":[x,y]}: a drag in steps
                           {\"drop\":[\"/path/to/file\"]}
 POST /quit                close the app
 
@@ -118,6 +119,9 @@ enum Input {
     Text { text: String },
     Move { r#move: [f32; 2] },
     Drag { drag: Drag },
+    /// Holds the mouse button down there, until `release`.
+    Press { press: [f32; 2] },
+    Release { release: [f32; 2] },
     Scroll { scroll: Scroll },
     Drop { drop: Vec<std::path::PathBuf> },
 }
@@ -487,6 +491,15 @@ impl Control {
             Input::Drop { .. } => Ok(vec![vec![]]),
             Input::Text { text } => Ok(vec![vec![Event::Text(text.clone())]]),
             Input::Move { r#move: p } => Ok(vec![vec![Event::PointerMoved((*p).into())]]),
+            Input::Press { press: at } => {
+                let at = Pos2::from(*at);
+                // A little further, so that it is a drag.
+                Ok(vec![vec![Event::PointerMoved(at)], vec![press(at, PointerButton::Primary, true, Modifiers::NONE)], vec![Event::PointerMoved(at + vec2(0.0, 8.0))]])
+            }
+            Input::Release { release } => {
+                let at = Pos2::from(*release);
+                Ok(vec![vec![Event::PointerMoved(at)], vec![press(at, PointerButton::Primary, false, Modifiers::NONE)]])
+            }
             Input::Drag { drag } => {
                 let (from, to) = (Pos2::from(drag.from), Pos2::from(drag.to));
                 let modifiers = parse_modifiers(&drag.modifiers)?;

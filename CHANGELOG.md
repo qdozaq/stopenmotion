@@ -6,10 +6,13 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Landing zones for panels.** While you drag one, the place under the pointer lights up, with a line at the seam it goes into and a tint for the room it gets. Every place leads somewhere; where there is no room, it says so.
+- **Whole groups can be dragged** by the bar at their top.
+- **All panels are responsive,** from 200 points to the whole width of the window: rows and sections in columns, angles beside each other, the timeline and the line under the viewer in two rows.
 - **Agents can use the app, over MCP.** `stopenmotion mcp` gives them eight tools: they search the actions, run them, read the state and look at the live view, frames or a contact sheet. Everything the window can do is among them.
 - **Scripts can too, on the command line:** `stopenmotion do export format=mp4 out=film.mp4`. It waits until the work is done and says how it went.
 - Both find the app that is open by themselves, through a socket that only your user account can open. Settings turns it off.
-- **Panels can be moved, resized and popped out,** as in Adobe programs. Drag a tab or a title: to a side of another panel, among its tabs or into its stack, along a whole side of the window, or out of it. On the picture or outside the window a panel gets a window of its own, also on another screen, and also the viewer and the timeline. Closing that window puts its panels back. Right-click a tab or title for the same without dragging.
+- **Panels can be moved, resized and popped out,** as in Adobe programs. Drag a tab or a title: to a side of another panel, among its tabs or into its stack, along a whole side of the window, or out of it. Outside the window, or with ⌘ held down, a panel gets a window of its own, also on another screen, and also the viewer and the timeline. Closing that window puts its panels back. Right-click a tab or title for the same without dragging.
 - **Saved layouts,** in the new Layout menu: save the panels under a name, switch, update or delete, and open or close single panels.
 - **Custom aspect ratio,** for the project and for a single export: any ratio up to 10:1, with decimals.
 - **Compression and encoding settings for every export format.** MP4: H.264, H.265 or AV1, constant quality or target bitrate, encoder preset, bit depth, keyframes, AAC bitrate. MOV: six ProRes profiles, H.264 or H.265, PCM or AAC. GIF: colors, dithering, loop. JPEG, PNG, TIFF and WebP: quality or compression. They begin as exports were before, and are kept for each format. Where the size can be known, the dialog says it.

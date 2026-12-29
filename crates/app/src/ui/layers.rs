@@ -15,8 +15,16 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use stopenmotion_core::{Kind, MotionPath, Overlay, Project};
 
-/// Of the heads.
-pub const HEAD: f32 = 196.0;
+/// Width of the heads in a timeline that is as wide as this.
+pub fn head_width(timeline: f32) -> f32 {
+    match timeline {
+        w if w > 560.0 => 196.0,
+        w if w > 420.0 => 132.0,
+        _ => 74.0,
+    }
+}
+/// Below this there is no room for a lock, or for words on the button that adds layers.
+const HEAD: f32 = 196.0;
 const ROW: f32 = 30.0;
 /// With room for the words above the waveform.
 const SPOKEN_ROW: f32 = 50.0;
@@ -202,11 +210,12 @@ impl Layers {
     pub fn title(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.spacing_mut().button_padding = vec2(7.0, 1.0);
         ui.spacing_mut().interact_size.y = 24.0;
-        let add = ui.menu_button(format!("{}  Add layer", icon::PLUS), |ui| {
+        let text = if ui.available_width() > 130.0 { format!("{}  Add layer", icon::PLUS) } else { icon::PLUS.to_owned() };
+        let add = ui.menu_button(text, |ui| {
             ui.set_min_width(190.0);
             add_entries(ui, engine, None, out);
         });
-        add.response.accessible_name("Add layer");
+        add.response.on_hover_text("Add layer").accessible_name("Add layer");
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let on = engine.project.show_overlays;
             let (symbol, verb) = if on { (icon::EYE, "Hide") } else { (icon::EYE_SLASH, "Show") };
@@ -254,7 +263,9 @@ impl Layers {
                 ui.add(Button::new(text).fill(Color32::TRANSPARENT).min_size(vec2(25.0, 24.0))).on_hover_text(&name).accessible_name(name).clicked()
             };
             let (symbol, verb) = if clip.locked { (icon::LOCK_SIMPLE, "Unlock") } else { (icon::LOCK_SIMPLE_OPEN, "Lock") };
-            if small(&mut head, symbol, format!("{verb} {}", clip.name), clip.locked) {
+            // Also one that is narrow says that it is locked.
+            let room = area.width() > HEAD - 4.0 || clip.locked && area.width() > 100.0;
+            if room && small(&mut head, symbol, format!("{verb} {}", clip.name), clip.locked) {
                 out.push(Action::SetLayer { row, visible: None, locked: Some(!clip.locked) });
             }
             let (symbol, verb) = match (clip.is_sound(), clip.visible) {
@@ -272,7 +283,9 @@ impl Layers {
             painter.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, kind(clip).0, FontId::proportional(15.0), if shown { WEAK } else { color });
             let name = if engine.finding_words(clip) { "Transcribing…".to_owned() } else { super::in_order(&clip.name) };
             let room = Rect::from_x_y_ranges(left + 24.0..=head.cursor().right() - 4.0, rect.y_range());
-            painter.with_clip_rect(room.intersect(sight)).text(room.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
+            if area.width() > 100.0 {
+                painter.with_clip_rect(room.intersect(sight)).text(room.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
+            }
 
             if r.clicked() || r.drag_started_by(PointerButton::Primary) || r.secondary_clicked() {
                 out.push(Action::Select { item: Selected::Overlay(clip.id) });

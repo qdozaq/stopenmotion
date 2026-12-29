@@ -2106,7 +2106,7 @@ fn the_pointer_says_what_can_be_done() {
     };
     for (label, cursor) in [
         ("Export", "PointingHand"), ("Grid", "PointingHand"), ("Grid lines x", "ResizeHorizontal"), ("Shoot on 2s", "PointingHand"), ("Aspect ratio", "PointingHand"),
-        ("Collapse Shot", "PointingHand"), ("Hide Test clip 1", "PointingHand"), ("Layer Test clip 1", "Grab"), ("Timeline zoom", "ResizeHorizontal"),
+        ("Collapse Shot", "PointingHand"), ("Viewer panel", "Grab"), ("Hide Test clip 1", "PointingHand"), ("Layer Test clip 1", "Grab"), ("Timeline zoom", "ResizeHorizontal"),
         ("Onion opacity", "ResizeHorizontal"), ("Frame rate", "ResizeHorizontal"), ("Resize Timeline", "ResizeVertical"), ("Redo", "NotAllowed"),
     ] {
         assert_eq!(on(label), cursor, "{label}");
@@ -2366,10 +2366,10 @@ fn panels_can_be_resized_and_what_is_in_them_follows() {
     // Never so far that the picture or the panel is of no use, and back as soon as the pointer is.
     drag([-3000.0, 0.0]);
     let viewer = rect_of(&app, "Viewer");
-    assert!(viewer[2] - viewer[0] >= 479.0, "{viewer:?}");
+    assert!(viewer[2] - viewer[0] >= 249.0, "{viewer:?}");
     drag([3000.0, 0.0]);
     let panel = rect_of(&app, "Resize Layer");
-    assert!(1440.0 - middle(panel)[0] >= 255.0 && rect_of(&app, "Apply exposure to all frames")[2] <= 1440.0, "{panel:?}");
+    assert!(1440.0 - middle(panel)[0] >= 179.0 && rect_of(&app, "Apply exposure to all frames")[2] <= 1440.0, "{panel:?}");
     drag([0.0, -100.0]);
     // It is still so after a restart.
     let before = [rect_of(&app, "Resize Layer"), rect_of(&app, "Resize Timeline")];
@@ -2426,12 +2426,19 @@ fn panels_can_have_a_window_and_layouts_are_kept_by_name() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 6 }));
     let shows = |label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
-    // Dropped on the picture, a panel gets a window. (Without a screen, that is drawn inside the main one.)
+    // Dropped with ⌘ held down, a panel gets a window. (Without a screen, that is drawn inside the main one.)
     let viewer = middle(rect_of(&app, "Viewer"));
-    let state = app.input(json!({ "drag": { "from": middle(rect_of(&app, "Collapse Onion skinning")), "to": viewer } }));
+    let state = app.input(json!({ "drag": { "from": middle(rect_of(&app, "Collapse Onion skinning")), "to": viewer, "modifiers": ["command"] } }));
     assert_eq!(state["settings"]["panels"]["windows"][0]["node"]["group"]["panels"], json!(["onion"]));
     assert!(shows("Onion skinning panel") && shows("Onion opacity") && !shows("Collapse Onion skinning"));
     app.input(json!([{ "click": "Layout" }, { "click": "Save layout as…" }, { "text": "Animating" }, { "key": "Enter" }]));
+
+    // From its window it can be dragged to any place in the main one, and out again.
+    let viewer = rect_of(&app, "Viewer");
+    let state = app.input(json!({ "drag": { "from": middle(rect_of(&app, "Onion skinning panel")), "to": [viewer[2] - 30.0, middle(viewer)[1]] } }));
+    assert_eq!(state["settings"]["panels"]["windows"], json!([]));
+    assert!(rect_of(&app, "Onion skinning panel")[0] > viewer[2] - 310.0);
+    app.act(json!({ "type": "use_layout", "name": "Animating" }));
 
     app.input(json!([{ "click": "Onion skinning panel menu" }, { "click": "Return to main window" }]));
     assert!(shows("Collapse Onion skinning") && !shows("Onion skinning panel"));
@@ -2454,4 +2461,68 @@ fn panels_can_have_a_window_and_layouts_are_kept_by_name() {
     assert_eq!((state["settings"]["layouts"].as_array().unwrap().len(), &state["settings"]["layout"]), (1, &Value::Null));
     assert!(app.fail(json!({ "type": "use_layout", "name": "Animating" })).contains("no layout"));
     assert!(app.fail(json!({ "type": "save_layout", "name": "Default" })).contains("another name"));
+}
+
+#[test]
+fn a_group_is_dragged_by_its_bar() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6 }));
+    let bar = rect_of(&app, "Layer group");
+    let viewer = rect_of(&app, "Viewer");
+    // In steps, as a hand does it: nothing moves before it is let go of, and Esc leaves all as it was.
+    let to = [viewer[0] + 40.0, middle(viewer)[1]];
+    let before = app.state()["settings"]["panels"].clone();
+    app.input(json!([{ "press": middle(bar) }, { "move": to }]));
+    assert_eq!(app.state()["settings"]["panels"], before);
+    app.input(json!([{ "key": "Escape" }, { "release": to }]));
+    assert_eq!(app.state()["settings"]["panels"], before);
+    app.input(json!({ "drag": { "from": middle(bar), "to": to } }));
+    // All of it is at the left now, as the stack it was, and as wide.
+    let moved = rect_of(&app, "Layer group");
+    assert!(moved[0] < 2.0 && (moved[2] - moved[0] - (bar[2] - bar[0])).abs() < 2.0, "{moved:?}");
+    for title in ["Collapse Layer", "Collapse Onion skinning", "Collapse Shot", "Collapse Markers"] {
+        assert!(rect_of(&app, title)[2] < 300.0);
+    }
+    // Along the bottom its sections are beside each other.
+    app.input(json!({ "drag": { "from": middle(moved), "to": [700.0, 896.0] } }));
+    let tops: Vec<f64> = ["Collapse Layer", "Collapse Shot", "Collapse Markers"].map(|t| rect_of(&app, t)[1]).to_vec();
+    assert!(tops.iter().all(|top| (top - tops[0]).abs() < 1.0 && *top > 650.0), "{tops:?}");
+    assert_eq!(app.state()["can_undo"], false);
+}
+
+#[test]
+fn wherever_panels_are_dropped_all_of_them_stay_usable() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6, "overlay_frames": 6 }));
+    app.act(json!([{ "type": "add_angle", "camera": null, "name": "Above" }, { "type": "goto_frame", "frame": 2 }]));
+    let mut seed = 7u64;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % below
+    };
+    let mut layouts = std::collections::BTreeSet::new();
+    for step in 0..60 {
+        let ui = app.get("/ui");
+        let handles: Vec<[f64; 4]> = ui.as_array().unwrap().iter()
+            .filter(|e| e["label"].as_str().is_some_and(|l| l.ends_with(" panel") || l.ends_with(" group") || l.starts_with("Collapse ")))
+            .map(|e| serde_json::from_value(e["rect"].clone()).unwrap())
+            .filter(|r: &[f64; 4]| r[1] >= 42.0 && r[3] <= 900.0)
+            .collect();
+        let from = handles[random(handles.len())];
+        let to = [random(1440) as f64, 44.0 + random(855) as f64];
+        // At the left of a title, where no button is.
+        app.input(json!({ "drag": { "from": [from[0] + 6.0, middle(from)[1]], "to": to } }));
+        let state = app.state();
+        assert_eq!(state["notices"], json!([]), "step {step}");
+        layouts.insert(state["settings"]["panels"]["main"].to_string());
+        assert_eq!(state["settings"]["panels"]["windows"], json!([]), "step {step}: only outside of the window, or with a key");
+        for (label, width, height) in [("Viewer", 240.0, 90.0), ("Frames", 200.0, 50.0)] {
+            // In a group of tabs another one may be in front.
+            let ui = app.get("/ui");
+            let Some(found) = ui.as_array().unwrap().iter().find(|e| e["label"] == label && e["role"] != "Button") else { continue };
+            let r: [f64; 4] = serde_json::from_value(found["rect"].clone()).unwrap();
+            assert!(r[0] >= -1.0 && r[1] >= 40.0 && r[2].min(1440.0) - r[0].max(0.0) >= width && r[3].min(900.0) - r[1] >= height, "step {step}: {label} {r:?}");
+        }
+    }
+    assert!(layouts.len() > 40, "{}", layouts.len());
 }

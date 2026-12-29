@@ -9,6 +9,7 @@ mod dialogs;
 mod dock;
 mod encoding;
 mod films;
+mod flow;
 mod inspector;
 mod keys;
 mod now;
@@ -172,7 +173,7 @@ impl App {
             });
         } else if self.engine.ui.big {
             let line = panel.fill(now::big_color(&self.engine)).inner_margin(Margin::symmetric(24, 6));
-            Panel::bottom("now").frame(line).exact_size(now::height(&self.engine)).resizable(false).show(ui, |ui| {
+            Panel::bottom("now").frame(line).exact_size(now::height(&self.engine, 1000.0)).resizable(false).show(ui, |ui| {
                 self.now.show(ui, &self.engine, &mut out);
             });
             self.picture(ui, &mut out);
@@ -348,6 +349,8 @@ impl App {
         };
         let small = engine.ui.dialog.is_none() && ui.max_rect().height() < 260.0;
         let width = (ui.max_rect().width() - 28.0).min(340.0);
+        // In a narrow viewer they are as narrow, or they would lie over the panel beside it.
+        let card_width = if engine.ui.dialog.is_some() { 316.0 } else { (width - 24.0).max(150.0) };
         egui::Area::new(egui::Id::unique("messages"))
             .pivot(corner)
             .fixed_pos(at)
@@ -377,7 +380,7 @@ impl App {
                         continue;
                     }
                     card.show(ui, |ui| {
-                        ui.set_width(316.0);
+                        ui.set_width(card_width);
                         ui.horizontal_top(|ui| {
                             let (symbol, color) = match notice.level {
                                 Level::Info => (icon::CHECK_CIRCLE, theme::TEXT),
@@ -405,7 +408,7 @@ impl App {
                 }
                 for job in &engine.jobs {
                     card.show(ui, |ui| {
-                        ui.set_width(316.0);
+                        ui.set_width(card_width);
                         ui.horizontal(|ui| {
                             ui.label(&job.label);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

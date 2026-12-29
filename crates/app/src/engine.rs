@@ -741,8 +741,8 @@ impl Engine {
                 if on { self.settings.collapsed.insert(section) } else { self.settings.collapsed.remove(&section) };
                 self.settings_dirty = Some(Instant::now());
             }
-            Action::MovePanel { panel, to } => {
-                self.settings.panels.move_to(panel, to)?;
+            Action::MovePanel { panel, to, group } => {
+                self.settings.panels.move_to(panel, group, to)?;
                 self.show_side_panels(panel);
             }
             Action::ShowPanel { panel, on } => {

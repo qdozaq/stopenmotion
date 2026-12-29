@@ -313,7 +313,7 @@ impl Dialogs {
             let mut shape = e.shape.or(project.shape);
             let source = project.size_of(angles.first().copied().unwrap_or(project.view));
             shape_box(ui, "export", &mut shape, source, 270.0, engine.project.shape.is_none());
-            if has_own_shape(ui, "export", shape) {
+            if has_own_shape(ui.ctx(), "export", shape) {
                 ui.end_row();
                 ui.label("");
                 ui.horizontal(|ui| own_shape(ui, "export", &mut shape));
@@ -922,7 +922,7 @@ pub fn shape_box(ui: &mut Ui, place: &str, shape: &mut Option<[u32; 2]>, source:
         }
     };
     let id = own_shape_id(place);
-    let custom = own_ratio(ui, place, *shape);
+    let custom = own_ratio(ui.ctx(), place, *shape);
     let shown = if custom.is_some() { "Custom".to_owned() } else { name(*shape) };
     egui::ComboBox::from_id_salt("shape").width(width).selected_text(shown).show_ui(ui, |ui| {
         for option in whole.then_some(None).into_iter().chain(SHAPES.map(|(s, _)| Some(s))) {
@@ -961,19 +961,19 @@ fn own_shape_id(place: &str) -> Id {
 }
 
 /// The ratio in the fields. None if the shape is one of those in the list.
-fn own_ratio(ui: &Ui, place: &str, shape: Option<[u32; 2]>) -> Option<[f64; 2]> {
+fn own_ratio(ctx: &Context, place: &str, shape: Option<[u32; 2]>) -> Option<[f64; 2]> {
     let shape = shape?;
-    let kept = ui.data(|d| d.get_temp::<Own>(own_shape_id(place))).filter(|own| own.shape == shape);
+    let kept = ctx.data(|d| d.get_temp::<Own>(own_shape_id(place))).filter(|own| own.shape == shape);
     kept.map(|own| own.typed).or_else(|| (!SHAPES.iter().any(|(known, _)| *known == shape)).then(|| ratio(shape)))
 }
 
 /// Whether there are to be fields for the shape.
-pub fn has_own_shape(ui: &Ui, place: &str, shape: Option<[u32; 2]>) -> bool {
-    own_ratio(ui, place, shape).is_some()
+pub fn has_own_shape(ctx: &Context, place: &str, shape: Option<[u32; 2]>) -> bool {
+    own_ratio(ctx, place, shape).is_some()
 }
 
 pub fn own_shape(ui: &mut Ui, place: &str, shape: &mut Option<[u32; 2]>) {
-    let (Some(mut typed), Some(now)) = (own_ratio(ui, place, *shape), *shape) else { return };
+    let (Some(mut typed), Some(now)) = (own_ratio(ui.ctx(), place, *shape), *shape) else { return };
     let mut changed = false;
     for (i, name) in [(0, "Aspect ratio width"), (1, "Aspect ratio height")] {
         if i == 1 {

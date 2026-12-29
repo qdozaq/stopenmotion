@@ -37,13 +37,13 @@ impl Pane {
         matches!(self, Pane::Viewer | Pane::Timeline)
     }
 
-    /// The least it can be used in, with its tab.
+    /// The least it can be used in, with its tab. All of them adapt to what they get.
     fn least(self) -> [f32; 2] {
         match self {
-            Pane::Viewer => [480.0, 220.0],
-            Pane::Timeline => [420.0, 236.0],
-            Pane::Angles => [140.0, 120.0],
-            _ => [256.0, 90.0],
+            Pane::Viewer => [250.0, 200.0],
+            Pane::Timeline => [300.0, 214.0],
+            Pane::Angles => [120.0, 90.0],
+            _ => [200.0, 76.0],
         }
     }
 
@@ -75,6 +75,18 @@ impl Side {
     }
     fn first(self) -> bool {
         matches!(self, Side::Left | Side::Top)
+    }
+}
+
+impl Pane {
+    /// How wide or high it becomes at the side of something large. Low ones are wide, and then what is in
+    /// them stands in columns.
+    fn beside(self, down: bool) -> f32 {
+        match self {
+            Pane::Timeline if !down => 440.0,
+            _ if down && !self.fills() => 180.0,
+            _ => self.usual()[down as usize],
+        }
     }
 }
 
@@ -190,6 +202,44 @@ impl Node {
         }
     }
 
+    fn fills(&self) -> bool {
+        self.panels().iter().any(|p| p.fills())
+    }
+
+    /// Whether the group of this one is in a row (or column) with something that takes what others leave.
+    fn has_room_beside(&self, pane: Pane, down: bool) -> bool {
+        let (parts, is_down) = match self {
+            Node::Group(_) => return false,
+            Node::Row(parts) => (parts, false),
+            Node::Column(parts) => (parts, true),
+        };
+        match parts.iter().find(|p| p.node.group_of(pane).is_some()).map(|p| &p.node) {
+            Some(Node::Group(_)) => is_down == down && parts.iter().any(|p| p.node.fills()),
+            Some(node) => node.has_room_beside(pane, down),
+            None => false,
+        }
+    }
+
+    /// How wide or high this becomes when the viewer is put beside it, which takes the rest.
+    fn beside_viewer(&self, down: bool) -> f32 {
+        self.panels().into_iter().map(|p| p.beside(down)).fold(0.0, f32::max)
+    }
+
+    /// How large the group of a panel is when all of it has this size.
+    pub fn size_of(&self, pane: Pane, size: [f32; 2], shown: &BTreeSet<Pane>) -> Option<[f32; 2]> {
+        let (parts, down) = match self {
+            Node::Group(g) => return g.panels.contains(&pane).then_some(size),
+            Node::Row(parts) => (parts, false),
+            Node::Column(parts) => (parts, true),
+        };
+        let split = split(parts, down, size[down as usize], shown);
+        split.here.iter().zip(split.sizes).find_map(|(i, length)| {
+            let mut part = size;
+            part[down as usize] = length;
+            parts[*i].node.size_of(pane, part, shown)
+        })
+    }
+
     /// The parts of the row or column that is reached by these numbers.
     fn parts_mut(&mut self, path: &[usize]) -> Option<&mut Vec<Part>> {
         match (self, path) {
@@ -206,8 +256,8 @@ impl Node {
         }
     }
 
-    fn take_out(&mut self, pane: Pane) {
-        self.keep(&mut |p| p != pane);
+    fn take_out(&mut self, panes: &[Pane]) {
+        self.keep(&mut |p| !panes.contains(&p));
         self.tidy();
     }
 
@@ -239,10 +289,10 @@ impl Node {
         }
     }
 
-    /// Puts something on one side of this. `size` is that of what is new.
-    fn wrap(&mut self, side: Side, new: Node, size: f32) {
+    /// Puts something on one side of this. `size` is that of what is new, and `rest` that of this.
+    fn wrap(&mut self, side: Side, new: Node, size: f32, rest: f32) {
         let old = std::mem::replace(self, group(&[], false));
-        let mut parts = vec![Part { size, node: new }, Part { size, node: old }];
+        let mut parts = vec![Part { size, node: new }, Part { size: rest, node: old }];
         if !side.first() {
             parts.reverse();
         }
@@ -250,9 +300,21 @@ impl Node {
     }
 
     fn insert_beside(&mut self, anchor: Pane, side: Side, new: Node, size: f32) -> bool {
+        let down = matches!(self, Node::Column(_));
+        if let Node::Row(parts) | Node::Column(parts) = self
+            && down == side.down()
+            && let Some(i) = parts.iter().position(|p| matches!(&p.node, Node::Group(g) if g.panels.contains(&anchor)))
+        {
+            // Where something large is in the row, that gives the room. Else the two share it.
+            if !parts.iter().any(|p| p.node.fills()) {
+                parts[i].size = size;
+            }
+            parts.insert(if side.first() { i } else { i + 1 }, Part { size, node: new });
+            return true;
+        }
         match self {
             Node::Group(g) if g.panels.contains(&anchor) => {
-                self.wrap(side, new, size);
+                self.wrap(side, new, size, size);
                 true
             }
             Node::Group(_) => false,
@@ -273,13 +335,32 @@ impl Node {
 }
 
 /// Which of these parts takes what the others leave: the one with the viewer, or the timeline, or the last.
-pub fn flexible(parts: &[&Part], shown: &BTreeSet<Pane>) -> usize {
+fn flexible(parts: &[&Part], shown: &BTreeSet<Pane>) -> usize {
     let with = |pane: Pane| parts.iter().position(|p| shown.contains(&pane) && p.node.group_of(pane).is_some());
     with(Pane::Viewer).or_else(|| with(Pane::Timeline)).unwrap_or(parts.len().saturating_sub(1))
 }
 
+/// How a row or column divides its length among the parts that have something to show.
+pub struct Split {
+    /// Their numbers.
+    pub here: Vec<usize>,
+    /// What each wants, and the least it can be.
+    pub wanted: Vec<(f32, f32)>,
+    pub flexible: usize,
+    pub sizes: Vec<f32>,
+}
+
+pub fn split(parts: &[Part], down: bool, total: f32, shown: &BTreeSet<Pane>) -> Split {
+    let here: Vec<usize> = (0..parts.len()).filter(|i| parts[*i].node.has(shown)).collect();
+    let some: Vec<_> = here.iter().map(|i| &parts[*i]).collect();
+    let wanted: Vec<_> = some.iter().map(|p| (p.size, p.node.least(shown)[down as usize])).collect();
+    let flexible = flexible(&some, shown);
+    let sizes = if here.is_empty() { Vec::new() } else { lengths(&wanted, flexible, total) };
+    Split { here, wanted, flexible, sizes }
+}
+
 /// How long each part becomes: `wanted` with the least it can be.
-pub fn lengths(wanted: &[(f32, f32)], flexible: usize, total: f32) -> Vec<f32> {
+fn lengths(wanted: &[(f32, f32)], flexible: usize, total: f32) -> Vec<f32> {
     let least: f32 = wanted.iter().map(|w| w.1).sum();
     if least >= total {
         // Not enough room for all: everyone gives up as much.
@@ -314,59 +395,76 @@ impl Panels {
         }
     }
 
-    pub fn move_to(&mut self, pane: Pane, to: Place) -> Result<(), String> {
-        let title = pane.title();
+    /// How wide or high a panel becomes beside the group of `anchor`, which is `length` long in that direction.
+    pub fn share(&self, pane: Pane, anchor: Pane, side: Side, length: f32) -> f32 {
+        let (tree, usual) = (self.tree_of(anchor), pane.beside(side.down()));
+        match tree.group_of(anchor) {
+            Some(g) if g.panels.iter().any(|p| p.fills()) => usual.min(length / 2.0),
+            _ if tree.has_room_beside(anchor, side.down()) => usual,
+            _ => length / 2.0,
+        }
+    }
+
+    /// Moves a panel, or with `all` the whole group it is in, as it is.
+    pub fn move_to(&mut self, pane: Pane, all: bool, to: Place) -> Result<(), String> {
+        let own = self.tree_of(pane).group_of(pane).ok_or("no such panel")?.clone();
+        let moving = if all { own.panels.clone() } else { vec![pane] };
+        let new = |panels: &[Pane]| Node::Group(Group { panels: panels.to_vec(), front: own.front.filter(|_| all), stacked: all && own.stacked });
+        // Itself as the one to join means the group it is in.
+        let anchor = |panels: &Panels, near: Pane| panels.tree_of(near).group_of(near).and_then(|g| g.panels.iter().copied().find(|p| !moving.contains(p)));
         match to {
             Place::With { panel, before } => {
-                if panel == pane && before.is_none_or(|b| b == pane) {
-                    return Ok(());
+                let Some(anchor) = anchor(self, panel) else { return Ok(()) };
+                let mates = self.tree_of(anchor).group_of(anchor).ok_or("no such group")?;
+                if let Some(big) = moving.iter().find(|p| p.fills() && mates.stacked) {
+                    return Err(format!("{} cannot be part of a stack. Show those panels as tabs first.", big.title()));
                 }
-                // Itself as the one to join means the group it is in.
-                let mates = &self.tree_of(panel).group_of(panel).ok_or("no such group")?.panels;
-                let Some(anchor) = mates.iter().copied().find(|p| *p != pane) else { return Ok(()) };
-                if pane.fills() && self.tree_of(anchor).group_of(anchor).is_some_and(|g| g.stacked) {
-                    return Err(format!("{title} cannot be part of a stack. Show those panels as tabs first."));
-                }
-                self.leave(pane, anchor);
+                // Before one that moves along means before the next that does not.
+                let from = before.and_then(|b| mates.panels.iter().position(|p| *p == b)).unwrap_or(mates.panels.len());
+                let before = mates.panels[from..].iter().copied().find(|p| !moving.contains(p));
+                self.leave(&moving, anchor);
                 let group = self.tree_of_mut(anchor).group_of_mut(anchor).ok_or("no such group")?;
                 let at = before.and_then(|b| group.panels.iter().position(|p| *p == b)).unwrap_or(group.panels.len());
-                group.panels.insert(at, pane);
+                group.panels.splice(at..at, moving);
                 group.front = Some(pane);
             }
             Place::Beside { panel, side, size } => {
-                let mates = &self.tree_of(panel).group_of(panel).ok_or("no such group")?.panels;
-                let Some(anchor) = mates.iter().copied().find(|p| *p != pane) else { return Ok(()) };
-                self.leave(pane, anchor);
-                let size = size.filter(|s| s.is_finite()).unwrap_or(pane.usual()[side.down() as usize]);
-                self.tree_of_mut(anchor).insert_beside(anchor, side, group(&[pane], false), size);
+                let Some(anchor) = anchor(self, panel) else { return Ok(()) };
+                self.leave(&moving, anchor);
+                let size = size.filter(|s| s.is_finite()).unwrap_or_else(|| self.share(pane, anchor, side, 2.0 * pane.beside(side.down())));
+                self.tree_of_mut(anchor).insert_beside(anchor, side, new(&moving), size);
             }
             Place::Edge { side } => {
-                self.leave_windows(pane);
-                self.main.take_out(pane);
-                self.main.wrap(side, group(&[pane], false), pane.usual()[side.down() as usize]);
+                self.leave_windows(&moving);
+                if self.main.panels().iter().all(|p| moving.contains(p)) {
+                    return Ok(());
+                }
+                self.main.take_out(&moving);
+                let rest = self.main.beside_viewer(side.down());
+                self.main.wrap(side, new(&moving), pane.beside(side.down()), rest);
             }
             Place::Window { at, size } => {
-                self.leave_windows(pane);
+                self.leave_windows(&moving);
                 let id = self.windows.iter().map(|w| w.id).max().unwrap_or(0) + 1;
                 let size = size.unwrap_or(pane.usual());
-                self.windows.push(Window { id, at, size, node: group(&[pane], false) });
+                self.windows.push(Window { id, at, size, node: new(&moving) });
             }
-            Place::Back => self.leave_windows(pane),
+            Place::Back => self.leave_windows(&moving),
         }
         self.hidden.remove(&pane);
         self.sanitize();
         Ok(())
     }
 
-    fn leave_windows(&mut self, pane: Pane) {
-        self.windows.iter_mut().for_each(|w| w.node.take_out(pane));
+    fn leave_windows(&mut self, panes: &[Pane]) {
+        self.windows.iter_mut().for_each(|w| w.node.take_out(panes));
     }
 
-    /// Takes a panel out from where it is, on its way to where `anchor` is.
-    fn leave(&mut self, pane: Pane, anchor: Pane) {
-        self.leave_windows(pane);
+    /// Takes panels out from where they are, on their way to where `anchor` is.
+    fn leave(&mut self, panes: &[Pane], anchor: Pane) {
+        self.leave_windows(panes);
         if self.window_of(anchor).is_none() {
-            self.main.take_out(pane);
+            self.main.take_out(panes);
         }
     }
 
@@ -417,7 +515,8 @@ impl Panels {
         } else {
             for pane in Pane::ALL.into_iter().filter(|p| !seen.contains(p)) {
                 let side = if pane == Pane::Timeline { Side::Bottom } else { Side::Right };
-                self.main.wrap(side, group(&[pane], false), pane.usual()[side.down() as usize]);
+                let size = pane.usual()[side.down() as usize];
+                self.main.wrap(side, group(&[pane], false), size, size);
             }
             self.main.tidy();
         }
@@ -454,7 +553,7 @@ mod tests {
         }
     }
     fn moved(p: &mut Panels, pane: Pane, to: Place) -> String {
-        p.move_to(pane, to).unwrap();
+        p.move_to(pane, false, to).unwrap();
         // Whatever is done, nothing gets lost.
         let mut all = p.main.panels();
         all.sort();
@@ -481,8 +580,45 @@ mod tests {
         assert_eq!(p, before);
         // What needs all the room cannot be in a stack.
         p.stack(Shot, true).unwrap();
-        assert!(p.move_to(Timeline, Place::With { panel: Shot, before: None }).is_err());
+        assert!(p.move_to(Timeline, false, Place::With { panel: Shot, before: None }).is_err());
         assert!(p.stack(Timeline, true).is_err() && p.show(Viewer, false).is_err());
+    }
+
+    #[test]
+    fn a_group_moves_as_it_is() {
+        let mut p = Panels::default();
+        p.move_to(Shot, true, Place::Beside { panel: Viewer, side: Side::Left, size: None }).unwrap();
+        assert_eq!(draw(&p.main), "{[(Angles)|(Layer+Onion+Shot+Markers)|(Viewer)]/(Timeline)}");
+        p.move_to(Layer, true, Place::With { panel: Timeline, before: Some(Timeline) }).unwrap();
+        assert_eq!(draw(&p.main), "{[(Angles)|(Viewer)]/(Layer Onion Shot Markers Timeline)}");
+        p.move_to(Onion, true, Place::Window { at: None, size: None }).unwrap();
+        assert_eq!((draw(&p.windows[0].node).as_str(), p.windows.len()), ("(Layer Onion Shot Markers Timeline)", 1));
+        p.move_to(Onion, true, Place::Back).unwrap();
+        assert!(p.windows.is_empty());
+        // Onto itself: nothing.
+        let before = p.clone();
+        p.move_to(Onion, true, Place::Beside { panel: Shot, side: Side::Left, size: None }).unwrap();
+        p.move_to(Onion, false, Place::With { panel: Layer, before: Some(Onion) }).unwrap();
+        assert_eq!(p.main.panels(), before.main.panels());
+    }
+
+    #[test]
+    fn what_is_put_beside_something_takes_its_room_from_the_right_one() {
+        let shown: BTreeSet<Pane> = Pane::ALL.into_iter().filter(|p| *p != Angles).collect();
+        let size = |p: &Panels, pane| p.main.size_of(pane, [1440.0, 860.0], &shown).unwrap();
+        let mut p = Panels::default();
+        let put = |p: &mut Panels, pane, panel, side, length| {
+            let size = Some(p.share(pane, panel, side, length));
+            p.move_to(pane, false, Place::Beside { panel, side, size }).unwrap();
+        };
+        // Beside the side panel the viewer gives the room, and the side panel stays as wide as it was.
+        put(&mut p, Shot, Layer, Side::Left, 294.0);
+        assert_eq!((size(&p, Shot)[0], size(&p, Layer)[0], size(&p, Viewer)[0]), (294.0, 294.0, 852.0));
+        // Under it, the two share.
+        put(&mut p, Markers, Shot, Side::Bottom, 560.0);
+        assert_eq!((size(&p, Markers)[1], size(&p, Shot)[1]), (280.0, 280.0));
+        put(&mut p, Onion, Markers, Side::Top, 280.0);
+        assert_eq!([Shot, Onion, Markers].map(|pane| size(&p, pane)[1]), [280.0, 140.0, 140.0]);
     }
 
     #[test]

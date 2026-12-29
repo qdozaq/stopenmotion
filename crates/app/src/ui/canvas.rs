@@ -183,7 +183,7 @@ impl Canvas {
             Slot::Frame(i) => {
                 let Some(path) = engine.frame_path(i) else {
                     let text = format!("No image from {} in this frame", project.angle_name(project.view));
-                    painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), WEAK);
+                    say(painter, rect, text, WEAK);
                     self.held = None;
                     return true;
                 };
@@ -195,13 +195,7 @@ impl Canvas {
                     images.get(&path, Size::Full, gain).or(view).or_else(|| images.any(&path, gain))
                 };
                 if best.is_none() && images.failed(&path, Size::View, gain) {
-                    painter.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        "This frame's file could not be read",
-                        FontId::proportional(15.0),
-                        LIVE,
-                    );
+                    say(painter, rect, "This frame's file could not be read".into(), LIVE);
                     return true;
                 }
                 best.or_else(|| self.held.clone())
@@ -636,6 +630,15 @@ fn rotate_knob(view: View, overlay: &Overlay, aspect: f32) -> Pos2 {
 }
 
 // ---- Painting ----
+
+/// Words where the picture would be, in as many lines as it takes.
+fn say(painter: &Painter, rect: Rect, text: String, color: Color32) {
+    let size = if rect.width() < 300.0 { 12.0 } else { 15.0 };
+    let mut job = eframe::egui::text::LayoutJob::simple(text, FontId::proportional(size), color, (rect.width() - 16.0).max(40.0));
+    job.halign = eframe::egui::Align::Center;
+    let lines = painter.layout_job(job);
+    painter.galley(rect.center() - vec2(0.0, lines.size().y / 2.0), lines, color);
+}
 
 /// Paints a picture as large as fits in `rect`, keeping its shape.
 pub fn paint_fitted(painter: &Painter, texture: &TextureHandle, rect: Rect, tint: Color32) {

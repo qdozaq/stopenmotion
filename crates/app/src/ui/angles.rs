@@ -14,6 +14,9 @@ use std::collections::HashMap;
 use stopenmotion_camera::Status;
 use stopenmotion_core::Slot;
 
+/// The least width of a picture, if there is more than one in a row.
+const TILE: f32 = 150.0;
+
 #[derive(Default)]
 pub struct Angles {
     epoch: u64,
@@ -28,10 +31,19 @@ impl Angles {
             *self = Angles { epoch: engine.epoch, ..Default::default() };
         }
         let mut rename = None;
-        for (i, angle) in engine.project.angle_ids().enumerate() {
-            if self.tile(ui, i, angle, engine, images, out) {
-                rename = Some(angle);
-            }
+        // Beside each other where there is room.
+        let (all, gap) = (ui.available_width(), ui.spacing().item_spacing.x);
+        let columns = ((all + gap) / (TILE + gap)).floor().max(1.0);
+        let width = ((all - gap * (columns - 1.0)) / columns).floor();
+        let angles: Vec<u64> = engine.project.angle_ids().collect();
+        for (row, some) in angles.chunks(columns as usize).enumerate() {
+            ui.horizontal_top(|ui| {
+                for (i, angle) in some.iter().enumerate() {
+                    if self.tile(ui, row * columns as usize + i, *angle, width, engine, images, out) {
+                        rename = Some(*angle);
+                    }
+                }
+            });
         }
         ui.add_space(2.0);
         let add = ui.menu_button(format!("{}  Add an angle", icon::PLUS), |ui| add_menu(ui, engine, out));
@@ -39,11 +51,11 @@ impl Angles {
         rename
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn tile(
-        &mut self, ui: &mut Ui, number: usize, angle: u64, engine: &Engine, images: &mut Images, out: &mut Actions,
+        &mut self, ui: &mut Ui, number: usize, angle: u64, width: f32, engine: &Engine, images: &mut Images, out: &mut Actions,
     ) -> bool {
         let project = &engine.project;
-        let width = ui.available_width();
         let (rect, r) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0 + 40.0), Sense::click());
         let name = project.angle_name(angle);
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, project.view == angle, name));

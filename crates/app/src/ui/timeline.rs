@@ -2,7 +2,7 @@
 
 use super::Actions;
 use super::canvas::paint_fitted;
-use super::layers::{self, HEAD, Layers};
+use super::layers::{self, Layers, head_width};
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK, icon_button};
 use crate::action::{Action, UiState};
 use crate::engine::{Engine, count};
@@ -59,7 +59,7 @@ impl Timeline {
         let area = ui.max_rect();
         if std::mem::take(&mut self.fit) {
             let slots = (engine.project.frames.len() + 1).max(1) as f32;
-            let zoom = ((area.width() - HEAD - 24.0) / slots).clamp(12.0, 108.0);
+            let zoom = ((area.width() - head_width(area.width()) - 24.0) / slots).clamp(12.0, 108.0);
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
         let bar = Rect::from_min_size(area.min, vec2(area.width(), bar_height(area.width())));
@@ -70,7 +70,8 @@ impl Timeline {
         });
         let strip = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
         ui.painter().rect_filled(strip, 0.0, theme::SUNKEN);
-        let heads = Rect::from_min_max(strip.min, pos2(strip.left() + HEAD, strip.bottom()));
+        let head = head_width(area.width());
+        let heads = Rect::from_min_max(strip.min, pos2(strip.left() + head, strip.bottom()));
         // Without the scroll bar under the frames.
         let layers = Rect::from_min_max(strip.min + vec2(0.0, RULER + CELL), strip.max - vec2(0.0, 14.0));
         self.layers.scroll(ui, layers, engine);
@@ -80,14 +81,16 @@ impl Timeline {
         });
         ui.painter().rect_filled(heads, 0.0, theme::PANEL);
         ui.painter().vline(heads.right(), heads.y_range(), Stroke::new(1.0, theme::LINE));
-        let title = Rect::from_min_size(heads.min, vec2(HEAD, RULER)).shrink2(vec2(8.0, 0.0));
+        let title = Rect::from_min_size(heads.min, vec2(head, RULER)).shrink2(vec2(8.0, 0.0));
         ui.scope_builder(UiBuilder::new().max_rect(title).layout(Layout::left_to_right(Align::Center)), |ui| {
             self.layers.title(ui, engine, out);
         });
-        let frames = Rect::from_min_size(heads.min + vec2(0.0, RULER), vec2(HEAD, CELL));
+        let frames = Rect::from_min_size(heads.min + vec2(0.0, RULER), vec2(head, CELL));
         let at = frames.left_center() + vec2(10.0, -3.0);
         ui.painter().text(at, Align2::LEFT_CENTER, icon::CAMERA, FontId::proportional(15.0), WEAK);
-        ui.painter().text(at + vec2(24.0, 0.0), Align2::LEFT_CENTER, "Frames", FontId::proportional(13.0), TEXT);
+        if head > 100.0 {
+            ui.painter().text(at + vec2(24.0, 0.0), Align2::LEFT_CENTER, "Frames", FontId::proportional(13.0), TEXT);
+        }
         ui.painter().hline(heads.x_range(), layers.top(), Stroke::new(1.0, theme::LINE));
         self.layers.heads(ui, layers.with_max_x(heads.right() - 1.0), engine, out);
     }
@@ -593,9 +596,13 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     let split = area.height() > BAR;
     let upper = if split { area.with_max_y(area.top() + BAR - 4.0) } else { area };
     let lower = if split { area.with_min_y(upper.bottom() - 4.0) } else { area };
-    let tight = split && area.width() < 580.0;
+    let tight = area.width() < 580.0;
+    // Only what one needs all the time.
+    let tiny = area.width() < 420.0;
     ui.scope_builder(UiBuilder::new().max_rect(lower).layout(Layout::left_to_right(Align::Center)), |ui| {
-        ui.label("Rate");
+        if !tiny {
+            ui.label("Rate");
+        }
         let mut fps = project.fps;
         let field = DragValue::new(&mut fps).range(MIN_FPS..=MAX_FPS).speed(0.1).max_decimals(3).suffix(" fps").update_while_editing(false);
         if ui.add_sized([68.0, 24.0], field).on_hover_text(
@@ -614,13 +621,13 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     let wide = area.width() > 960.0;
     let choice = !project.overlays.is_empty();
     // The button is in its place even when there is no choice, or Take picture would move.
-    let middle = Rect::from_center_size(upper.center(), vec2(if wide { 424.0 } else { 336.0 }, upper.height()));
+    let middle = Rect::from_center_size(upper.center(), vec2(if wide { 424.0 } else if tiny { 264.0 } else { 336.0 }, upper.height()));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.x = if tiny { 4.0 } else { 6.0 };
         if choice {
             play_all_button(ui, project.play_all, wide, out);
         } else {
-            ui.add_space(if wide { 128.0 } else { 40.0 });
+            ui.add_space(if wide { 128.0 } else if tiny { 38.0 } else { 40.0 });
         }
         let loops = if project.looped { "Loop is on" } else { "Loop is off" };
         if icon_button(ui, icon::REPEAT, loops, project.looped, true).clicked() {
@@ -638,8 +645,9 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
             out.push(Action::Step { by: 1 });
         }
         ui.add_space(4.0);
-        let text = RichText::new(format!("{}  Capture", icon::CAMERA)).color(Color32::WHITE).strong();
-        let button = egui::Button::new(text).fill(Color32::from_rgb(196, 48, 40)).min_size(vec2(112.0, 34.0));
+        let text = if tiny { icon::CAMERA.to_owned() } else { format!("{}  Capture", icon::CAMERA) };
+        let text = RichText::new(text).color(Color32::WHITE).strong();
+        let button = egui::Button::new(text).fill(Color32::from_rgb(196, 48, 40)).min_size(vec2(if tiny { 52.0 } else { 112.0 }, 34.0));
         if ui
             .add_enabled(engine.can_capture(), button)
             .on_hover_text(match project.angles.len() {
@@ -660,23 +668,32 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         if icon_button(ui, icon::ARROWS_OUT_LINE_HORIZONTAL, tip, false, !project.frames.is_empty()).clicked() {
             fit = true;
         }
-        ui.label(RichText::new(icon::IMAGE).size(19.0).color(WEAK));
-        ui.spacing_mut().slider_width = 80.0;
+        if !tight {
+            ui.label(RichText::new(icon::IMAGE).size(19.0).color(WEAK));
+        }
+        ui.spacing_mut().slider_width = if tiny { 48.0 } else { 80.0 };
         let slider = egui::Slider::new(&mut zoom, 6.0..=240.0).logarithmic(true).show_value(false);
         let tip = "Timeline zoom";
         if ui.add(slider).on_hover_text(tip).accessible_name("Timeline zoom").changed() {
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
-        ui.label(RichText::new(icon::IMAGE).size(12.0).color(WEAK));
-        ui.separator();
+        if !tight {
+            ui.label(RichText::new(icon::IMAGE).size(12.0).color(WEAK));
+        }
+        if !tiny {
+            ui.separator();
+        }
         // Of the film, whatever goes on after it.
         let total = n;
         let seconds = |frames: usize| {
             let s = frames as f64 / project.fps;
             format!("{}:{:05.2}", (s / 60.0) as u64, s % 60.0)
         };
-        let text = format!("{} / {}", seconds(project.time_of(engine.slot())), seconds(total));
-        ui.label(RichText::new(text).color(WEAK)).on_hover_text("Playhead / duration");
+        let (now, total) = (seconds(project.time_of(engine.slot())), seconds(total));
+        let tip = format!("Playhead / duration\n{now} / {total}");
+        // Where it is narrow, the clear button of the range is of more use.
+        let text = if tiny && project.range.is_some() { String::new() } else if tiny { now } else { format!("{now} / {total}") };
+        ui.label(RichText::new(text).color(WEAK)).on_hover_text(tip);
         // Or someone wonders where the rest of the film has gone.
         if let Some([a, b]) = project.range {
             let text = if area.width() > 1300.0 {

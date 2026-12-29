@@ -2,6 +2,7 @@
 //! dragged, dragging a panel elsewhere, and panels in windows of their own.
 
 use super::dialogs::Dialogs;
+use super::flow::Flow;
 use super::theme::{self, ACCENT, TEXT, WEAK};
 use super::{Actions, App, SECTIONS, inspector, now};
 use crate::action::{Action, DEFAULT_LAYOUT};
@@ -15,26 +16,40 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Height of the row with the tabs.
+/// Height of the bar with the tabs, by which a group is moved.
 const TABS: f32 = 26.0;
 /// How far from the edge of the main window a panel goes along all of it.
-const EDGE: f32 = 14.0;
+const EDGE: f32 = 18.0;
+/// Of the line that shows where a panel goes.
+const LINE: f32 = 4.0;
+/// The least width of a column in a stack, if there is more than one.
+const COLUMN: f32 = 260.0;
 
 /// What there is of a drag, and what could be hit with it. Positions are on the screen, because a panel
 /// can be dragged from one window to another.
 #[derive(Default)]
 pub struct Dock {
-    drag: Option<(Pane, Pos2)>,
-    /// Whether the panel that is dragged was still there in this pass.
+    drag: Option<Drag>,
+    /// Whether what is dragged was still there in this pass.
     held: bool,
     dropped: bool,
     zones: Vec<Zone>,
     /// All windows with panels, those of their own first.
     windows: Vec<(Option<u64>, Rect)>,
     /// Where it would go, from the pass before.
-    target: Option<Target>,
+    aim: Option<Aim>,
     /// Where windows were when they opened. Telling the system where they are now would hold them there.
     opened: BTreeMap<u64, (Option<[f32; 2]>, [f32; 2])>,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    pane: Pane,
+    /// With its whole group.
+    all: bool,
+    at: Pos2,
+    /// Into a window of its own, whatever is under it, as in Premiere: with ⌘ held down.
+    loose: bool,
 }
 
 /// A group as it was drawn.
@@ -46,13 +61,18 @@ struct Zone {
     panels: Vec<(Pane, Rect)>,
 }
 
+/// What happens if it is let go of now.
 #[derive(Clone)]
-struct Target {
+struct Aim {
     window: Option<u64>,
-    place: Place,
-    preview: Rect,
-    /// It is a line between two others.
-    line: bool,
+    /// None = there is no room for it here.
+    place: Option<Place>,
+    /// The landing zone: the group, or the whole window, that it goes to.
+    zone: Rect,
+    /// The seam that it goes into.
+    line: Rect,
+    /// The room it will have there.
+    room: Rect,
 }
 
 impl Dock {
@@ -63,96 +83,115 @@ impl Dock {
         self.drag = None;
     }
 
-    /// Lets a panel be dragged by its tab or title.
-    fn grab(&mut self, r: &Response, pane: Pane, origin: Vec2) {
+    fn moves(&self, zone: &Zone, pane: Pane) -> bool {
+        self.drag.is_some_and(|d| d.pane == pane || d.all && zone.panels.iter().any(|(p, _)| *p == d.pane))
+    }
+
+    /// Lets a panel be dragged by its tab or title, or its group by the bar.
+    fn grab(&mut self, r: &Response, pane: Pane, all: bool, origin: Vec2) {
         if r.drag_started_by(egui::PointerButton::Primary) {
-            self.drag = r.interact_pointer_pos().map(|p| (pane, p + origin));
+            self.drag = r.interact_pointer_pos().map(|p| Drag { pane, all, at: p + origin, loose: false });
         }
-        if let Some((dragged, at)) = &mut self.drag
-            && *dragged == pane
-        {
+        if let Some(drag) = self.drag.as_mut().filter(|d| d.pane == pane && d.all == all) {
             self.held |= r.dragged() || r.drag_stopped();
-            *at = r.interact_pointer_pos().map_or(*at, |p| p + origin);
+            drag.at = r.interact_pointer_pos().map_or(drag.at, |p| p + origin);
+            drag.loose = r.ctx.input(|i| i.modifiers.command);
             self.dropped |= r.drag_stopped();
         }
-        if r.dragged() {
-            r.ctx.set_cursor_icon(CursorIcon::Grabbing);
-        } else if r.hovered() {
-            r.ctx.set_cursor_icon(CursorIcon::PointingHand);
+        if r.dragged() && self.drag.is_some() {
+            let refused = self.aim.as_ref().is_some_and(|a| a.place.is_none());
+            r.ctx.set_cursor_icon(if refused { CursorIcon::NotAllowed } else { CursorIcon::Grabbing });
         }
     }
 
-    /// Where a panel would go if it were let go of now.
-    fn aim(&self, panels: &Panels, shown: &BTreeSet<Pane>) -> Option<Target> {
-        let (pane, at) = self.drag?;
-        let Some((window, all)) = self.windows.iter().find(|(_, r)| r.contains(at)) else {
-            // Out of every window: into one of its own, under the pointer.
-            let alone = panels.window_of(pane).filter(|w| w.node.panels().len() == 1).map(|w| w.size);
-            let place = Place::Window { at: Some((at - vec2(60.0, 14.0)).into()), size: alone };
-            return Some(Target { window: None, place, preview: Rect::NOTHING, line: false });
-        };
-        let target = |place, preview, line| Some(Target { window: *window, place, preview, line });
-        // A narrow part of the picture is still better than none, but not one that nothing fits in.
-        let fits = |place: &Place| {
+    /// Where it would go. Every place in a window leads somewhere, except where it is already.
+    fn aim(&self, panels: &Panels, shown: &BTreeSet<Pane>) -> Option<Aim> {
+        let Drag { pane, all, at, loose } = self.drag?;
+        let under = self.windows.iter().find(|(_, r)| r.contains(at));
+        if loose || under.is_none() {
+            let own = panels.window_of(pane).filter(|w| all || w.node.panels().len() == 1).map(|w| w.size);
+            let size = own.unwrap_or(pane.usual());
+            let from = at - vec2(60.0, 14.0);
+            let place = Some(Place::Window { at: Some(from.into()), size: Some(size) });
+            let room = Rect::from_min_size(from, size.into());
+            return Some(Aim { window: under.and_then(|u| u.0), place, zone: Rect::NOTHING, line: Rect::NOTHING, room });
+        }
+        let (window, whole) = *under?;
+        // How large it becomes there, if everything still has room afterwards.
+        let landing = |place: &Place| {
             let mut after = panels.clone();
-            after.move_to(pane, place.clone()).is_ok() && {
-                let [w, h] = after.tree_of(pane).least(shown);
-                window.is_some() || w <= all.width() + 0.5 && h <= all.height() + 0.5
-            }
+            after.move_to(pane, all, place.clone()).ok()?;
+            let shown: BTreeSet<Pane> = shown.iter().copied().filter(|p| window.is_some() || after.window_of(*p).is_none()).collect();
+            let tree = after.tree_of(pane);
+            let [w, h] = tree.least(&shown);
+            let fits = window.is_some() || w <= whole.width() + 0.5 && h <= whole.height() + 0.5;
+            tree.size_of(pane, whole.size().into(), &shown).filter(|_| fits)
         };
+        let at_side = |place: Place, side: Side, zone: Rect| {
+            let size = landing(&place)?;
+            let room = part_of(zone, side, size[side.down() as usize]);
+            Some(Aim { window, place: Some(place), zone, line: part_of(zone, side, LINE), room })
+        };
+        // Along a whole side of the window.
         if window.is_none() {
-            let near = [at.x - all.left(), all.right() - at.x, at.y - all.top(), all.bottom() - at.y];
-            for (side, _) in Side::ALL.into_iter().zip(near).filter(|(_, d)| *d < EDGE) {
-                let place = Place::Edge { side };
-                if fits(&place) {
-                    return target(place, part_of(*all, side, pane.usual()[side.down() as usize]), false);
-                }
+            let near = [at.x - whole.left(), whole.right() - at.x, at.y - whole.top(), whole.bottom() - at.y];
+            let edge = Side::ALL.into_iter().zip(near).filter(|(_, d)| *d < EDGE);
+            if let Some(aim) = edge.into_iter().find_map(|(side, _)| at_side(Place::Edge { side }, side, whole)) {
+                return Some(aim);
             }
         }
-        let zone = self.zones.iter().find(|z| z.window == *window && z.area.contains(at))?;
-        let first = zone.panels.first()?.0;
-        let alone = zone.panels.len() == 1 && first == pane;
-        if alone {
+
+        let zone = self.zones.iter().find(|z| z.window == window && z.area.contains(at))?;
+        let anchor = zone.panels.first()?.0;
+        let own = zone.panels.iter().any(|(p, _)| *p == pane);
+        if own && (all || zone.panels.len() == 1) {
             return None;
         }
         let area = zone.area;
-        let joins = !(zone.stacked && pane.fills());
-        // Among the tabs.
-        if !zone.stacked && at.y < area.top() + TABS {
-            let next = zone.panels.iter().find(|(_, r)| at.x < r.center().x);
-            let x = next.or(zone.panels.last()).map_or(area.left(), |(_, r)| if next.is_some() { r.left() } else { r.right() });
-            let line = Rect::from_x_y_ranges(x - 1.5..=x + 1.5, area.top()..=area.top() + TABS);
-            return target(Place::With { panel: first, before: next.map(|n| n.0) }, line, true);
-        }
-        // Along a side.
-        let (wide, high) = ((area.width() * 0.25).min(110.0), if zone.stacked { 14.0 } else { (area.height() * 0.25).min(80.0) });
-        let near = [(at.x - area.left()) / wide, (area.right() - at.x) / wide, (at.y - area.top()) / high, (area.bottom() - at.y) / high];
-        let mut sides: Vec<_> = Side::ALL.into_iter().zip(near).filter(|(_, d)| *d < 1.0).collect();
-        sides.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for (side, _) in sides {
-            let half = if side.down() { area.height() } else { area.width() } / 2.0;
-            let picture = zone.panels.iter().any(|(p, _)| *p == Pane::Viewer);
-            let size = if picture { half.min(pane.usual()[side.down() as usize]) } else { half };
-            let place = Place::Beside { panel: first, side, size: Some(size) };
-            if fits(&place) {
-                return target(place, part_of(area, side, size), false);
-            }
-        }
+        let body = area.with_min_y((area.top() + TABS).min(area.bottom() - 1.0));
+        let refused = Some(Aim { window, place: None, zone: area, line: Rect::NOTHING, room: area });
+        let into = |before: Option<Pane>, line: Rect, room: Rect| {
+            let place = Place::With { panel: anchor, before };
+            landing(&place)?;
+            Some(Aim { window, place: Some(place), zone: area, line, room })
+        };
+        let after = |pane: Pane| zone.panels.iter().map(|p| p.0).skip_while(|p| *p != pane).nth(1);
+        let has_big = zone.panels.iter().any(|(p, _)| p.fills());
+
         if zone.stacked {
-            let next = zone.panels.iter().find(|(_, r)| at.y < r.center().y);
-            let y = next.or(zone.panels.last()).map_or(area.top(), |(_, r)| if next.is_some() { r.top() } else { r.bottom() });
-            let y = y.clamp(area.top() + 2.0, area.bottom() - 2.0);
-            let line = Rect::from_x_y_ranges(area.x_range().shrink(6.0), y - 1.5..=y + 1.5);
-            return target(Place::With { panel: first, before: next.map(|n| n.0) }, line, true).filter(|_| joins);
+            let near = [(Side::Left, at.x - area.left()), (Side::Right, area.right() - at.x), (Side::Bottom, area.bottom() - at.y)];
+            let beside = near.into_iter().find(|(side, d)| *d < if side.down() { 24.0 } else { (area.width() * 0.2).min(56.0) });
+            if let Some(aim) = beside.and_then(|(side, _)| at_side(Place::Beside { panel: anchor, side, size: self.share(panels, pane, anchor, side, area) }, side, area)) {
+                return Some(aim);
+            }
+            // Between two of them: the one that is nearest, and which half of it.
+            let (near, rect) = *zone.panels.iter().min_by(|a, b| a.1.distance_to_pos(at).total_cmp(&b.1.distance_to_pos(at)))?;
+            let below = at.y > rect.center().y;
+            let y = if below { rect.bottom() } else { rect.top() }.clamp(body.top() + 2.0, body.bottom() - 2.0);
+            let line = Rect::from_x_y_ranges(rect.x_range().shrink(4.0), y - LINE / 2.0..=y + LINE / 2.0);
+            return into(if below { after(near) } else { Some(near) }, line, Rect::NOTHING).or(refused);
         }
-        if zone.panels.iter().any(|(p, _)| *p == Pane::Viewer) {
-            // On the picture it stays loose, as in Photoshop: a tab over the picture would hide it.
-            let size = pane.usual();
-            let from = at - vec2(60.0, 14.0);
-            let place = Place::Window { at: Some(from.into()), size: None };
-            return target(place, Rect::from_min_size(from, size.into()).intersect(area), false);
+        let seam = |x: f32| Rect::from_x_y_ranges(x - LINE / 2.0..=x + LINE / 2.0, area.top()..=area.top() + TABS);
+        // Among the tabs.
+        if at.y < body.top() {
+            let next = zone.panels.iter().find(|(_, r)| at.x < r.center().x);
+            let x = next.map(|(_, r)| r.left()).or(zone.panels.last().map(|(_, r)| r.right())).unwrap_or(area.left());
+            return into(next.map(|n| n.0), seam(x.max(area.left() + LINE / 2.0)), body).or(refused);
         }
-        target(Place::With { panel: first, before: None }, area.with_min_y(area.top() + TABS), false)
+        // At the nearest side. In the middle it joins the group, but nothing covers the picture or the timeline.
+        let (x, y) = ((at.x - body.left()) / body.width(), (at.y - body.top()) / body.height());
+        let mut sides: Vec<_> = Side::ALL.into_iter().zip([x, 1.0 - x, y, 1.0 - y]).collect();
+        sides.sort_by(|a, b| a.1.total_cmp(&b.1));
+        if !has_big && sides[0].1 > 0.27 {
+            let x = zone.panels.last().map_or(area.left(), |(_, r)| r.right());
+            return if own { None } else { into(None, seam(x), body).or(refused) };
+        }
+        let beside = |side| at_side(Place::Beside { panel: anchor, side, size: self.share(panels, pane, anchor, side, area) }, side, area);
+        sides.into_iter().find_map(|(side, _)| beside(side)).or(refused)
+    }
+
+    fn share(&self, panels: &Panels, pane: Pane, anchor: Pane, side: Side, area: Rect) -> Option<f32> {
+        Some(panels.share(pane, anchor, side, if side.down() { area.height() } else { area.width() }))
     }
 }
 
@@ -214,15 +253,14 @@ impl App {
         self.node(ui, area, &tree, None, &mut Vec::new(), &shown, out);
         self.paint_drag(ui.ctx(), None);
 
-        let panels = &self.engine.settings.panels;
-        self.dock.target = self.dock.aim(panels, &useful(&self.engine));
+        self.dock.aim = self.dock.aim(&self.engine.settings.panels, &useful(&self.engine));
         if self.dock.drag.is_some() {
             ui.ctx().request_repaint();
         }
         if std::mem::take(&mut self.dock.dropped)
-            && let (Some((panel, _)), Some(target)) = (self.dock.drag.take(), self.dock.target.take())
+            && let (Some(drag), Some(Aim { place: Some(to), .. })) = (self.dock.drag.take(), self.dock.aim.take())
         {
-            out.push(Action::MovePanel { panel, to: target.place });
+            out.push(Action::MovePanel { panel: drag.pane, to, group: drag.all });
         }
         if !self.dock.held {
             self.dock.drag = None;
@@ -293,23 +331,15 @@ impl App {
             Node::Row(parts) => (parts, false),
             Node::Column(parts) => (parts, true),
         };
-        let axis = down as usize;
-        let here: Vec<usize> = (0..parts.len()).filter(|i| parts[*i].node.has(shown)).collect();
-        if here.is_empty() {
-            return;
-        }
-        let some: Vec<_> = here.iter().map(|i| &parts[*i]).collect();
-        let flexible = panels::flexible(&some, shown);
-        let wanted: Vec<_> = some.iter().map(|p| (p.size, p.node.least(shown)[axis])).collect();
         let total = if down { area.height() } else { area.width() };
-        let sizes = panels::lengths(&wanted, flexible, total);
+        let panels::Split { here, wanted, flexible, sizes } = panels::split(parts, down, total, shown);
         let mut from = if down { area.top() } else { area.left() };
         let mut edges = Vec::new();
         for (n, size) in sizes.iter().enumerate() {
             let rect = if down { Rect::from_x_y_ranges(area.x_range(), from..=from + size) } else { Rect::from_x_y_ranges(from..=from + size, area.y_range()) };
             from += size;
             path.push(here[n]);
-            self.node(ui, rect, &some[n].node, window, path, shown, out);
+            self.node(ui, rect, &parts[here[n]].node, window, path, shown, out);
             path.pop();
             if n + 1 < sizes.len() {
                 edges.push(from);
@@ -324,7 +354,7 @@ impl App {
             };
             // The one that changes; the flexible one takes the rest.
             let changes = if n < flexible { n } else { n + 1 };
-            let titles = some[changes].node.panels().into_iter().find(|p| shown.contains(p)).map_or("", Pane::title);
+            let titles = parts[here[changes]].node.panels().into_iter().find(|p| shown.contains(p)).map_or("", Pane::title);
             let r = ui.interact(strip(4.0), ui.scope_id().with(("edge", window, &*path, here[n])), Sense::drag());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Resize {titles}")));
             let active = (r.hovered() || r.dragged()) && !self.dock.dragging();
@@ -365,41 +395,67 @@ impl App {
         ui.painter().rect_filled(area, 0.0, theme::PANEL);
         let mut zone = Zone { window, area: area.translate(origin), stacked: group.stacked, panels: Vec::new() };
 
+        // Under the tabs: what is free of it moves the whole group. Everything it does is in its menu too, so it
+        // is no control that one could go to with the keyboard.
+        let bar = Rect::from_min_size(area.min, vec2(area.width(), TABS));
+        let several = all.len() > 1;
+        let grip = ui.interact(bar, ui.scope_id().with("bar"), Sense::CLICK | Sense::DRAG);
+        grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} group", all[0].title())));
+        let lit = grip.hovered() && !self.dock.dragging();
+        ui.painter().rect_filled(bar, 0.0, if lit { theme::LINE } else { theme::SUNKEN });
+        if lit {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        self.dock.grab(&grip, first, several, origin);
+        grip.context_menu(|ui| self.pane_menu(ui, first, several, group, window, out));
+        let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(bar.shrink2(vec2(4.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+        tools.spacing_mut().item_spacing.x = 2.0;
+        let menu = Button::new(RichText::new(icon::DOTS_THREE_VERTICAL).size(16.0).color(WEAK)).frame(false).min_size(vec2(24.0, 24.0));
+        let name = if group.stacked { "Panel group menu".to_owned() } else { format!("{} panel menu", first.title()) };
+        MenuButton::from_button(menu)
+            .ui(&mut tools, |ui| self.pane_menu(ui, first, group.stacked, group, window, out))
+            .0
+            .on_hover_text("Panel menu")
+            .accessible_name(name);
+
         if group.stacked {
-            let inner = area.shrink2(vec2(10.0, 4.0));
-            ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            let at = bar.left_center() + vec2(9.0, 0.0);
+            ui.painter().text(at, Align2::LEFT_CENTER, icon::DOTS_SIX, FontId::proportional(16.0), if lit { TEXT } else { WEAK });
+            grip.on_hover_text("Drag to move these panels together. Drag a title to move one.");
+            let inner = area.with_min_y(bar.bottom()).shrink2(vec2(10.0, 2.0));
+            ui.scope_builder(UiBuilder::new().id_salt("stack").max_rect(inner), |ui| {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     // Room for the scroll bar, whether it is there or not, or all would move when it comes.
                     ui.set_width(ui.available_width() - 12.0);
-                    for (i, pane) in all.iter().enumerate() {
-                        let top = ui.cursor().top();
-                        ui.push_id(pane, |ui| self.section(ui, *pane, group, window, origin, out));
-                        if i + 1 < all.len() {
-                            ui.separator();
+                    Flow::show(ui, COLUMN, |flow| {
+                        for pane in &all {
+                            let line = !flow.at_top();
+                            let rect = flow.add(|ui| {
+                                let rect = ui.scope(|ui| {
+                                    if line {
+                                        ui.separator();
+                                    }
+                                    ui.push_id(pane, |ui| self.section(ui, *pane, group, window, origin, out));
+                                });
+                                rect.response.rect
+                            });
+                            let rect = Rect::from_min_size(rect.min, vec2(flow.width(), rect.height())).expand2(vec2(8.0, 4.0));
+                            zone.panels.push((*pane, rect.translate(origin)));
                         }
-                        let rect = Rect::from_x_y_ranges(area.x_range(), top..=ui.cursor().top());
-                        zone.panels.push((*pane, rect.translate(origin)));
-                    }
+                    });
                 });
             });
             self.dock.zones.push(zone);
             return;
         }
+        if lit {
+            grip.on_hover_text(if several { "Drag to move these panels together" } else { "Drag to move the panel" });
+        }
 
-        let bar = Rect::from_min_size(area.min, vec2(area.width(), TABS));
-        ui.painter().rect_filled(bar, 0.0, theme::SUNKEN);
-        let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(bar.shrink2(vec2(4.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
-        tools.spacing_mut().item_spacing.x = 2.0;
-        let menu = Button::new(RichText::new(icon::DOTS_THREE_VERTICAL).size(16.0).color(WEAK)).frame(false).min_size(vec2(24.0, 24.0));
-        MenuButton::from_button(menu)
-            .ui(&mut tools, |ui| self.pane_menu(ui, first, group, window, out))
-            .0
-            .on_hover_text("Panel menu")
-            .accessible_name(format!("{} panel menu", first.title()));
         // The buttons of the panel are beside the tabs, or below them if they would hide one.
         let widths: Vec<f32> = all.iter().map(|p| tab_width(&ui, *p)).collect();
         let needed: f32 = widths.iter().sum();
-        let below = all.len() > 1 && area.width() < needed + 130.0;
+        let below = several && area.width() < needed + 130.0;
         if !below {
             inspector::buttons(&mut tools, &self.engine, first, out);
         }
@@ -409,9 +465,9 @@ impl App {
         tabs.set_clip_rect(bar.with_max_x(room).intersect(clip));
         tabs.spacing_mut().item_spacing.x = 0.0;
         for (pane, width) in all.iter().zip(widths) {
-            let r = self.tab(&mut tabs, *pane, width * squeeze, *pane == first, all.len() > 1, origin, out);
+            let r = self.tab(&mut tabs, *pane, width * squeeze, *pane == first, several, origin, out);
             zone.panels.push((*pane, r.rect.translate(origin)));
-            r.context_menu(|ui| self.pane_menu(ui, *pane, group, window, out));
+            r.context_menu(|ui| self.pane_menu(ui, *pane, false, group, window, out));
         }
         self.dock.zones.push(zone);
 
@@ -446,7 +502,10 @@ impl App {
         if r.clicked() {
             out.push(Action::ShowPanel { panel: pane, on: true });
         }
-        self.dock.grab(&r, pane, origin);
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        self.dock.grab(&r, pane, false, origin);
         r.on_hover_text(format!("{}. Drag to move the panel, right-click for more.", pane.title()))
     }
 
@@ -464,15 +523,31 @@ impl App {
         let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
         let font = FontId::proportional(13.0);
         let x = ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, caret, font.clone(), color).right();
-        ui.painter().text(pos2(x + 7.0, rect.center().y), Align2::LEFT_CENTER, title, font, color);
-        self.dock.grab(&r, pane, origin);
+        // Its buttons are at the right, whatever the title is.
+        let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+        if rect.width() < 220.0 {
+            tools.spacing_mut().item_spacing.x = 0.0;
+        }
+        inspector::buttons(&mut tools, &self.engine, pane, out);
+        let room = if inspector::has_buttons(&self.engine, pane) { tools.min_rect().left() } else { rect.right() } - x - 11.0;
+        let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(10.0));
+        let text = ui.painter().layout_job(job);
+        let (at, wide) = (pos2(x + 7.0, rect.center().y - text.size().y / 2.0), text.size().x);
+        ui.painter().galley(at, text, color);
+        let x = at.x + wide;
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if r.hovered() && wide + 22.0 < room {
+            ui.painter().text(pos2(x + 8.0, rect.center().y), Align2::LEFT_CENTER, icon::DOTS_SIX_VERTICAL, FontId::proportional(14.0), WEAK);
+        }
+        self.dock.grab(&r, pane, false, origin);
         if r.clicked() {
             out.push(Action::CollapseSection { section: name.to_owned(), on: open });
         }
-        r.context_menu(|ui| self.pane_menu(ui, pane, group, window, out));
+        r.context_menu(|ui| self.pane_menu(ui, pane, false, group, window, out));
         r.on_hover_text(format!("{verb}. Drag to move the panel, right-click for more."));
-        let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(rect).layout(Layout::right_to_left(Align::Center)));
-        inspector::buttons(&mut tools, &self.engine, pane, out);
         if inspector::just_chosen(ui, &self.engine, pane, out) {
             ui.scroll_to_rect_animation(rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
         }
@@ -486,7 +561,7 @@ impl App {
         let frame = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6));
         match pane {
             Pane::Viewer => {
-                Panel::bottom("now").frame(frame).exact_size(now::height(&self.engine)).resizable(false).show(ui, |ui| {
+                Panel::bottom("now").frame(frame).exact_size(now::height(&self.engine, ui.max_rect().width())).resizable(false).show(ui, |ui| {
                     self.now.show(ui, &self.engine, out);
                 });
                 self.picture(ui, out);
@@ -515,12 +590,12 @@ impl App {
         }
     }
 
-    /// All that dragging does, without dragging.
-    fn pane_menu(&self, ui: &mut Ui, pane: Pane, group: &Group, window: Option<u64>, out: &mut Actions) {
+    /// All that dragging does, without dragging. `all`: with the whole group.
+    fn pane_menu(&self, ui: &mut Ui, pane: Pane, all: bool, group: &Group, window: Option<u64>, out: &mut Actions) {
         let panels = &self.engine.settings.panels;
         let shown = if window.is_some() { useful(&self.engine) } else { docked(&self.engine) };
         ui.set_min_width(170.0);
-        let mut go = |to| out.push(Action::MovePanel { panel: pane, to });
+        let mut go = |to| out.push(Action::MovePanel { panel: pane, to, group: all });
         if ui.button("Open in new window").clicked() {
             go(Place::Window { at: None, size: None });
         }
@@ -538,7 +613,7 @@ impl App {
             let others = Pane::ALL.into_iter().filter(|p| !group.panels.contains(p) && useful(&self.engine).contains(p));
             for other in others {
                 let stacked = panels.tree_of(other).group_of(other).is_some_and(|g| g.stacked);
-                if ui.add_enabled(!(stacked && pane.fills()), Button::new(other.title())).clicked() {
+                if ui.add_enabled(!(stacked && if all { group.panels.iter().any(|p| p.fills()) } else { pane.fills() }), Button::new(other.title())).clicked() {
                     go(Place::With { panel: other, before: None });
                 }
             }
@@ -551,31 +626,58 @@ impl App {
             }
         }
         ui.separator();
-        if ui.add_enabled(pane != Pane::Viewer, Button::new("Close panel")).clicked() {
-            out.push(Action::ShowPanel { panel: pane, on: false });
+        let close: Vec<Pane> = if all { group.panels.clone() } else { vec![pane] };
+        let name = if close.len() > 1 { "Close these panels" } else { "Close panel" };
+        if ui.add_enabled(!close.contains(&Pane::Viewer), Button::new(name)).clicked() {
+            out.extend(close.into_iter().map(|panel| Action::ShowPanel { panel, on: false }));
         }
     }
 
-    /// Shows where a panel would go, in the window where that is.
+    /// Shows where a panel would go: the zone it lands in, a line at the seam, and the room it gets.
     fn paint_drag(&self, ctx: &Context, window: Option<u64>) {
-        let Some((pane, at)) = self.dock.drag else { return };
+        let Some(drag) = self.dock.drag else { return };
         let origin = origin(ctx);
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique(("drag", window))));
-        if let Some(target) = self.dock.target.as_ref().filter(|t| t.window == window) {
-            let rect = target.preview.translate(-origin);
-            if target.line {
-                painter.rect_filled(rect, 1.0, ACCENT);
-            } else if rect.is_positive() {
-                painter.rect_filled(rect, 4.0, ACCENT.gamma_multiply(0.22));
-                painter.rect_stroke(rect, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-                if matches!(target.place, Place::Window { .. }) {
-                    painter.text(rect.center(), Align2::CENTER_CENTER, "New window", FontId::proportional(13.0), Color32::WHITE);
+        // What is on its way is faint where it was.
+        for zone in self.dock.zones.iter().filter(|z| z.window == window) {
+            for (_, rect) in zone.panels.iter().filter(|(p, _)| self.dock.moves(zone, *p)) {
+                painter.rect_filled(rect.intersect(zone.area).translate(-origin), 0.0, Color32::from_black_alpha(130));
+            }
+        }
+        let mut says = "";
+        if let Some(aim) = &self.dock.aim {
+            says = match aim.place {
+                None => "No room here",
+                Some(Place::Window { .. }) => "New window",
+                _ => "",
+            };
+            if aim.window == window {
+                let shift = |rect: Rect| rect.translate(-origin);
+                if aim.zone.is_positive() {
+                    painter.rect_stroke(shift(aim.zone), 0.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.7)), StrokeKind::Inside);
+                }
+                if aim.place.is_none() {
+                    painter.rect_filled(shift(aim.zone), 0.0, Color32::from_black_alpha(110));
+                } else if aim.room.is_positive() {
+                    painter.rect_filled(shift(aim.room), 0.0, ACCENT.gamma_multiply(0.16));
+                }
+                if says == "New window" {
+                    painter.rect_stroke(shift(aim.room), 4.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                }
+                if aim.line.is_positive() {
+                    painter.rect_filled(shift(aim.line), LINE / 2.0, ACCENT);
                 }
             }
         }
-        if self.dock.windows.iter().find(|(_, r)| r.contains(at)).is_some_and(|(w, _)| *w == window) {
-            let text = painter.layout_no_wrap(pane.title().to_owned(), FontId::proportional(12.0), theme::ON_ACCENT);
-            let chip = Rect::from_min_size(at - origin + vec2(12.0, 10.0), text.size() + vec2(16.0, 8.0));
+        if self.dock.windows.iter().find(|(_, r)| r.contains(drag.at)).is_some_and(|(w, _)| *w == window) {
+            let count = if drag.all { self.dock.zones.iter().find(|z| z.panels.iter().any(|(p, _)| *p == drag.pane)).map_or(1, |z| z.panels.len()) } else { 1 };
+            let title = if count > 1 { format!("{count} panels") } else { drag.pane.title().to_owned() };
+            let text = if says.is_empty() { title } else { format!("{title}  ·  {says}") };
+            let text = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::ON_ACCENT);
+            // Beside the pointer, and never out of sight.
+            let size = text.size() + vec2(16.0, 8.0);
+            let most = ctx.content_rect().max - size - vec2(4.0, 4.0);
+            let chip = Rect::from_min_size((drag.at - origin + vec2(14.0, 12.0)).min(most), size);
             painter.rect_filled(chip, 5.0, ACCENT);
             painter.galley(chip.min + vec2(8.0, 4.0), text, theme::ON_ACCENT);
         }

@@ -6,7 +6,7 @@ use super::{Actions, delete_near};
 use crate::action::{Action, Selected};
 use crate::engine::recording::Listening;
 use crate::engine::{Deed, Engine};
-use eframe::egui::{self, Align, Button, Layout, RichText, Sense, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Button, Layout, Rect, RichText, Sense, TextEdit, Ui, UiBuilder, vec2};
 use egui_phosphor::regular as icon;
 use std::time::{Duration, Instant};
 use stopenmotion_core::Slot;
@@ -14,8 +14,23 @@ use stopenmotion_core::Slot;
 const HEIGHT: f32 = 46.0;
 const BIG: f32 = 128.0;
 
-pub fn height(engine: &Engine) -> f32 {
-    if engine.ui.big { BIG } else { HEIGHT }
+/// Below this the buttons have a line of their own. It goes by the width alone, so that nothing moves.
+const TWO: f32 = 500.0;
+const ROW: f32 = 34.0;
+
+/// `width` is that of the panel.
+pub fn height(engine: &Engine, width: f32) -> f32 {
+    match () {
+        _ if engine.ui.big => BIG,
+        _ if width < TWO => HEIGHT + ROW,
+        _ => HEIGHT,
+    }
+}
+
+/// The room for the buttons, which are at the right: after what is there already, or in the line below.
+fn buttons(ui: &mut Ui, below: Option<Rect>) -> Ui {
+    let room = below.unwrap_or(ui.available_rect_before_wrap());
+    ui.new_child(UiBuilder::new().id_salt("buttons").max_rect(room).layout(Layout::right_to_left(Align::Center)))
 }
 
 /// For how long it says that a picture was taken.
@@ -37,13 +52,23 @@ pub struct Now {
 
 impl Now {
     pub fn show(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+        let mut area = ui.max_rect();
+        let below = (area.height() > HEIGHT && !engine.ui.big).then(|| {
+            let line = area.with_min_y(area.bottom() - ROW);
+            area.max.y = line.top();
+            line
+        });
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| self.lines(ui, below, engine, out));
+    }
+
+    fn lines(&mut self, ui: &mut Ui, below: Option<Rect>, engine: &Engine, out: &mut Actions) {
         if let Some(recording) = engine.recording() {
             // In the big view too: a microphone that listens has to be seen.
-            ui.horizontal_centered(|ui| record(ui, engine, recording, out));
+            ui.horizontal_centered(|ui| record(ui, below, engine, recording, out));
             return;
         }
         if self.blinking {
-            ui.horizontal_centered(|ui| self.blinks(ui, engine));
+            ui.horizontal_centered(|ui| self.blinks(ui, below, engine));
             return;
         }
         if engine.ui.big {
@@ -53,25 +78,25 @@ impl Now {
         let look = match ui.available_width() {
             w if w > 880.0 => Look::Full,
             w if w > 700.0 => Look::Words,
-            _ => Look::Stacked,
+            w if w > 330.0 => Look::Stacked,
+            _ => Look::Icons,
         };
         ui.horizontal_centered(|ui| {
             headline(ui, engine, 1.0, out);
-            self.note(ui, engine, out);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = if look == Look::Stacked { 3.0 } else { 6.0 };
-                let bar = Bar { look };
-                self.flip = false;
-                if engine.playing() {
-                    bar.pin(ui, engine, &mut self.note, out);
-                    return;
-                }
-                match engine.slot() {
-                    Slot::Live => self.live(ui, &bar, engine, out),
-                    Slot::Frame(i) => frame(ui, &bar, engine, i, &mut self.note, out),
-                    Slot::Empty(_) => bar.back(ui, out),
-                }
-            });
+            self.note(ui, below.is_some(), engine, out);
+            let ui = &mut buttons(ui, below);
+            ui.spacing_mut().item_spacing.x = if look.is_small() { 3.0 } else { 6.0 };
+            let bar = Bar { look };
+            self.flip = false;
+            if engine.playing() {
+                bar.pin(ui, engine, &mut self.note, out);
+                return;
+            }
+            match engine.slot() {
+                Slot::Live => self.live(ui, &bar, engine, out),
+                Slot::Frame(i) => frame(ui, &bar, engine, i, &mut self.note, out),
+                Slot::Empty(_) => bar.back(ui, out),
+            }
         });
     }
 
@@ -123,7 +148,7 @@ impl Now {
 }
 
 /// While one speaks to the film.
-fn record(ui: &mut Ui, engine: &Engine, recording: Listening, out: &mut Actions) {
+fn record(ui: &mut Ui, below: Option<Rect>, engine: &Engine, recording: Listening, out: &mut Actions) {
     ui.ctx().request_repaint_after(Duration::from_millis(40));
     let opening = matches!(recording, Listening::Opening);
     if let Some(at) = engine.speak_at() {
@@ -153,35 +178,32 @@ fn record(ui: &mut Ui, engine: &Engine, recording: Listening, out: &mut Actions)
             ui.add(egui::Label::new(RichText::new("past the last frame").size(15.0).color(WEAK)).truncate());
         }
     }
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let throw = Button::new(RichText::new(format!("{}  Discard", icon::TRASH)).size(13.5)).min_size(vec2(36.0, 30.0));
-        if ui.add(throw).accessible_name("Discard").clicked() {
-            out.push(Action::StopRecording { keep: false });
-        }
-        let keep = Button::new(RichText::new(format!("{}  Stop recording", icon::STOP)).size(13.5).color(theme::ON_ACCENT)).fill(ACCENT);
-        if ui.add_enabled(!opening, keep.min_size(vec2(36.0, 30.0)).shortcut_text(RichText::new("Space").color(theme::ON_ACCENT))).accessible_name("Stop recording").clicked() {
-            out.push(Action::StopRecording { keep: true });
-        }
-    });
+    let ui = &mut buttons(ui, below);
+    let throw = Button::new(RichText::new(format!("{}  Discard", icon::TRASH)).size(13.5)).min_size(vec2(36.0, 30.0));
+    if ui.add(throw).accessible_name("Discard").clicked() {
+        out.push(Action::StopRecording { keep: false });
+    }
+    let keep = Button::new(RichText::new(format!("{}  Stop recording", icon::STOP)).size(13.5).color(theme::ON_ACCENT)).fill(ACCENT);
+    if ui.add_enabled(!opening, keep.min_size(vec2(36.0, 30.0)).shortcut_text(RichText::new("Space").color(theme::ON_ACCENT))).accessible_name("Stop recording").clicked() {
+        out.push(Action::StopRecording { keep: true });
+    }
 }
 
 impl Now {
     /// A mode has to be seen, and seen how to leave.
-    fn blinks(&mut self, ui: &mut Ui, engine: &Engine) {
+    fn blinks(&mut self, ui: &mut Ui, below: Option<Rect>, engine: &Engine) {
         let size = if engine.ui.big { 48.0 } else { 21.0 };
         ui.label(RichText::new("Auto-flip").size(size).strong());
-        ui.label(RichText::new("previous frame / current").size(size * 0.7).color(WEAK));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let stop = Button::new(RichText::new(format!("{}  Stop", icon::STOP)).size(13.5)).min_size(vec2(36.0, 30.0));
-            if ui.add(stop.shortcut_text("F")).accessible_name("Stop auto-flip").clicked() {
-                self.still = true;
-            }
-        });
+        ui.add(egui::Label::new(RichText::new("previous frame / current").size(size * 0.7).color(WEAK)).truncate());
+        let stop = Button::new(RichText::new(format!("{}  Stop", icon::STOP)).size(13.5)).min_size(vec2(36.0, 30.0));
+        if buttons(ui, below).add(stop.shortcut_text("F")).accessible_name("Stop auto-flip").clicked() {
+            self.still = true;
+        }
     }
 
     /// What is noted about the pinned picture, next to where one is: at the left, so that no button
     /// moves. While the film plays, about the one that was just pinned.
-    fn note(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    fn note(&mut self, ui: &mut Ui, alone: bool, engine: &Engine, out: &mut Actions) {
         let project = &engine.project;
         let at = match (self.note, engine.playing(), engine.slot()) {
             (Some((id, _)), true, _) => project.frames.iter().position(|f| f.id == id),
@@ -197,7 +219,9 @@ impl Now {
         };
         let mut text = note.clone();
         ui.label(RichText::new(icon::PUSH_PIN).size(16.0).color(ACCENT));
-        let width = (ui.available_width() * 0.35).clamp(70.0, 230.0);
+        // With the buttons below it has the line for itself.
+        let part = if alone { 1.0 } else { 0.35 };
+        let width = (ui.available_width() * part - 14.0).clamp(60.0, 230.0);
         let field = TextEdit::singleline(&mut text)
             // Whatever comes and goes beside it, it stays the one that is typed in.
             .id_salt("pin note")
@@ -431,7 +455,8 @@ fn frame(
 
     if !many {
         // From right to left.
-        let small = |icon: &str| Button::new(RichText::new(icon).size(15.0)).min_size(vec2(28.0, 30.0));
+        let tiny = bar.look == Look::Icons;
+        let small = |icon: &str| Button::new(RichText::new(icon).size(15.0)).min_size(vec2(if tiny { 24.0 } else { 28.0 }, 30.0));
         let tip = "Exposure length in frames. You can also drag the right edge of the frame in the timeline.";
         let mut wanted = frames;
         if ui.add(small(icon::PLUS)).on_hover_text("Hold one frame longer (+)").accessible_name("Increase hold").clicked() {
@@ -450,7 +475,7 @@ fn frame(
         {
             wanted -= 1;
         }
-        if bar.look != Look::Stacked || ui.available_width() > 330.0 {
+        if !bar.look.is_small() || ui.available_width() > 330.0 {
             ui.label(RichText::new("Hold").color(WEAK)).on_hover_text(tip);
         }
         if wanted != frames {
@@ -489,6 +514,14 @@ enum Look {
     Words,
     /// Each word under its icon.
     Stacked,
+    /// In a very narrow panel.
+    Icons,
+}
+
+impl Look {
+    fn is_small(self) -> bool {
+        matches!(self, Look::Stacked | Look::Icons)
+    }
 }
 
 struct Bar {
@@ -509,12 +542,13 @@ impl Bar {
     fn add(&self, ui: &mut Ui, icon: &str, name: &str, key: &str, tip: &str, enabled: bool) -> egui::Response {
         let text = match self.look {
             Look::Stacked => stacked(ui, icon, name),
+            Look::Icons => RichText::new(icon).size(16.0).into(),
             _ => RichText::new(format!("{icon}  {name}")).size(13.5).into(),
         };
-        if self.look == Look::Stacked {
+        if self.look.is_small() {
             ui.spacing_mut().button_padding = vec2(5.0, 1.0);
         }
-        let mut button = Button::new(text).min_size(vec2(36.0, 30.0));
+        let mut button = Button::new(text).min_size(vec2(if self.look == Look::Icons { 28.0 } else { 36.0 }, 30.0));
         if self.look == Look::Full && !key.is_empty() {
             button = button.shortcut_text(key);
         }

@@ -2,6 +2,7 @@
 
 use super::theme::{self, ACCENT, WEAK, icon_button};
 use super::Actions;
+use super::flow::Flow;
 use crate::action::{Action, Selected};
 use crate::engine::{Engine, count};
 use crate::panels::Pane;
@@ -18,6 +19,10 @@ use stopenmotion_speech as speech;
 use stopenmotion_core::{Easing, Kind, Onion, Overlay, Slot, Timing};
 
 const LABEL: f32 = 78.0;
+/// The least width of a column, if there is more than one.
+const COLUMN: f32 = 240.0;
+/// A row that has less than this has its label above it.
+const NARROW: f32 = 236.0;
 
 /// What a panel is called: that of the layer goes by what is chosen.
 pub fn title(engine: &Engine, pane: Pane) -> &'static str {
@@ -47,20 +52,21 @@ pub fn just_chosen(ui: &Ui, engine: &Engine, pane: Pane, out: &mut Actions) -> b
     new
 }
 
+/// The rows of a panel, in as many columns as it has room for.
 pub fn show(ui: &mut Ui, engine: &Engine, pane: Pane, out: &mut Actions) {
-    match pane {
-        Pane::Layer => layer(ui, engine, out),
+    Flow::show(ui, COLUMN, |f| match pane {
+        Pane::Layer => layer(f, engine, out),
         Pane::Onion => {
             let mut o = engine.project.onion;
-            onion_fields(ui, &mut o);
+            onion_fields(f, &mut o);
             if o != engine.project.onion {
                 out.push(Action::SetOnion { onion: o });
             }
         }
-        Pane::Shot => picture(ui, engine, out),
-        Pane::Markers => pins(ui, engine, out),
+        Pane::Shot => picture(f, engine, out),
+        Pane::Markers => pins(f, engine, out),
         Pane::Viewer | Pane::Timeline | Pane::Angles => {}
-    }
+    });
 }
 
 pub fn has_buttons(engine: &Engine, pane: Pane) -> bool {
@@ -100,15 +106,15 @@ pub fn buttons(ui: &mut Ui, engine: &Engine, pane: Pane, out: &mut Actions) {
 }
 
 /// The pictures to come back to, with what was said about them.
-fn pins(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+fn pins(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
     let pinned: Vec<usize> = (0..project.frames.len()).filter(|i| project.frames[*i].pin.is_some()).collect();
     if pinned.is_empty() {
-        ui.weak("No markers. M adds one to the current frame.");
+        f.add(|ui| ui.weak("No markers. M adds one to the current frame."));
     }
     for i in pinned {
         let note = project.frames[i].pin.as_deref().unwrap_or_default();
-        ui.push_id(project.frames[i].id, |ui| {
+        f.add(|ui| ui.push_id(project.frames[i].id, |ui| {
             let size = vec2(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -123,17 +129,17 @@ fn pins(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
                     out.push(Action::GotoFrame { frame: i });
                 }
             });
-        });
+        }));
     }
 }
 
 /// How the pictures come out in the film.
-fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+fn picture(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
     let (mut shape, mut at) = (project.shape, project.shape_at);
     let tip = "Frames per exposure for new captures. On 2s at 24 fps you shoot 12 exposures a second. \
                Single holds can be changed later.";
-    tipped_row(ui, "Shoot on", tip, |ui, tip| {
+    tipped_row(f, "Shoot on", tip, |ui, tip| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.spacing_mut().button_padding.x = 5.0;
         for frames in 1..=4 {
@@ -154,13 +160,13 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::HoldAll { frames: project.per_picture });
         }
     });
-    row(ui, "Aspect ratio", |ui| shape_box(ui, "shot", &mut shape, project.size(), ui.available_width().min(420.0), true));
-    if has_own_shape(ui, "shot", shape) {
-        row(ui, "", |ui| own_shape(ui, "shot", &mut shape));
+    row(f, "Aspect ratio", |ui| shape_box(ui, "shot", &mut shape, project.size(), ui.available_width().min(420.0), true));
+    if has_own_shape(f.ctx(), "shot", shape) {
+        row(f, "", |ui| own_shape(ui, "shot", &mut shape));
     }
     if shape.is_some() {
         let tip = "Position of the crop. You can also drag it in the viewer.";
-        tipped_row(ui, "Crop", tip, |ui, tip| {
+        tipped_row(f, "Crop", tip, |ui, tip| {
             // With room for the button after it.
             ui.spacing_mut().slider_width = (ui.available_width() - 68.0).clamp(56.0, 420.0);
             if project.shape_moves {
@@ -189,17 +195,17 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let mut moves = project.shape_moves;
         let tip = "Keyframes the crop. Dragging it sets a keyframe on the current frame; positions in between \
                    are interpolated. Keyframes are marked in the timeline.";
-        if ui.checkbox(&mut moves, "Animate crop").on_hover_text(tip).changed() {
+        if f.add(|ui| ui.checkbox(&mut moves, "Animate crop").on_hover_text(tip).changed()) {
             out.push(Action::MoveShape { on: moves });
         }
         if moves && !project.frames.iter().any(|f| f.part.is_some()) {
-            ui.weak("No keyframes. Drag the crop to set one.");
+            f.add(|ui| ui.weak("No keyframes. Drag the crop to set one."));
         }
     }
     if (shape, at) != (project.shape, project.shape_at) {
         out.push(Action::SetShape { shape, at });
     }
-    ui.horizontal(|ui| {
+    f.add(|ui| ui.horizontal_wrapped(|ui| {
         let (mut on, mut lines) = (project.show_grid, project.grid);
         let size = vec2(LABEL, ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
@@ -219,31 +225,40 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
                 }
             }
         }
-    });
-    brightness(ui, engine, out);
+    }));
+    brightness(f, engine, out);
 }
 
-fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    tipped_row(ui, label, "", |ui, _| add(ui));
+fn row(f: &mut Flow, label: &str, add: impl FnOnce(&mut Ui)) {
+    tipped_row(f, label, "", |ui, _| add(ui));
 }
 
 /// A labelled row. Hovering the label shows `tip`, which `add` gets to put on the control as well.
-fn tipped_row(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui, &str)) {
-    ui.horizontal(|ui| {
-        let (rect, name) = ui.allocate_exact_size(vec2(LABEL, 22.0), Sense::hover());
+fn tipped_row(f: &mut Flow, label: &str, tip: &str, add: impl FnOnce(&mut Ui, &str)) {
+    let above = f.width() < NARROW;
+    let name = |ui: &mut Ui, height: f32| {
+        let (rect, name) = ui.allocate_exact_size(vec2(LABEL, height), Sense::hover());
         if !tip.is_empty() {
             name.on_hover_text(tip);
         }
-        ui.painter().text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::TextStyle::Body.resolve(ui.style()),
-            WEAK,
-        );
-        // As wide as the panel lets them be, with room for the number after a slider.
-        ui.spacing_mut().slider_width = (ui.available_width() - 58.0).clamp(56.0, 420.0);
-        add(ui, tip);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, font, WEAK);
+    };
+    f.add(|ui| {
+        if above && !label.is_empty() {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            name(ui, 16.0);
+        }
+        let fields = |ui: &mut Ui| {
+            if !above {
+                name(ui, 22.0);
+            }
+            // As wide as the panel lets them be, with room for the number after a slider.
+            ui.spacing_mut().slider_width = (ui.available_width() - 58.0).clamp(56.0, 420.0);
+            add(ui, tip);
+        };
+        // What finds no room beside the others goes below them.
+        if above { ui.horizontal_wrapped(fields).response } else { ui.horizontal(fields).response };
     });
 }
 
@@ -265,41 +280,42 @@ fn eye(ui: &mut Ui, on: bool, what: &str) -> bool {
 
 const ONION: &str = "Overlays neighboring frames on the live view. Not exported.";
 
-fn onion_fields(ui: &mut Ui, o: &mut Onion) {
+fn onion_fields(f: &mut Flow, o: &mut Onion) {
     let more = Id::unique("more onion");
-    let mut open = ui.data(|d| d.get_temp(more).unwrap_or(false));
-    ui.add_enabled_ui(o.enabled, |ui| {
-        let tip = &format!("{ONION}\n\nNumber of previous exposures, 0 to 10.");
-        tipped_row(ui, "Frames before", tip, |ui, tip| {
-            ui.add(Slider::new(&mut o.before, 0..=10)).on_hover_text(tip).accessible_name("Onion frames before");
-        });
-        let tip = "Number of following exposures, 0 to 10. Used when you retake or insert.";
-        tipped_row(ui, "Frames after", tip, |ui, tip| {
-            ui.add(Slider::new(&mut o.after, 0..=10)).on_hover_text(tip).accessible_name("Onion frames after");
-        });
-        let tip = "Opacity of the nearest onion skin. Falloff sets how it drops from there.";
-        tipped_row(ui, "Opacity", tip, |ui, tip| {
-            ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Onion opacity");
-        });
-        let arrow = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-        let button = egui::Button::new(RichText::new(format!("{arrow}  More")).color(WEAK)).frame(false);
-        if ui.add(button).accessible_name("More onion skinning settings").clicked() {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(more, open));
-        }
-        if !open {
-            return;
-        }
-        let tip = falloff_tip(o);
-        tipped_row(ui, "Falloff", &tip, |ui, tip| {
-            ui.add(percent(&mut o.falloff)).on_hover_text(tip).accessible_name("Onion falloff");
-        });
-        let tip = "Tints previous and following frames, to tell them apart.";
-        tipped_row(ui, "Tint", tip, |ui, tip| {
-            ui.checkbox(&mut o.tint, "Orange / blue").on_hover_text(tip);
-        });
+    let mut open = f.ctx().data(|d| d.get_temp(more).unwrap_or(false));
+    f.enabled = o.enabled;
+    let tip = &format!("{ONION}\n\nNumber of previous exposures, 0 to 10.");
+    tipped_row(f, "Frames before", tip, |ui, tip| {
+        ui.add(Slider::new(&mut o.before, 0..=10)).on_hover_text(tip).accessible_name("Onion frames before");
+    });
+    let tip = "Number of following exposures, 0 to 10. Used when you retake or insert.";
+    tipped_row(f, "Frames after", tip, |ui, tip| {
+        ui.add(Slider::new(&mut o.after, 0..=10)).on_hover_text(tip).accessible_name("Onion frames after");
+    });
+    let tip = "Opacity of the nearest onion skin. Falloff sets how it drops from there.";
+    tipped_row(f, "Opacity", tip, |ui, tip| {
+        ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Onion opacity");
+    });
+    let arrow = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    let button = egui::Button::new(RichText::new(format!("{arrow}  More")).color(WEAK)).frame(false);
+    if f.add(|ui| ui.add(button).accessible_name("More onion skinning settings").clicked()) {
+        open = !open;
+        f.ctx().data_mut(|d| d.insert_temp(more, open));
+    }
+    if !open {
+        return;
+    }
+    let tip = falloff_tip(o);
+    tipped_row(f, "Falloff", &tip, |ui, tip| {
+        ui.add(percent(&mut o.falloff)).on_hover_text(tip).accessible_name("Onion falloff");
+    });
+    let tip = "Tints previous and following frames, to tell them apart.";
+    tipped_row(f, "Tint", tip, |ui, tip| {
+        ui.checkbox(&mut o.tint, "Orange / blue").on_hover_text(tip);
+    });
+    f.add(|ui| {
         ui.checkbox(&mut o.on_pictures, "Show on captured frames")
-            .on_hover_text("Also onion skins captured frames when you scrub. Otherwise only the live view.");
+            .on_hover_text("Also onion skins captured frames when you scrub. Otherwise only the live view.")
     });
 }
 
@@ -318,10 +334,9 @@ fn falloff_tip(o: &Onion) -> String {
 }
 
 /// Always one line high: it changes with every frame during playback.
-fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+fn brightness(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let mut on = engine.project.even_brightness;
-    let size = vec2(ui.available_width(), 26.0);
-    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+    f.add(|ui| ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::left_to_right(Align::Center), |ui| {
         if ui
             .checkbox(&mut on, "Deflicker")
             .on_hover_text(
@@ -344,36 +359,34 @@ fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             ui.add(egui::Label::new(egui::RichText::new(text).color(WEAK)).truncate())
                 .on_hover_text("Exposure correction on this frame");
         });
-    });
+    }));
 }
 
 /// The chosen layer: what there is to set depends on what kind it is.
-fn layer(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let Some(overlay) = chosen(engine) else {
-        ui.weak("No layer selected");
+        f.add(|ui| ui.weak("No layer selected"));
         return;
     };
     let mut edited = overlay.clone();
-    ui.push_id(overlay.id, |ui| {
-        row(ui, "Name", |ui| {
-            let width = ui.available_width();
-            name_field(ui, &mut edited.name, width);
-        });
-        ui.add_enabled_ui(!overlay.locked, |ui| match overlay.kind {
-            Kind::Path => path_fields(ui, engine, &mut edited),
-            Kind::Sound => {
-                timing_fields(ui, engine, &mut edited, out);
-                sound_fields(ui, engine, &mut edited, out);
-                split(ui, engine, overlay, out);
-            }
-            Kind::Picture => {
-                transform_fields(ui, engine, &mut edited);
-                timing_fields(ui, engine, &mut edited, out);
-                split(ui, engine, overlay, out);
-            }
-        });
+    row(f, "Name", |ui| {
+        let width = ui.available_width();
+        ui.push_id(overlay.id, |ui| name_field(ui, &mut edited.name, width));
     });
-    ui.add_space(4.0);
+    f.enabled = !overlay.locked;
+    match overlay.kind {
+        Kind::Path => path_fields(f, engine, &mut edited),
+        Kind::Sound => {
+            timing_fields(f, engine, &mut edited, out);
+            sound_fields(f, engine, &mut edited, out);
+            split(f, engine, overlay, out);
+        }
+        Kind::Picture => {
+            transform_fields(f, engine, &mut edited);
+            timing_fields(f, engine, &mut edited, out);
+            split(f, engine, overlay, out);
+        }
+    }
     if edited != *overlay {
         out.push(Action::PutOverlay { overlay: edited });
     }
@@ -414,9 +427,9 @@ fn name_field(ui: &mut Ui, name: &mut String, width: f32) -> egui::Response {
     r
 }
 
-fn start_field(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+fn start_field(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
     let tip = "Timeline frame where the layer starts. Below 1, it starts before the film does.";
-    tipped_row(ui, "Start", tip, |ui, tip| {
+    tipped_row(f, "Start", tip, |ui, tip| {
         let mut frame = o.start + 1;
         let field = DragValue::new(&mut frame).speed(0.2).prefix("frame ");
         if ui.add(field).on_hover_text(tip).accessible_name("Start frame").changed() {
@@ -428,11 +441,11 @@ fn start_field(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
     });
 }
 
-fn path_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
-    start_field(ui, engine, o);
+fn path_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
+    start_field(f, engine, o);
     let Some(path) = &mut o.path else { return };
     let tip = "Length of the move in frames, one tick per frame, both ends included. You can also drag its ends in the timeline.";
-    tipped_row(ui, "Duration", tip, |ui, tip| {
+    tipped_row(f, "Duration", tip, |ui, tip| {
         ui.add(DragValue::new(&mut path.ticks).range(2..=MAX_TICKS).speed(0.2).suffix(" frames"))
             .on_hover_text(tip)
             .accessible_name("Duration");
@@ -441,9 +454,9 @@ fn path_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
     });
     let every = engine.project.per_picture;
     if every > 1 {
-        ui.weak(format!("Shooting on {every}s: the long ticks are your exposures."));
+        f.add(|ui| ui.weak(format!("Shooting on {every}s: the long ticks are your exposures.")));
     }
-    row(ui, "Easing", |ui| {
+    row(f, "Easing", |ui| {
         let easing = &mut path.easing;
         egui::ComboBox::from_id_salt("easing").width(ui.available_width().min(420.0)).selected_text(easing.name()).show_ui(ui, |ui| {
             for preset in Easing::PRESETS {
@@ -455,12 +468,12 @@ fn path_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
             }
         }).response.accessible_name("Easing");
     });
-    curve_editor(ui, &mut path.easing);
+    curve_editor(f, &mut path.easing);
     let tip = format!("Length of the ticks, {:.0}% of the frame height. Display only.", path.tick_length * 100.0);
-    tipped_row(ui, "Tick size", &tip, |ui, tip| {
+    tipped_row(f, "Tick size", &tip, |ui, tip| {
         ui.add(Slider::new(&mut path.tick_length, 0.01..=0.3).show_value(false)).on_hover_text(tip).accessible_name("Tick size");
     });
-    row(ui, "Color", |ui| {
+    row(f, "Color", |ui| {
         ui.color_edit_button_srgb(&mut path.color);
         if ui.button("Reverse path").on_hover_text("Swaps the start and the end").clicked() {
             path.anchors.reverse();
@@ -469,11 +482,15 @@ fn path_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
             }
         }
     });
-    ui.weak("Double-click: add point. Alt-click: corner / smooth.");
+    f.add(|ui| ui.weak("Double-click: add point. Alt-click: corner / smooth."));
 }
 
 /// Distance against time, with two handles to shape it.
-fn curve_editor(ui: &mut Ui, easing: &mut Easing) {
+fn curve_editor(f: &mut Flow, easing: &mut Easing) {
+    f.add(|ui| curve(ui, easing));
+}
+
+fn curve(ui: &mut Ui, easing: &mut Easing) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 128.0), Sense::hover());
     let plot = rect.shrink2(vec2(26.0, 14.0));
     let painter = ui.painter();
@@ -507,9 +524,9 @@ fn curve_editor(ui: &mut Ui, easing: &mut Easing) {
 }
 
 /// When it plays, and how fast.
-fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
+fn timing_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
     let fps = engine.project.fps;
-    start_field(ui, engine, o);
+    start_field(f, engine, o);
     let sound = o.is_sound();
     if o.count > 1 {
         let tip = match o.timing {
@@ -521,7 +538,7 @@ fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Action
                 "Clip frames per timeline frame. 1 shows every frame, 2 every other one, 0.5 holds each on 2s."
             }
         };
-        let rate = |ui: &mut Ui, o: &mut Overlay| tipped_row(ui, "Speed", tip, |ui, tip| match &mut o.timing {
+        let rate = |f: &mut Flow, o: &mut Overlay| tipped_row(f, "Speed", tip, |ui, tip| match &mut o.timing {
             Timing::RealTime { speed } => {
                 let field = DragValue::new(speed)
                     .range(0.001..=1000.0)
@@ -542,7 +559,7 @@ fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Action
                 ui.weak("clip frames / frame");
             }
         });
-        rate(ui, o);
+        rate(f, o);
         let (label, tip) = if sound {
             ("Duration", "Length on the timeline. You can also trim it by dragging its ends.")
         } else if o.looped {
@@ -556,7 +573,7 @@ fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Action
                 "Length on the timeline. Changing it retimes the clip; drag its ends to trim instead.",
             )
         };
-        tipped_row(ui, label, tip, |ui, tip| {
+        tipped_row(f, label, tip, |ui, tip| {
             let mut frames = if sound { o.duration(fps).map_or(o.pass(fps), |d| d.max(1)) } else { o.pass(fps) };
             if ui
                 .add(DragValue::new(&mut frames).range(1..=100_000).speed(0.3).suffix(" frames").update_while_editing(false))
@@ -572,14 +589,14 @@ fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Action
                 }
             }
         });
-        row(ui, "Loop", |ui| {
+        row(f, "Loop", |ui| {
             ui.checkbox(&mut o.looped, "Repeat at the end");
         });
     }
     if sound || o.count < 2 {
         return;
     }
-    row(ui, "Timing", |ui| {
+    row(f, "Timing", |ui| {
             let real = matches!(o.timing, Timing::RealTime { .. });
             if ui
                 .selectable_label(real, "Real time")
@@ -599,7 +616,7 @@ fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Action
             }
     });
     let tip = "Native frame rate, read from the file. Override it only if it is wrong.";
-    tipped_row(ui, "Clip fps", tip, |ui, tip| {
+    tipped_row(f, "Clip fps", tip, |ui, tip| {
         ui.add(DragValue::new(&mut o.fps).range(0.1..=240.0).speed(0.1).max_decimals(3))
             .on_hover_text(tip)
             .accessible_name("Clip fps");
@@ -607,30 +624,31 @@ fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Action
     });
 }
 
-fn split(ui: &mut Ui, engine: &Engine, o: &Overlay, out: &mut Actions) {
+fn split(f: &mut Flow, engine: &Engine, o: &Overlay, out: &mut Actions) {
     let time = engine.project.time_of(engine.slot());
     let inside = o.end(engine.project.fps).is_none_or(|end| (time as i64) < end) && time as i64 > o.start;
     let cut = egui::Button::new(format!("{}  Split at frame {}", icon::SCISSORS, time + 1)).shortcut_text("C");
-    if ui
-        .add_enabled(inside, cut)
+    let clicked = f.add(|ui| {
+        ui.add_enabled(inside, cut)
         .on_hover_text("Splits the clip before the current frame")
         .on_disabled_hover_text("Move the playhead inside the clip to split it")
         .accessible_name("Split clip")
         .clicked()
-    {
+    });
+    if clicked {
         out.push(Action::CutOverlay { id: Some(o.id), at: Some(time) });
     }
 }
 
 /// In numbers, what can also be dragged in the picture.
-fn transform_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+fn transform_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
     let tip = "Opacity over the frame. Not exported.";
-    tipped_row(ui, "Opacity", tip, |ui, tip| {
+    tipped_row(f, "Opacity", tip, |ui, tip| {
         ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Layer opacity");
     });
     let middle = engine.project.aspect() / 2.0;
     let tip = "Offset from the center, in percent of the frame height. You can also drag it in the viewer.";
-    tipped_row(ui, "Position", tip, |ui, tip| {
+    tipped_row(f, "Position", tip, |ui, tip| {
         for (value, zero, prefix, name) in [(&mut o.center.x, middle, "x ", "Position x"), (&mut o.center.y, 0.5, "y ", "Position y")] {
             let mut percent = (*value - zero) * 100.0;
             let field = DragValue::new(&mut percent).speed(0.2).max_decimals(1).prefix(prefix).suffix("%");
@@ -640,7 +658,7 @@ fn transform_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
         }
     });
     let tip = "100% fits the frame. You can also drag a corner in the viewer; Alt scales x and y separately.";
-    tipped_row(ui, "Scale", tip, |ui, tip| {
+    tipped_row(f, "Scale", tip, |ui, tip| {
         for (value, prefix, name) in [(&mut o.scale.x, "x ", "Scale x"), (&mut o.scale.y, "y ", "Scale y")] {
             let field = DragValue::new(value)
                 .range(0.02..=50.0)
@@ -654,7 +672,7 @@ fn transform_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
         }
     });
     let tip = "Clockwise, in degrees. You can also drag the round handle in the viewer; Shift snaps to 15°.";
-    tipped_row(ui, "Rotation", tip, |ui, tip| {
+    tipped_row(f, "Rotation", tip, |ui, tip| {
         ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
             .on_hover_text(tip)
             .accessible_name("Rotation");
@@ -665,13 +683,13 @@ fn transform_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
     });
 }
 
-fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
+fn sound_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
     let tip = "Level in playback and export. 100% is the original level.";
-    tipped_row(ui, "Volume", tip, |ui, tip| {
+    tipped_row(f, "Volume", tip, |ui, tip| {
         ui.add(percent(&mut o.volume)).on_hover_text(tip).accessible_name("Volume");
     });
     let tip = "Marks each word on the timeline for lip sync. Runs locally.";
-    tipped_row(ui, "Transcript", tip, |ui, tip| {
+    tipped_row(f, "Transcript", tip, |ui, tip| {
         let found = engine.sound(o).and_then(|s| s.words.as_ref()).map(|w| w.words.len());
         if engine.finding_words(o) {
             ui.weak("Transcribing…");
@@ -694,7 +712,7 @@ fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions
         }
     });
     if let Some(download) = speech_download(engine) {
-        ui.weak(download);
+        f.add(|ui| ui.weak(download));
     }
 }
 

@@ -49,7 +49,13 @@ pub enum Action {
         on: bool,
     },
     /// Moves a panel of the window elsewhere, or into a window of its own.
-    MovePanel { panel: Pane, to: Place },
+    MovePanel {
+        panel: Pane,
+        to: Place,
+        /// With all panels of its group, as they are.
+        #[serde(default)]
+        group: bool,
+    },
     /// Opens a panel, in front of the others in its group, or closes it.
     ShowPanel { panel: Pane, on: bool },
     /// Shows the panels of a group one below the other (stacked), or as tabs.
@@ -574,6 +580,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"move_panel","panel":"layer","to":{"beside":{"panel":"viewer","side":"left","size":300}}},
 {"type":"move_panel","panel":"shot","to":{"with":{"panel":"onion","before":"onion"}}},
 {"type":"move_panel","panel":"timeline","to":{"edge":{"side":"top"}}},
+{"type":"move_panel","panel":"shot","to":{"edge":{"side":"left"}},"group":true},
 {"type":"show_panel","panel":"markers","on":false},
 {"type":"stack_panels","panel":"shot","on":false},
 {"type":"size_panels","path":[],"sizes":[480,420]},
