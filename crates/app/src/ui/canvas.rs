@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use std::time::Duration;
 use stopenmotion_camera::Status;
-use stopenmotion_core::animate::{HOME, Matrix};
+use stopenmotion_core::animate::{HOME, Matrix, Moving};
 use stopenmotion_core::pt::pt;
 use stopenmotion_core::{Anchor, KeyRef, Keyframe, Kind, LayerKeyframes, MotionPath, Overlay, Property, Pt, Slot, Value};
 
@@ -24,6 +24,8 @@ const FLASH: Duration = Duration::from_millis(160);
 #[derive(Default)]
 pub struct Canvas {
     drag: Option<Drag>,
+    /// The keyframes that go along with the one that is dragged.
+    moving: Option<Moving>,
     /// The path being drawn with the pen.
     draft: Vec<Anchor>,
     /// Anchor last clicked: (id of the path, index).
@@ -44,7 +46,8 @@ enum Drag {
     Path { layer: Overlay, from: Pt },
     Move { pose: Pose, from: Pt },
     Scale { pose: Pose, from: Pt },
-    Rotate { pose: Pose, from: Pt },
+    /// Where it was last, and how far it has been turned.
+    Rotate { pose: Pose, last: Pt, turned: f32 },
     /// A keyframe on the path of a layer's position.
     Key { layer: Overlay, index: usize },
     KeyHandle { layer: Overlay, index: usize, out: bool },
@@ -421,15 +424,28 @@ impl Canvas {
         {
             self.drag = grab(view, origin, engine);
             match &self.drag {
-                Some(drag) if drag.key().is_some() => out.extend(drag.key().filter(|k| !engine.is_keyed(*k)).map(|k| Action::SelectKeyframes { keys: vec![k] })),
+                Some(drag) if drag.key().is_some() => {
+                    // One of those that are selected takes the others along.
+                    let new = drag.key().filter(|k| !engine.is_keyed(*k)).map(|k| vec![k]);
+                    self.moving = Some(Moving::new(&engine.project, new.as_ref().unwrap_or(&engine.keyed)));
+                    out.extend(new.map(|keys| Action::SelectKeyframes { keys }));
+                }
                 Some(drag) => self.take(drag.item(), drag.anchor(), engine, out),
                 None => {}
             }
         }
         if response.dragged_by(primary)
-            && let (Some(drag), Some(pointer)) = (&self.drag, response.interact_pointer_pos())
+            && let (Some(drag), Some(pointer)) = (&mut self.drag, response.interact_pointer_pos())
         {
-            out.push(drag.moved_to(drag.view(view, engine).to_canvas(pointer), modifiers));
+            let to = drag.view(view, engine).to_canvas(pointer);
+            out.push(match (&drag, &self.moving) {
+                (Drag::Key { layer, index }, Some(moving)) => {
+                    let by = Value::Two(to - layer.keyframes.position[*index].value.pt());
+                    let (layers, _) = moving.to(0, &|p, v| if p == Property::Position { v.plus(by) } else { v });
+                    Action::PutKeyframes { layers, select: None }
+                }
+                _ => drag.moved_to(to, modifiers),
+            });
             ui.ctx().set_cursor_icon(drag.cursor(drag.view(view, engine), pointer, true));
         }
         if response.drag_stopped() {
@@ -566,7 +582,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
         let on = view.on(engine, o);
         if rotate_knob(on, o, p.aspect()).distance(at) <= GRAB {
             let (pose, from) = pose(o);
-            return Some(Drag::Rotate { pose, from });
+            return Some(Drag::Rotate { pose, last: from, turned: 0.0 });
         }
         if o.corners(p.aspect()).iter().any(|c| on.near(*c, at)) {
             let (pose, from) = pose(o);
@@ -661,12 +677,12 @@ impl Drag {
         }
     }
 
-    fn moved_to(&self, to: Pt, modifiers: Modifiers) -> Action {
+    fn moved_to(&mut self, to: Pt, modifiers: Modifiers) -> Action {
         match self {
             Drag::Part { shape, at, frame, from, room } => {
                 let by = to - *from;
                 let moved = if room.x > room.y { by.x / room.x } else { by.y / room.y };
-                let to = (at + moved).clamp(0.0, 1.0);
+                let to = (*at + moved).clamp(0.0, 1.0);
                 if let Some(frame) = *frame {
                     return Action::SetPart { frame, at: Some(to) };
                 }
@@ -687,14 +703,16 @@ impl Drag {
             }),
             Drag::Move { pose, from } => pose.changed(|o| o.center = o.center + (to - *from)),
             Drag::Scale { pose, from } => pose.changed(|o| o.scale = o.scale_by_drag(*from, to, modifiers.alt)),
-            Drag::Rotate { pose, from } => pose.changed(|o| {
+            Drag::Rotate { pose, last, turned } => {
                 let angle = |p: Pt| {
-                    let d = p - o.center;
+                    let d = p - pose.now.center;
                     d.y.atan2(d.x).to_degrees()
                 };
-                // The short way, from wherever it is: with keyframes it matters how many turns it has made.
-                let by = (angle(to) - angle(*from) + 180.0).rem_euclid(360.0) - 180.0;
-                let mut rotation = o.rotation + by;
+                // A little at a time, as with keyframes it matters how many turns it has made.
+                *turned += (angle(to) - angle(*last) + 180.0).rem_euclid(360.0) - 180.0;
+                *last = to;
+                pose.changed(|o| {
+                let mut rotation = o.rotation + *turned;
                 if modifiers.shift {
                     rotation = (rotation / 15.0).round() * 15.0;
                 }
@@ -703,7 +721,8 @@ impl Drag {
                     rotation = (rotation + 180.0).rem_euclid(360.0) - 180.0;
                 }
                 o.rotation = rotation;
-            }),
+                })
+            }
         }
     }
 }
@@ -758,7 +777,9 @@ fn rotate_knob(view: View, overlay: &Overlay, aspect: f32) -> Pos2 {
     let top = c[0].lerp(c[1], 0.5);
     let up = (top - c[2].lerp(c[3], 0.5)).normalized() * 26.0;
     // Inside the clip where there is no room outside it.
-    if view.area.shrink(8.0).contains(top + up) { top + up } else { top - up }
+    let inside = view.area.shrink(8.0);
+    // And always in sight, however large it is.
+    if inside.contains(top + up) { top + up } else { inside.clamp(top - up) }
 }
 
 // ---- Painting ----

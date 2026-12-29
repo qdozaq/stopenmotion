@@ -57,6 +57,8 @@ pub struct Settings {
     pub watch: bool,
     /// Seconds between pictures that the timer takes.
     pub timer: f64,
+    /// What to say to take a picture, where that is turned on.
+    pub voice_word: String,
     /// Only a few large buttons, for small children and for strangers at a table.
     pub simple: bool,
     /// What a new film is like; None = as the app comes.
@@ -91,6 +93,7 @@ impl Default for Settings {
             click: true,
             watch: true,
             timer: 10.0,
+            voice_word: "capture".into(),
             simple: false,
             start: None,
             scale: 1.0,

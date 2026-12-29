@@ -2997,3 +2997,126 @@ fn a_keyframe_stops_where_the_pointer_does() {
     let state = app.input(json!([{ "move": half }, { "release": half }]));
     assert_eq!(keyframes(&state, "rotation")[1].0, 6);
 }
+
+#[test]
+fn a_word_takes_a_picture() {
+    let app = App::start();
+    let say = |text: &str| app.act(json!({ "type": "simulate_speech", "text": text }));
+    let shows = |text: &str| app.get("/ui").to_string().contains(text);
+    assert!(app.fail(json!({ "type": "simulate_speech", "text": "Capture." })).contains("off"));
+    app.input(json!([{ "click": "Voice trigger" }, { "click": "Start voice trigger" }]));
+    assert!(shows("Listening. Say “capture” to capture."));
+    // By itself, and not in a sentence.
+    say("We should capture this one later.");
+    assert!(shows("Heard “We should capture this one later.”"));
+    assert_eq!(frames(&app.state()), 0);
+    say("Capture.");
+    app.until("a frame", |s| frames(s) == 1);
+    // Said twice in a row it is one.
+    say("Capture!");
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    assert_eq!(frames(&app.state()), 1);
+    // Another word, as it is heard.
+    app.input(json!({ "key": "Escape" }));
+    app.input(json!({ "click": "Voice trigger" }));
+    say("Cheese.");
+    let state = app.input(json!({ "click": "Use this" }));
+    assert_eq!(state["voice_trigger"]["word"], "cheese");
+    app.input(json!({ "key": "Escape" }));
+    say("Capture.");
+    say("cheese");
+    app.until("a frame", |s| frames(s) == 2);
+    // Not while a dialog is open or the film plays.
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    app.act(json!({ "type": "ui", "ui": { "dialog": "settings" } }));
+    say("Cheese");
+    app.act(json!([{ "type": "ui", "ui": { "dialog": null } }, { "type": "play" }]));
+    say("Cheese");
+    app.act(json!({ "type": "stop" }));
+    assert_eq!(frames(&app.state()), 2);
+    // Its key turns it off. The word stays, but it never listens by itself after a start.
+    let state = app.input(json!({ "key": "H" }));
+    assert!(state["voice_trigger"].is_null());
+    assert!(app.fail(json!({ "type": "set_voice_trigger", "on": true, "word": " ?! " })).contains("word"));
+    let app = App::start_in(app.quit());
+    let state = app.state();
+    assert_eq!((&state["voice_trigger"], &state["settings"]["voice_word"]), (&json!(null), &json!("cheese")));
+}
+
+#[test]
+fn numbers_of_keyframes_count_when_they_are_typed_out() {
+    let app = App::start();
+    let id = animated(&app);
+    let key = |property: &str, frame: i64| json!({ "layer": id, "property": property, "frame": frame });
+    app.act(json!([{ "type": "set_keyframe", "id": id, "property": "rotation", "frame": 0, "value": 5 }, { "type": "select_keyframes", "keys": [key("rotation", 2)] }]));
+    // 12 is not first 1, where there is another one. Dragged past others, those stay.
+    let field = middle(rect_of(&app, "Keyframe frame"));
+    let state = app.input(json!([{ "click": field }, { "key": "A", "modifiers": ["command"] }, { "text": "13" }, { "key": "Enter" }]));
+    assert_eq!(keyframes(&state, "rotation"), [(0, 5.0), (10, 80.0), (12, 0.0)]);
+    let state = app.input(json!({ "drag": [field, [field[0] - 60.0, field[1]]] }));
+    let at = state["selected_keyframes"][0]["frame"].as_i64().unwrap();
+    assert!(at < 10 && at > 0 && keyframes(&state, "rotation").len() == 3, "{state}");
+    // Several values change by as much, also those that would have been stopped on the way.
+    app.act(json!([
+        { "type": "set_keyframe", "id": id, "property": "opacity", "frame": 0, "value": 0.5 }, { "type": "set_keyframe", "id": id, "property": "opacity", "frame": 5, "value": 0.3 },
+        { "type": "select_keyframes", "keys": [key("opacity", 0), key("opacity", 5)] }
+    ]));
+    let field = middle(rect_of(&app, "Opacity"));
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    let state = app.input(json!([{ "click": field }, { "key": "A", "modifiers": ["command"] }, { "text": "55" }, { "key": "Enter" }]));
+    assert_eq!(keyframes(&state, "opacity"), [(0, 0.55), (5, 0.35)]);
+}
+
+#[test]
+fn a_layer_turns_as_far_as_the_knob_goes() {
+    let app = App::start();
+    let id = animated(&app);
+    app.act(json!([{ "type": "clear_keyframes", "id": id }, { "type": "goto_frame", "frame": 2 }, { "type": "set_keyframe", "id": id, "property": "rotation", "value": 0 }]));
+    let (at, corner) = (app.canvas()(0.889, 0.5), app.canvas()(0.889, 0.3));
+    let r = at[1] - corner[1] + 26.0;
+    let on = |degrees: f64| [at[0] + r * degrees.to_radians().sin(), at[1] - r * degrees.to_radians().cos()];
+    let mut moves = vec![json!({ "press": on(0.0) })];
+    moves.extend((1..=27).map(|i| json!({ "move": on(i as f64 * 10.0) })));
+    moves.push(json!({ "release": on(270.0) }));
+    let state = app.input(json!(moves));
+    assert!((keyframes(&state, "rotation")[0].1 - 270.0).abs() < 2.0, "{:?}", keyframes(&state, "rotation"));
+    // All of that was one change.
+    let state = app.input(json!({ "key": "Z", "modifiers": ["command"] }));
+    assert_eq!(keyframes(&state, "rotation"), [(2, 0.0)]);
+}
+
+#[test]
+fn delete_and_duplicate_are_about_what_is_selected() {
+    let app = App::start();
+    let id = animated(&app);
+    // A keyframe stays selected while one goes elsewhere, and Delete means it.
+    app.act(json!([{ "type": "select_keyframes", "keys": [{ "layer": id, "property": "rotation", "frame": 10 }] }, { "type": "goto_frame", "frame": 5 }]));
+    let state = app.input(json!({ "key": "Delete" }));
+    assert_eq!((frames(&state), keyframes(&state, "rotation").len()), (16, 1));
+    // A click on a frame is about that frame.
+    app.act(json!([{ "type": "select_keyframes", "keys": [{ "layer": id, "property": "rotation", "frame": 2 }] }]));
+    let strip = rect_of(&app, "Frames");
+    let state = app.input(json!([{ "click": [strip[0] + 12.0 + 5.5 * 40.0, (strip[1] + strip[3]) / 2.0] }, { "key": "Delete" }]));
+    assert_eq!((frames(&state), keyframes(&state, "rotation").len()), (15, 1));
+    // A copy of a layer, with its keyframes.
+    app.input(json!({ "click": "Layer Test clip" }));
+    let state = app.input(json!({ "key": "D", "modifiers": ["command"] }));
+    let layers = state["project"]["overlays"].as_array().unwrap();
+    assert_eq!((layers.len(), &layers[1]["name"], &layers[1]["row"], &layers[1]["keyframes"]), (2, &json!("Test clip 2"), &json!(0), &layers[0]["keyframes"]));
+    assert_eq!((state["selected"]["overlay"].clone(), frames(&state)), (layers[1]["id"].clone(), 15));
+}
+
+#[test]
+fn what_is_locked_is_left_out_of_a_selection() {
+    let app = App::start();
+    let id = animated(&app);
+    let state = app.act(json!({ "type": "duplicate_overlay", "id": id }));
+    let copy = state["selected"]["overlay"].as_u64().unwrap();
+    app.act(json!({ "type": "set_layer", "row": 0, "locked": true }));
+    let keys: Vec<Value> = [id, copy].iter().map(|l| json!({ "layer": l, "property": "rotation", "frame": 10 })).collect();
+    app.act(json!({ "type": "select_keyframes", "keys": keys }));
+    let state = app.input(json!({ "key": "Delete" }));
+    let count = |i: usize| state["project"]["overlays"][i]["keyframes"]["rotation"].as_array().unwrap().len();
+    assert_eq!((count(0), count(1)), (1, 2));
+    assert!(app.fail(json!({ "type": "delete_keyframes" })).contains("locked"));
+}

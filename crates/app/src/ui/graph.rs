@@ -274,6 +274,13 @@ impl Graph {
         }
         if self.drag.is_none() {
             self.range = range(shown, span, plot);
+            // With the handles, or one could not get back at them.
+            let more = (self.range.1 - self.range.0) * f64::from((12.0 / plot.height()).min(0.2));
+            for (_, handle) in shown.handles().into_iter().filter(|_| !shown.layer.locked).map(|h| shown.place(h)) {
+                if (span.0..=span.1).contains(&handle.0) && !(self.range.0..=self.range.1).contains(&handle.1) {
+                    self.range = (self.range.0.min(handle.1 - more), self.range.1.max(handle.1 + more));
+                }
+            }
         }
         self.held = Some(span);
         let view = View { plot, span, range: self.range };
@@ -335,8 +342,13 @@ impl Graph {
         let mut number = ((view.span.0 + 1.0) / by).ceil() * by;
         while number - 1.0 <= view.span.1 {
             let x = view.x(number - 1.0);
+            if number < 1.0 && shown.frame(0) >= 0 {
+                // The film begins at 1.
+                number += by;
+                continue;
+            }
             painter.vline(x, plot.y_range(), line);
-            painter.text(pos2(x, plot.top() - RULER / 2.0), Align2::CENTER_CENTER, number + 0.0, font.clone(), WEAK);
+            painter.text(pos2(x.min(plot.right() - 6.0), plot.top() - RULER / 2.0), Align2::CENTER_CENTER, number + 0.0, font.clone(), WEAK);
             number += by;
         }
         let by = step(view.range.1 - view.range.0, plot.height(), 30.0);

@@ -145,6 +145,13 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 
+    /// Tells the engine what belongs to one drag, in whichever window.
+    fn gesture(&mut self, ctx: &egui::Context) {
+        let (pressed, down) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down() || i.pointer.primary_released()));
+        self.engine.gesture.0 += u64::from(pressed);
+        self.engine.gesture.1 |= down;
+    }
+
     /// After the pass: keeps what the control API reports.
     pub fn see(&mut self, output: &egui::FullOutput) {
         if let Some(control) = &mut self.control {
@@ -157,6 +164,8 @@ impl App {
         self.images.begin(self.engine.epoch);
         let mut out = Actions::new();
         self.scale(&ctx);
+        self.engine.gesture.1 = false;
+        self.gesture(&ctx);
         // First, as the other one takes the keys away.
         if self.engine.ui.simple {
             self.control.iter_mut().for_each(|c| drop(c.take_dropped()));
@@ -632,6 +641,7 @@ impl App {
             Command::PlayLastSecond => out.push(if engine.playing() { Action::Stop } else { Action::PlayEnd }),
             Command::Live => out.push(Action::GotoLive),
             Command::Retake => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
+            Command::VoiceTrigger => out.push(Action::SetVoiceTrigger { on: engine.hearing().is_none(), word: None }),
             Command::Play => out.push(Action::TogglePlay),
             Command::StepBack => out.push(Action::Step { by: -1 }),
             Command::StepForward => out.push(Action::Step { by: 1 }),
@@ -659,6 +669,9 @@ impl App {
             // What flies past is not what one means.
             Command::Delete if engine.playing() => out.push(Action::Stop),
             Command::Delete => out.extend(delete_near(engine)),
+            Command::Duplicate if engine.picked.is_none() && engine.chosen().is_some() => {
+                out.extend(engine.chosen().map(|o| Action::DuplicateOverlay { id: o.id }));
+            }
             Command::Duplicate => {
                 if let Some((from, to)) = engine.picked.or(frame.map(|i| project.held(i))) {
                     out.push(Action::DuplicateFrames { from, to });

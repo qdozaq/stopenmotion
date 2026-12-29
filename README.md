@@ -58,6 +58,7 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 - **Grid (D):** as many vertical (x) and horizontal (y) lines as you like. 2 × 2 is the rule of thirds.
 - **Aspect ratio:** 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1, or your own under Custom, such as 2.35:1. "Animate crop" keyframes the crop. Source frames stay whole.
 - **Monitor view (Z):** viewer only, with a readout you can read from the set.
+- **Voice trigger (H),** the microphone beside the intervalometer: say a word and it captures, with both hands on the puppet. The word is "capture", or any other you type. It counts only when said by itself, so you can talk while you work. If it understands your word as another one, the popup says what it heard, and "Use this" takes that. Clear words work best: "capture", "action", "next", "picture"; "take", "shoot" and "now" are often misheard. A frame is taken about a third of a second after you have said it. It pauses during playback, voice-overs and dialogs, and is off again after a restart. Everything runs on your computer and nothing is recorded; the first time, it downloads a speech model.
 - **Warnings** when the camera or the light has changed since the last frame. Settings turns them off.
 
 ### Edit
@@ -77,7 +78,7 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 What you animate against is on layers under the frames: video, images, audio and motion paths. **Add layer** at the left of the timeline, right-click anywhere in it to add one at that frame, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
 
 - **Arrange:** drag a head up or down. The top layer is in front. `⌘]` and `⌘[` move the selected one, and its menu brings it to the front or sends it to the back.
-- **Place:** drag a clip to move it in time, an end to trim it. `C` splits it at the playhead.
+- **Place:** drag a clip to move it in time, an end to trim it. `C` splits it at the playhead, `⌘D` duplicates it with its keyframes.
 - **Edit:** select a layer, in the timeline or in the viewer, and its properties are in the Layer panel:
   - **Video and image:** opacity, position, scale, rotation, and for video speed, duration, loop and frame rate. In the viewer, drag to move, corners to scale (Alt for x and y separately), the knob to rotate.
   - **Audio:** start, speed, duration, loop, volume and transcript.
@@ -95,7 +96,7 @@ Position, scale, rotation and opacity of a visual layer can move over time, as i
 - **Selected keyframes** are in the Layer panel: frame, value, interpolation and the curve to the next one. With several, all change by as much. `F9` eases them, Delete removes them.
 - **Graph editor (G):** the value over time. Drag keyframes, and the handles of the selected ones; Shift keeps the frame or the value, Alt breaks a smooth curve. Double-click the curve to add a keyframe. Scroll to move, pinch to zoom.
 - **In the viewer** an animated position is a path with a dot for each frame. Drag its keyframes; Alt-click one for curve handles.
-- **Parent:** choose one in the Layer panel, or right-click a clip. The layer then moves, scales and turns along with the parent, and its own keyframes are relative to it. Following a motion path carries it along the path. Nothing jumps when you set or remove a parent. A hidden layer still leads.
+- **Parent:** choose one in the Layer panel, or right-click a clip. The layer then moves, scales and turns along with the parent, and its own keyframes are relative to it. Following a motion path carries it along the path. Nothing jumps when you set or remove a parent, unless it is stretched and the layer turned: that would need a slant, which layers do not have. A hidden layer still leads.
 - **Anchor** is the point a layer turns and scales around, such as a shoulder.
 
 Keyframes belong to their layer: they go along when you move the clip, and stay at their frames when you trim or split it.

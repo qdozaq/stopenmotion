@@ -29,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCameraUsageDescription</key><string>stopenmotion takes the pictures of your animation with the camera.</string>
-  <key>NSMicrophoneUsageDescription</key><string>stopenmotion records your voice for your film with the microphone, when you press Record.</string>
+  <key>NSMicrophoneUsageDescription</key><string>stopenmotion uses the microphone to record voice-overs, and to capture a frame when you say a word, if you turn that on. It stays on this Mac.</string>
   <key>NSLocalNetworkUsageDescription</key><string>stopenmotion uses this to receive pictures from phones and network cameras on your Wi-Fi.</string>
   <key>NSCameraReactionEffectGesturesEnabledDefault</key><false/>
   <key>NSCameraUseContinuityCameraDeviceType</key><true/>

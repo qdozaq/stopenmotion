@@ -132,6 +132,17 @@ impl Project {
         self.overlays.push(Overlay { row: 0, ..clip });
     }
 
+    /// Adds the same clip again in a row of its own, in front of it. Returns its id.
+    pub fn duplicate_overlay(&mut self, id: u64) -> Option<u64> {
+        let mut copy = self.overlay(id)?.clone();
+        copy.id = self.new_id();
+        copy.name = self.free_name(&copy.name);
+        let new = copy.id;
+        self.overlays.iter_mut().filter(|o| o.row >= copy.row).for_each(|o| o.row += 1);
+        self.overlays.push(copy);
+        Some(new)
+    }
+
     /// Moves a whole layer to where another one is, which makes room.
     pub fn move_row(&mut self, from: usize, to: usize) {
         for o in &mut self.overlays {

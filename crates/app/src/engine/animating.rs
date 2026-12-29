@@ -33,10 +33,16 @@ impl Engine {
 
     /// Those given, or else those that are selected. Fails if one is not there or cannot be changed.
     fn keyframes(&self, keys: Option<Vec<KeyRef>>) -> Result<Vec<KeyRef>, String> {
-        let keys = keys.unwrap_or_else(|| self.keyed.clone());
-        if keys.is_empty() {
-            return Err("No keyframes are selected".into());
-        }
+        let keys = match keys {
+            Some(keys) => keys,
+            None if self.keyed.is_empty() => return Err("No keyframes are selected".into()),
+            None => {
+                // Of what was selected together, that which can be changed.
+                let open = |k: &&KeyRef| self.project.overlay(k.layer).is_some_and(|o| !o.locked);
+                let open: Vec<KeyRef> = self.keyed.iter().filter(open).copied().collect();
+                if open.is_empty() { self.keyed.clone() } else { open }
+            }
+        };
         for key in &keys {
             let layer = self.unlocked(key.layer)?;
             if layer.key_at(*key).is_none() {

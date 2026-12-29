@@ -159,6 +159,7 @@ commands! {
         Flip "Flip to last frame (tap: auto)" ["F"],
         Live "Go to live view" ["L"],
         Retake "Retake frame" ["T"],
+        VoiceTrigger "Voice trigger" ["H"],
     }
     "Playback" {
         Play "Play / stop" ["P"],
@@ -176,7 +177,7 @@ commands! {
     }
     "Frames" {
         Delete "Delete" ["Backspace", "Delete"],
-        Duplicate "Duplicate frame" ["Cmd+D"],
+        Duplicate "Duplicate frame or layer" ["Cmd+D"],
         HoldLonger "Hold longer" ["Plus", "Equals"],
         HoldShorter "Hold shorter" ["Minus"],
         MoveEarlier "Move earlier" ["Comma"],

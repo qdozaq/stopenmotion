@@ -341,11 +341,9 @@ pub fn interpolate(property: Property, track: &mut [Keyframe], i: usize, how: In
         f(&mut c);
         if c.iter().zip(Easing::Linear.as_custom()).all(|(a, b)| (a - b).abs() < 1e-4) { Easing::Linear } else { Easing::Custom(c) }
     };
-    if after.is_some() {
-        track[i].easing = changed(track[i].easing, &|c| (c[0], c[1]) = (reach, out));
-    } else {
-        track[i].easing = Easing::Linear;
-    }
+    // Of the last one too, although it has no use there yet: another may follow.
+    let first = if track[i].easing == Easing::Hold { Easing::Linear } else { track[i].easing };
+    track[i].easing = changed(first, &|c| (c[0], c[1]) = (reach, out));
     if before.is_some() && track[i - 1].easing != Easing::Hold {
         track[i - 1].easing = changed(track[i - 1].easing, &|c| (c[2], c[3]) = (1.0 - reach, 1.0 - into));
     }
@@ -361,7 +359,9 @@ pub fn interpolation(property: Property, track: &[Keyframe], i: usize) -> Option
     Interpolation::ALL.into_iter().filter(|how| *how != Interpolation::Hold).find(|how| {
         let mut changed = near.to_vec();
         interpolate(property, &mut changed, i - from, *how);
-        changed.iter().zip(near).all(|(a, b)| {
+        // What the last one does after itself cannot be seen.
+        let seen = if near.len() > 1 { near.len() - 1 } else { 1 };
+        changed.iter().zip(near).take(seen).all(|(a, b)| {
             a.easing == b.easing || a.easing.as_custom().iter().zip(b.easing.as_custom()).all(|(a, b)| (a - b).abs() < 0.005) && (a.easing == Easing::Hold) == (b.easing == Easing::Hold)
         })
     })
@@ -394,6 +394,14 @@ pub struct Moving {
 }
 
 impl Moving {
+    /// The first of them as it was.
+    pub fn first(&self) -> Option<(KeyRef, Value)> {
+        let key = *self.keys.iter().min_by_key(|k| k.frame)?;
+        let (start, layer) = self.layers.iter().find(|(_, l)| l.id == key.layer)?;
+        let i = layer.keyframes.find(key.property, key.frame - start)?;
+        Some((key, layer.keyframes[key.property][i].value))
+    }
+
     /// Those of locked layers stay where they are.
     pub fn new(project: &Project, keys: &[KeyRef]) -> Moving {
         let open = |id: u64| project.overlay(id).filter(|o| !o.locked);

@@ -39,6 +39,16 @@ pub enum Action {
     RemoveAngle { angle: u64 },
     /// Intervalometer, for time-lapse: captures a frame by itself every so many seconds. Null = stops it.
     SetTimer { seconds: Option<f64> },
+    /// Captures a frame when a word is said, for hands that are full. It has to be said by itself, not in a sentence.
+    /// Turned on, the microphone listens until this is turned off or the app quits; macOS asks the user for access
+    /// the first time. Runs locally; downloads a speech model if there is none yet. Pauses during playback, voice-over
+    /// recording and while a dialog is open. `voice_trigger` in the state has what was heard last.
+    SetVoiceTrigger {
+        on: bool,
+        /// The word, or a short phrase. Null = the one it was. At first "capture".
+        #[serde(default)]
+        word: Option<String>,
+    },
     /// Whether captures make a sound: a click, or two low tones if one failed.
     SetClick { on: bool },
     /// Whether to warn when the camera has moved, the light has changed or a hand was in a frame. What was
@@ -351,6 +361,8 @@ pub enum Action {
     FindWords { id: u64 },
     /// Chooses the transcription model by its id from `speech_models` in the state; "none" = off.
     SetSpeechModel { id: String },
+    /// Duplicates a layer, with its keyframes and its parent, in front of it.
+    DuplicateOverlay { id: u64 },
     /// Deletes a clip or motion path. Undo brings it back.
     DeleteOverlay { id: u64 },
     /// Selects a layer, whose properties are then in the Layer panel: {"overlay": id} or "none".
@@ -463,6 +475,8 @@ pub enum Action {
         #[serde(default)]
         hand: bool,
     },
+    /// For testing the app: the voice trigger hears this, without a microphone.
+    SimulateSpeech { text: String },
     /// For testing the app: the camera looks failed with this message. Null = back to normal.
     SimulateCameraError { message: Option<String> },
 }
@@ -600,6 +614,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"remove_angle","angle":7},
 {"type":"capture"},
 {"type":"set_timer","seconds":10},
+{"type":"set_voice_trigger","on":true,"word":"capture"},
 {"type":"set_click","on":true},
 {"type":"set_watch","on":true},
 {"type":"collapse_section","section":"onion","on":true},
@@ -670,6 +685,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"start_recording"},
 {"type":"stop_recording","keep":true},
 {"type":"set_speech_model","id":"none"},
+{"type":"duplicate_overlay","id":6},
 {"type":"delete_overlay","id":6},
 {"type":"set_tool","tool":"pen"},
 {"type":"new_project","name":"The red goat"},
@@ -711,6 +727,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"dismiss","id":1},
 {"type":"simulate","state":{"frames":24,"overlay_frames":48,"project":{"fps":12},"pos":5,"playing":false,"camera":"sim"}},
 {"type":"simulate_trouble","shift":[9,-4],"light":0.8,"hand":true},
+{"type":"simulate_speech","text":"Capture."},
 {"type":"simulate_camera_error","message":"The camera was unplugged"}
 ]"#;
 

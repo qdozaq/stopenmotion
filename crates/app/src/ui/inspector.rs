@@ -19,7 +19,7 @@ use stopenmotion_core::project::MAX_GRID;
 use super::dialogs::{has_own_shape, own_shape, shape_box};
 use stopenmotion_core::pt::pt;
 use stopenmotion_speech as speech;
-use stopenmotion_core::animate::HOME;
+use stopenmotion_core::animate::{HOME, Moving};
 use stopenmotion_core::{Easing, KeyRef, Kind, Onion, Overlay, Property, Slot, Timing, Value};
 
 const LABEL: f32 = 78.0;
@@ -482,7 +482,7 @@ fn path_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
         f.add(|ui| ui.weak(format!("Shooting on {every}s: the long ticks are your exposures.")));
     }
     row(f, "Easing", |ui| _ = easing_box(ui, &mut path.easing, false, false));
-    curve_editor(f, &mut path.easing);
+    curve_editor(f, &mut path.easing, false);
     let tip = format!("Length of the ticks, {:.0}% of the frame height. Display only.", path.tick_length * 100.0);
     tipped_row(f, "Tick size", &tip, |ui, tip| {
         ui.add(Slider::new(&mut path.tick_length, 0.01..=0.3).show_value(false)).on_hover_text(tip).accessible_name("Tick size");
@@ -500,17 +500,24 @@ fn path_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
 }
 
 /// Distance against time, with two handles to shape it.
-fn curve_editor(f: &mut Flow, easing: &mut Easing) {
-    f.add(|ui| curve(ui, easing));
+/// `beyond`: whether it may overshoot, which there is no path for.
+fn curve_editor(f: &mut Flow, easing: &mut Easing, beyond: bool) {
+    f.add(|ui| curve(ui, easing, beyond));
 }
 
-fn curve(ui: &mut Ui, easing: &mut Easing) {
+fn curve(ui: &mut Ui, easing: &mut Easing, beyond: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 128.0), Sense::hover());
     let plot = rect.shrink2(vec2(26.0, 14.0));
-    let painter = ui.painter();
+    let painter = &ui.painter_at(rect);
     painter.rect_filled(rect, 6.0, theme::SUNKEN);
-    painter.rect_stroke(plot, 0.0, Stroke::new(1.0, theme::LINE), StrokeKind::Middle);
-    let at = |x: f32, y: f32| pos2(plot.left() + x * plot.width(), plot.bottom() - y * plot.height());
+    // With all of it in sight, and as it was while something is dragged.
+    let c = easing.as_custom();
+    let all = if beyond { (c[1].min(c[3]).min(0.0), c[1].max(c[3]).max(1.0)) } else { (0.0, 1.0) };
+    let id = ui.scope_id().with("curve range");
+    let (low, high) = ui.data(|d| d.get_temp(id)).filter(|_| ui.input(|i| i.pointer.primary_down())).unwrap_or(all);
+    ui.data_mut(|d| d.insert_temp(id, (low, high)));
+    let at = |x: f32, y: f32| pos2(plot.left() + x * plot.width(), plot.bottom() - (y - low) / (high - low) * plot.height());
+    painter.rect_stroke(Rect::from_two_pos(at(0.0, 0.0), at(1.0, 1.0)), 0.0, Stroke::new(1.0, theme::LINE), StrokeKind::Middle);
     let curve: Vec<_> = (0..=48).map(|i| i as f32 / 48.0).map(|t| at(t, easing.at(t))).collect();
     let mut points = easing.as_custom();
     let custom = matches!(easing, Easing::Custom(_));
@@ -527,7 +534,8 @@ fn curve(ui: &mut Ui, easing: &mut Easing) {
             && let Some(p) = r.interact_pointer_pos()
         {
             points[2 * i] = ((p.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
-            points[2 * i + 1] = ((plot.bottom() - p.y) / plot.height()).clamp(0.0, 1.0);
+            let y = low + (plot.bottom() - p.y) / plot.height() * (high - low);
+            points[2 * i + 1] = if beyond { y.clamp(-3.0, 4.0) } else { y.clamp(0.0, 1.0) };
             *easing = Easing::Custom(points);
         }
     }
@@ -662,8 +670,16 @@ fn transform_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, now: &mut Ov
             Property::Opacity => _ = ui.add(percent(&mut now.opacity)).on_hover_text(tip).accessible_name("Layer opacity"),
             _ => {
                 let mut value = now.value_of(property);
-                if value_fields(ui, engine, layer, property, &mut value, tip) {
+                if value_fields(ui, engine, layer, property, &mut value, tip, false) {
                     now.fix(property, value);
+                }
+                if property == Property::Rotation {
+                    let reset = ui.button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
+                    if reset.accessible_name("Reset transform").clicked() {
+                        let middle = if layer.parent.is_some() || layer.is_path() { HOME } else { pt(engine.project.aspect() / 2.0, 0.5) };
+                        // Its middle, wherever the anchor is.
+                        (now.center, now.scale, now.rotation) = (middle + layer.anchor, pt(1.0, 1.0), 0.0);
+                    }
                 }
             }
         });
@@ -696,19 +712,14 @@ fn transform_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, now: &mut Ov
     tipped_row(f, "Parent", tip, |ui, tip| {
         let parent = layer.parent.and_then(|id| engine.project.overlay(id));
         let name = parent.map_or("None".to_owned(), |p| super::in_order(&p.name));
-        let combo = egui::ComboBox::from_id_salt("parent").width((ui.available_width() - 60.0).clamp(80.0, 360.0)).truncate().selected_text(name);
+        let combo = egui::ComboBox::from_id_salt("parent").width(ui.available_width().clamp(80.0, 420.0)).truncate().selected_text(name);
         let menu = combo.show_ui(ui, |ui| super::layers::parents(ui, engine, layer, out));
         menu.response.on_hover_text(tip).accessible_name("Parent");
-        let reset = ui.button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
-        if reset.accessible_name("Reset transform").clicked() {
-            let middle = if layer.parent.is_some() || layer.is_path() { HOME } else { pt(engine.project.aspect() / 2.0, 0.5) };
-            (now.center, now.scale, now.rotation) = (middle, pt(1.0, 1.0), 0.0);
-        }
     });
 }
 
 /// Fields for a value, in percent or degrees. Whether it was changed.
-fn value_fields(ui: &mut Ui, engine: &Engine, layer: &Overlay, property: Property, value: &mut Value, tip: &str) -> bool {
+fn value_fields(ui: &mut Ui, engine: &Engine, layer: &Overlay, property: Property, value: &mut Value, tip: &str, of_keyframes: bool) -> bool {
     let names: &[(&str, &str)] = match property {
         Property::Position => &[("x ", "Position x"), ("y ", "Position y")],
         Property::Scale => &[("x ", "Scale x"), ("y ", "Scale y")],
@@ -720,6 +731,8 @@ fn value_fields(ui: &mut Ui, engine: &Engine, layer: &Overlay, property: Propert
         let (zero, unit) = motion::scale_of(engine, layer, property, axis);
         let mut shown = (value.get(axis) - zero) * unit;
         let field = DragValue::new(&mut shown).speed(if property == Property::Rotation { 0.5 } else { 0.2 }).max_decimals(1);
+        // Of several keyframes, half a number would already move the others.
+        let field = field.update_while_editing(!of_keyframes);
         if ui.add(field.prefix(*prefix).suffix(motion::unit(property))).on_hover_text(tip).accessible_name(*name).changed() {
             *value = value.with(axis, zero + shown / unit).fit(property);
             changed = true;
@@ -731,10 +744,23 @@ fn value_fields(ui: &mut Ui, engine: &Engine, layer: &Overlay, property: Propert
 /// The selected keyframes: when, what, and how it goes on from there.
 fn key_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let keys = &engine.keyed;
-    let Some((first, layer)) = keys.first().and_then(|k| Some((*k, engine.project.overlay(k.layer)?))) else { return };
+    // The earliest one, which the numbers are of.
+    let Some((first, layer)) = keys.iter().min_by_key(|k| k.frame).and_then(|k| Some((*k, engine.project.overlay(k.layer)?))) else { return };
     let Some(key) = layer.key_at(first) else { return };
     let same = keys.iter().all(|k| k.property == first.property);
-    f.enabled = !keys.iter().any(|k| engine.project.overlay(k.layer).is_some_and(|o| o.locked));
+    f.enabled = !keys.iter().all(|k| engine.project.overlay(k.layer).is_some_and(|o| o.locked));
+    // How they were before a number was dragged: they pass over others, and values stop at their ends.
+    let before = Id::unique("keyframes before a drag");
+    let (down, pressed) = f.ctx().input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed()));
+    let known = f.ctx().data(|d| d.get_temp::<Moving>(before)).filter(|m| down && !pressed && m.first().is_some_and(|(k, _)| (k.layer, k.property) == (first.layer, first.property)));
+    let moving = known.unwrap_or_else(|| Moving::new(&engine.project, keys));
+    f.ctx().data_mut(|d| d.insert_temp(before, moving.clone()));
+    let put = |by: i64, add: Value| {
+        let (layers, keys) = moving.to(by, &|p, v| if same && p == first.property { v.plus(add) } else { v });
+        Action::PutKeyframes { layers, select: Some(keys) }
+    };
+    let nothing = Value::Two(pt(0.0, 0.0));
+    let Some((was, was_value)) = moving.first() else { return };
     f.add(|ui| {
         ui.separator();
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::right_to_left(Align::Center), |ui| {
@@ -759,11 +785,12 @@ fn key_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     tipped_row(f, "Frame", tip, |ui, tip| {
         let earliest = keys.iter().map(|k| k.frame).min().unwrap_or(first.frame);
         let mut frame = earliest + 1;
-        if ui.add(DragValue::new(&mut frame).speed(0.1)).on_hover_text(tip).accessible_name("Keyframe frame").changed() && frame != earliest + 1 {
-            out.push(Action::MoveKeyframes { keys: None, by: frame - earliest - 1, add: None });
+        let field = DragValue::new(&mut frame).speed(0.1).update_while_editing(false);
+        if ui.add(field).on_hover_text(tip).accessible_name("Keyframe frame").changed() && frame != earliest + 1 {
+            out.push(put(frame - 1 - was.frame, nothing));
         }
         if ui.button("Playhead").on_hover_text("Moves it to the current frame").accessible_name("Move keyframe to playhead").clicked() && engine.time() != earliest {
-            out.push(Action::MoveKeyframes { keys: None, by: engine.time() - earliest, add: None });
+            out.push(put(engine.time() - was.frame, nothing));
         }
     });
     if same {
@@ -772,10 +799,10 @@ fn key_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
             let mut value = key.value;
             // Two fields of one name would be in the panel otherwise.
             ui.push_id("keyframe", |ui| {
-                if value_fields(ui, engine, layer, first.property, &mut value, tip) {
-                    let by = |axis: usize| value.get(axis) - key.value.get(axis);
-                    let add = if first.property.axes() == 2 { Value::Two(pt(by(0), by(1))) } else { Value::One(by(0)) };
-                    out.push(Action::MoveKeyframes { keys: None, by: 0, add: Some(add) });
+                if value_fields(ui, engine, layer, first.property, &mut value, tip, true) {
+                    // From where it began, so that what was stopped at an end comes back.
+                    let by = |axis: usize| value.get(axis) - was_value.get(axis);
+                    out.push(put(0, Value::Two(pt(by(0), by(1)))));
                 }
             });
         });
@@ -793,7 +820,7 @@ fn key_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
             chosen = easing_box(ui, &mut easing, true, common.is_none());
         });
         if easing != Easing::Hold {
-            curve_editor(f, &mut easing);
+            curve_editor(f, &mut easing, true);
         }
         if chosen || easing != common.unwrap_or(key.easing) {
             let keys = Some(keys.iter().copied().filter(leads).collect());

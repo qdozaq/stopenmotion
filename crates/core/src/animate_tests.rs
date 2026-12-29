@@ -113,6 +113,12 @@ fn interpolation_shapes_both_sides_of_a_keyframe() {
         interpolate(Rotation, &mut track, i, Interpolation::Linear);
     }
     assert_eq!(track, keys(&[(0, 0.0), (10, 10.0), (20, 40.0), (30, 0.0)]));
+    // What is chosen for the last one counts when another follows.
+    interpolate(Rotation, &mut track, 3, Interpolation::Ease);
+    assert_eq!(interpolation(Rotation, &track, 3), Some(Interpolation::Ease));
+    let mut frames = Keyframes { rotation: track, ..Default::default() };
+    frames.set(Rotation, 40, Value::One(90.0));
+    assert_eq!(interpolation(Rotation, &frames.rotation, 3), Some(Interpolation::Ease));
     interpolate(Rotation, &mut keys(&[(3, 1.0)]), 0, Interpolation::Ease);
 }
 

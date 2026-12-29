@@ -705,6 +705,9 @@ impl Layers {
             if ui.button(if clip.locked { "Unlock" } else { "Lock" }).clicked() {
                 out.push(Action::PutOverlay { overlay: Overlay { locked: !clip.locked, ..clip.clone() } });
             }
+            if ui.button("Duplicate").clicked() {
+                out.push(Action::DuplicateOverlay { id });
+            }
             if ui.add_enabled(!clip.locked, egui::Button::new("Delete")).clicked() {
                 out.push(Action::DeleteOverlay { id });
             }

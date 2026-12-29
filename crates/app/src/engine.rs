@@ -4,6 +4,7 @@
 mod animating;
 mod filming;
 pub mod recording;
+pub mod voice;
 mod watching;
 
 use filming::{Eye, Picture, Place, Saved, Shot, start_saver};
@@ -141,6 +142,8 @@ enum Done {
     Words { dir: String, words: sound::Words },
     /// The pictures are in the new folder, which this process has locked.
     Copied(PathBuf, Option<store::Lock>),
+    /// The model that finds the word to capture by.
+    VoiceModel(PathBuf),
 }
 
 enum Message {
@@ -265,12 +268,18 @@ pub struct Engine {
     playback: Option<Playback>,
     /// While the microphone is recorded.
     take: Option<recording::Take>,
+    /// While it listens for the word that takes a frame.
+    voice: Option<voice::Voice>,
     silent: bool,
     /// Whether the picture before is shown instead.
     flipped: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     undo_key: Option<(String, Instant)>,
+    /// Counts the presses of the mouse button, and whether it is down: what is dragged undoes at once.
+    pub gesture: (u64, bool),
+    /// During which one the last edit was.
+    edited_in: u64,
     /// How many pictures the last edit has deleted.
     deleted: usize,
     /// Goes up with every edit, for messages that offer to undo one.
@@ -340,11 +349,14 @@ impl Engine {
             sound_problem: None,
             playback: None,
             take: None,
+            voice: None,
             silent,
             flipped: false,
             undo: Vec::new(),
             redo: Vec::new(),
             undo_key: None,
+            gesture: (0, false),
+            edited_in: 0,
             deleted: 0,
             edits: 0,
             dirty: None,
@@ -528,6 +540,7 @@ impl Engine {
             }),
             "noticed": self.watch_state(),
             "timer": self.timer_at.map(|at| at.saturating_duration_since(Instant::now()).as_secs_f64()),
+            "voice_trigger": self.voice_state(),
             "plays": self.project.play_span().map(|(a, b)| [a, b]),
             "picked": self.picked.map(|(a, b)| [a, b]),
             "selected": self.selected,
@@ -596,6 +609,7 @@ impl Engine {
             "retaking": self.retaking(),
             "recording": self.recording().is_some(),
             "timer_running": self.timer_at.is_some(),
+            "voice_trigger": self.voice_state(),
             "camera": self.camera_state(p.view),
             "angles": p.angle_ids().skip_while(|_| p.angles.is_empty()).map(|a| json!({ "angle": a, "name": p.angle_name(a), "shown": a == p.view })).collect::<Vec<_>>(),
             "layers": layers.collect::<Vec<_>>(),
@@ -749,6 +763,13 @@ impl Engine {
                 self.settings_dirty = Some(Instant::now());
                 self.go(self.project.live_at);
                 self.timer_at = Some(Instant::now() + Duration::from_secs_f64(seconds));
+            }
+            Action::SetVoiceTrigger { on, word } => return self.set_voice(on, word),
+            Action::SimulateSpeech { text } => {
+                if self.voice.is_none() {
+                    return Err("The voice trigger is off".into());
+                }
+                self.hear(text);
             }
             Action::SetWatch { on } => {
                 self.settings.watch = on;
@@ -1247,6 +1268,17 @@ impl Engine {
                 }
             }
             Action::CutOverlay { id, at } => return self.cut(id, at),
+            Action::DuplicateOverlay { id } => {
+                self.project.overlay(id).ok_or("There is no such layer")?;
+                self.edit("duplicate overlay");
+                if let Some(new) = self.project.duplicate_overlay(id) {
+                    if self.expanded.contains(&id) {
+                        self.expanded.insert(new);
+                    }
+                    (self.selected, self.picked) = (Selected::Overlay(new), None);
+                    self.keyed.clear();
+                }
+            }
             Action::DeleteOverlay { id } => {
                 let clip = self.unlocked(id)?;
                 let name = clip.name.clone();
@@ -1541,8 +1573,9 @@ impl Engine {
         }
         self.pos = pos;
         self.picked = match self.slot() {
-            Slot::Frame(i) => Some(self.project.held(i)),
-            Slot::Live | Slot::Empty(_) => None,
+            // While keyframes are selected one looks at them from all sides, and Delete still means them.
+            Slot::Frame(i) if self.keyed.is_empty() => Some(self.project.held(i)),
+            _ => None,
         };
     }
 
@@ -1617,6 +1650,7 @@ impl Engine {
         self.watch_eyes();
         self.follow_recording();
         self.run_timer();
+        self.run_voice();
         self.recall_look();
         self.watch_set();
         self.take_pictures();
@@ -1697,6 +1731,7 @@ impl Engine {
 
     fn finish(&mut self, done: Done, epoch: u64) {
         match done {
+            Done::VoiceModel(path) => self.voice_ready(path),
             Done::Exported(path) => {
                 let text = format!("Exported {}", path.file_name().unwrap_or_default().to_string_lossy());
                 self.notify(Level::Info, "job", "exported", text, Some(path));
@@ -2159,7 +2194,10 @@ impl Engine {
     /// Call before changing what undo covers. Quick changes with the same key undo together.
     /// Returns whether it was one of those.
     fn edit(&mut self, key: &str) -> bool {
-        let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < UNDO_MERGE)
+        let same = self.gesture.0 == self.edited_in;
+        // However long someone holds still with it, a drag is one change; and two of them are two.
+        let soon = |at: &Instant| same && self.gesture.1 || at.elapsed() < UNDO_MERGE && (same || !key.starts_with("overlay "));
+        let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && soon(at))
             && (key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("part ") || key.starts_with("overlay ") || matches!(key, "range" | "fps" | "delete"));
         if !merge {
             self.undo.push(Edit { what: key.to_owned(), ..self.snapshot() });
@@ -2168,6 +2206,7 @@ impl Engine {
             }
         }
         self.undo_key = Some((key.to_owned(), Instant::now()));
+        self.edited_in = self.gesture.0;
         self.edits += 1;
         self.redo.clear();
         if matches!(key, "delete" | "live" | "move" | "import") {
@@ -2705,6 +2744,8 @@ impl Drop for Engine {
         }
         let _ = self.settings.save(&self.places.data);
         let _ = std::fs::remove_dir_all(self.simulated_dir());
+        self.voice = None;
+        speech::wait_for_the_end();
         self.log.add(Level::Info, "app", "closed", Value::Null);
     }
 }
@@ -2781,6 +2822,7 @@ fn named_edit(key: &str) -> &'static str {
         "capture" => "capture",
         "delete" if key.contains("overlay") => "delete layer",
         "delete" => "delete frames",
+        "duplicate" if key.contains("overlay") => "duplicate layer",
         "duplicate" => "duplicate",
         "hold" => "hold",
         "move" if key.contains("overlay") => "move layer",
