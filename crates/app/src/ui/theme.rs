@@ -81,7 +81,7 @@ pub fn apply(ctx: &egui::Context) {
         v.selection.bg_fill = Color32::from_rgb(120, 80, 14);
         v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(255, 226, 170));
         v.slider_trailing_fill = true;
-        v.interact_cursor = None;
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
         let radius = CornerRadius::same(6);
         for (widget, fill, text) in [
             (&mut v.widgets.noninteractive, PANEL, TEXT),

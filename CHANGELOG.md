@@ -6,6 +6,9 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **The grid has as many lines as you choose,** x and y separately, from 0 to 50. It begins with 2 × 2, the rule of thirds.
+- **The pointer shows what can be done** with everything that is under it: a hand to click, an open hand to drag, arrows to resize or change a value, a text cursor to type, and a barred circle for what is switched off.
+- All buttons and fields are at least 24 × 24 points, the minimum of WCAG 2.2.
 - **`scripts/dev`** runs a development version that reopens where you were a few seconds after each change to the source.
 - **Reference layers.** Video, images, audio and motion paths are layers in the timeline, as in After Effects. "Add layer" adds one; drag its head to arrange it, the top one is in front. `⌘]` and `⌘[` move the selected one.
 - **Motion paths are clips in the timeline** that show their easing. Drag one to change when it starts, or an end to change how many frames the move takes. A path that is not about the current frame is fainter.

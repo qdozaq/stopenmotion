@@ -10,6 +10,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use stopenmotion_core::guide::MAX_TICKS;
+use stopenmotion_core::project::MAX_GRID;
 use super::dialogs::shape_box;
 use stopenmotion_core::pt::pt;
 use stopenmotion_speech as speech;
@@ -87,7 +88,7 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.spacing_mut().button_padding.x = 5.0;
         for frames in 1..=4 {
-            let button = egui::Button::selectable(project.per_picture == frames, format!("{frames}s")).min_size(vec2(22.0, 24.0));
+            let button = egui::Button::selectable(project.per_picture == frames, format!("{frames}s")).min_size(vec2(24.0, 24.0));
             let name = format!("Shoot on {frames}s");
             if ui.add(button).on_hover_text(tip).accessible_name(name).clicked() {
                 out.push(Action::SetPerPicture { frames });
@@ -98,7 +99,7 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             .any(|i| project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
         let all = "Re-times every captured frame to this exposure. Existing holds are replaced.";
         ui.add_space(2.0);
-        let button = egui::Button::new("Apply").small();
+        let button = egui::Button::new("Apply").min_size(vec2(24.0, 24.0));
         if ui.add_enabled(differ, button).on_hover_text(all).accessible_name("Apply exposure to all frames").clicked() {
             out.push(Action::HoldAll { frames: project.per_picture });
         }
@@ -107,6 +108,8 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     if shape.is_some() {
         let tip = "Position of the crop. You can also drag it in the viewer.";
         tipped_row(ui, "Crop", tip, |ui, tip| {
+            // With room for the button after it.
+            ui.spacing_mut().slider_width = 108.0;
             if project.shape_moves {
                 // For the picture one is at, or the last one taken.
                 let here = project.frame_near(engine.slot());
@@ -119,14 +122,14 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
                 }
                 let chosen = here.map(|i| project.held(i).0).filter(|i| project.frames[*i].part.is_some());
                 if let Some(frame) = chosen
-                    && ui.small_button(icon::X).on_hover_text("Remove the crop keyframe on this frame").accessible_name("Remove crop keyframe").clicked()
+                    && ui.button(icon::X).on_hover_text("Remove the crop keyframe on this frame").accessible_name("Remove crop keyframe").clicked()
                 {
                     out.push(Action::SetPart { frame, at: None });
                 }
                 return;
             }
             ui.add(Slider::new(&mut at, 0.0..=1.0).show_value(false)).on_hover_text(tip).accessible_name("Crop position");
-            if at != 0.5 && ui.small_button("Center").clicked() {
+            if at != 0.5 && ui.button("Center").clicked() {
                 at = 0.5;
             }
         });
@@ -143,10 +146,27 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     if (shape, at) != (project.shape, project.shape_at) {
         out.push(Action::SetShape { shape, at });
     }
-    let mut grid = project.show_grid;
-    if ui.checkbox(&mut grid, "Thirds grid").on_hover_text("Rule of thirds overlay. Not exported. (D)").changed() {
-        out.push(Action::ShowGrid { on: grid });
-    }
+    ui.horizontal(|ui| {
+        let (mut on, mut lines) = (project.show_grid, project.grid);
+        let size = vec2(LABEL, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(LABEL);
+            if ui.checkbox(&mut on, "Grid").on_hover_text("Composition grid. Not exported. (D)").changed() {
+                out.push(Action::ShowGrid { on });
+            }
+        });
+        for (i, prefix, name, what) in [(0, "x ", "Grid lines x", "Vertical lines"), (1, "y ", "Grid lines y", "Horizontal lines")] {
+            let tip = format!("{what}, 0 to {MAX_GRID}. 2 × 2 is the rule of thirds.");
+            let field = DragValue::new(&mut lines[i]).range(0..=MAX_GRID).speed(0.1).prefix(prefix);
+            if ui.add(field).on_hover_text(tip).accessible_name(name).changed() {
+                out.push(Action::SetGrid { lines });
+                if !on {
+                    // Or one would not see what one sets.
+                    out.push(Action::ShowGrid { on: true });
+                }
+            }
+        }
+    });
     brightness(ui, engine, out);
 }
 
@@ -373,7 +393,7 @@ fn start_field(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
         if ui.add(field).on_hover_text(tip).accessible_name("Start frame").changed() {
             o.start = frame - 1;
         }
-        if ui.small_button("Playhead").on_hover_text("Start at the current frame").accessible_name("Start at playhead").clicked() {
+        if ui.button("Playhead").on_hover_text("Start at the current frame").accessible_name("Start at playhead").clicked() {
             o.start = engine.project.time_of(engine.slot()) as i64;
         }
     });
@@ -440,7 +460,7 @@ fn curve_editor(ui: &mut Ui, easing: &mut Easing) {
         painter.line_segment([end, handle], Stroke::new(1.0, WEAK));
         let r = ui
             .interact(Rect::from_center_size(handle, vec2(20.0, 20.0)), ui.scope_id().with(("curve", i)), Sense::drag())
-            .on_hover_cursor(CursorIcon::Grab);
+            .on_hover_cursor(if ui.input(|i| i.pointer.primary_down()) { CursorIcon::Grabbing } else { CursorIcon::Grab });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Curve handle {}", i + 1)));
         painter.circle(handle, 5.0, if r.hovered() || r.dragged() { ACCENT } else { color }, Stroke::new(1.0, Color32::BLACK));
         if r.dragged()
@@ -609,7 +629,7 @@ fn transform_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
         ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
             .on_hover_text(tip)
             .accessible_name("Rotation");
-        let reset = ui.small_button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
+        let reset = ui.button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
         if reset.accessible_name("Reset transform").clicked() {
             (o.center, o.scale, o.rotation) = (pt(middle, 0.5), pt(1.0, 1.0), 0.0);
         }

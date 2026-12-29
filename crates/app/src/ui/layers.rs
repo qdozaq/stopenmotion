@@ -206,7 +206,7 @@ impl Layers {
     /// The line above the heads: adds layers, and shows or hides all of them.
     pub fn title(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.spacing_mut().button_padding = vec2(7.0, 1.0);
-        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().interact_size.y = 24.0;
         let busy = engine.recording().is_some();
         let add = ui.menu_button(format!("{}  Add layer", icon::PLUS), |ui| {
             ui.set_min_width(190.0);
@@ -227,7 +227,7 @@ impl Layers {
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let on = engine.project.show_overlays;
             let (symbol, verb) = if on { (icon::EYE, "Hide") } else { (icon::EYE_SLASH, "Show") };
-            let all = Button::new(RichText::new(symbol).size(15.0).color(if on { TEXT } else { ACCENT })).fill(Color32::TRANSPARENT);
+            let all = Button::new(RichText::new(symbol).size(15.0).color(if on { TEXT } else { ACCENT })).fill(Color32::TRANSPARENT).min_size(vec2(25.0, 24.0));
             let tip = format!("{verb} all visual layers (R)");
             if ui.add(all).on_hover_text(&tip).accessible_name(tip).clicked() {
                 out.push(Action::ShowOverlays { on: !on });
@@ -248,6 +248,10 @@ impl Layers {
             head.set_clip_rect(sight);
             let r = head.interact(rect, head.scope_id().with("layer"), Sense::click_and_drag());
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, format!("Layer {}", clip.name)));
+            // Before its buttons, which are on top of it and have their own.
+            if r.hovered() {
+                head.ctx().set_cursor_icon(if rows.len() > 1 { CursorIcon::Grab } else { CursorIcon::PointingHand });
+            }
             let painter = head.painter().clone();
             let fill = if chosen { theme::CHOSEN } else if r.hovered() { theme::RAISED } else { theme::PANEL };
             painter.rect_filled(rect.shrink2(vec2(0.0, 0.5)), 0.0, fill);
@@ -371,6 +375,10 @@ impl Layers {
             painter.rect_filled(bar, 2.0, Color32::from_white_alpha(70));
         }
 
+        if r.hovered() {
+            // Beside the clips a click goes to that frame.
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         self.drag(ui, &r, &layout, &painter, out);
         if r.clicked()
             && let Some(p) = r.interact_pointer_pos()
@@ -383,9 +391,11 @@ impl Layers {
         if let Some((clip, part)) = r.hover_pos().and_then(|p| layout.at(p))
             && self.drag.is_none()
         {
-            if part != Part::Middle {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-            }
+            ui.ctx().set_cursor_icon(match part {
+                Part::Start | Part::End => CursorIcon::ResizeHorizontal,
+                Part::Middle if clip.locked => CursorIcon::PointingHand,
+                Part::Middle => CursorIcon::Grab,
+            });
             let said = r.hover_pos().and_then(|p| word_at(engine, clip, layout.moment(p.x)));
             let mut tip = describe(clip, project.fps, said);
             if !project.shows(clip) {

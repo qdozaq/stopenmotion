@@ -55,7 +55,8 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 - **Play last second (Enter)** runs into the live view, to check the next increment.
 - **Intervalometer:** captures at a fixed interval.
 - **Motion paths (B)** are layers. Click to add points, drag to pull out Bézier handles. Ticks along the path show each increment. Easing is linear, quadratic or cubic (in, out, in-out), or a custom Bézier curve you edit in the graph.
-- **Thirds grid (D)** and **aspect ratio:** 16:9, 9:16, 1:1, 4:5, 4:3 and 2.39:1. "Animate crop" keyframes the crop. Source frames stay whole.
+- **Grid (D):** as many vertical (x) and horizontal (y) lines as you like. 2 × 2 is the rule of thirds.
+- **Aspect ratio:** 16:9, 9:16, 1:1, 4:5, 4:3 and 2.39:1. "Animate crop" keyframes the crop. Source frames stay whole.
 - **Monitor view (Z):** viewer only, with a readout you can read from the set.
 - **Warnings** when the camera or the light has changed since the last frame. Settings turns them off.
 

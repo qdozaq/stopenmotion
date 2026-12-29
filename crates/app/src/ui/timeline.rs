@@ -16,7 +16,7 @@ use stopenmotion_core::Slot;
 use stopenmotion_core::project::{MAX_FPS, MIN_FPS};
 
 const BAR: f32 = 48.0;
-const RULER: f32 = 22.0;
+const RULER: f32 = 24.0;
 const CELL: f32 = 66.0;
 pub const GAP: f32 = 2.0;
 
@@ -309,8 +309,12 @@ impl Timeline {
         if !matches!(self.drag, Some(Drag::Frame(_) | Drag::Hold(_))) && !ui.input(|i| i.pointer.primary_down()) {
             self.drag = None;
         }
-        if r.hover_pos().is_some_and(|p| edge_at(p).is_some()) {
+        if matches!(self.drag, Some(Drag::Scrub | Drag::RangeStart(_) | Drag::RangeEnd(_)))
+            || r.hover_pos().is_some_and(|p| edge_at(p).is_some())
+        {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        } else if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
     }
 
@@ -366,8 +370,14 @@ impl Timeline {
                 _ => None,
             };
         }
-        if self.drag.is_none() && r.hover_pos().is_some_and(|p| end_at(p).is_some()) {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        if self.drag.is_none()
+            && let Some(p) = r.hover_pos()
+        {
+            ui.ctx().set_cursor_icon(match project.slot(pos_at(p.x)) {
+                _ if end_at(p).is_some() => CursorIcon::ResizeHorizontal,
+                Slot::Frame(_) => CursorIcon::Grab,
+                Slot::Live | Slot::Empty(_) => CursorIcon::PointingHand,
+            });
         }
         if let Some(Drag::Hold(id)) = self.drag {
             let first = project.frames.iter().position(|f| f.id == id).map(|i| project.held(i).0);

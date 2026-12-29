@@ -164,6 +164,7 @@ impl App {
         }
         self.dialogs.show(&ctx, &self.engine, &mut self.images, self.headless, &mut out);
         self.show_focus(&ctx);
+        self.show_cursor(&ctx);
 
         for action in out {
             // Failures are shown to the user by the engine.
@@ -202,6 +203,31 @@ impl App {
             let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("focus"));
             let stroke = egui::Stroke::new(2.5, ACCENT);
             ctx.layer_painter(layer).rect_stroke(r.rect.expand(2.0), 6.0, stroke, egui::StrokeKind::Outside);
+        }
+    }
+
+    /// Says with the pointer what can be done with what is under it, by the meanings that CSS gives the
+    /// cursors. This is for all controls that have not said it themselves: those say more, as they know
+    /// which part of them it is on.
+    fn show_cursor(&self, ctx: &egui::Context) {
+        if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default {
+            return;
+        }
+        let (hovered, under) = ctx.interaction_snapshot(|i| (i.hovered.clone(), i.contains_pointer.clone()));
+        // What only catches clicks, such as the ground of a menu, cannot have the focus.
+        let control = |id: &egui::Id| {
+            ctx.read_response(*id).filter(|r| r.sense.is_focusable() && r.sense.interactive() && self.canvas.id != Some(*id))
+        };
+        if let Some(r) = hovered.iter().filter_map(control).find(egui::Response::enabled) {
+            ctx.set_cursor_icon(match (r.sense.senses_click(), r.sense.senses_drag()) {
+                (true, false) => egui::CursorIcon::PointingHand,
+                // Sliders.
+                (false, _) => egui::CursorIcon::ResizeHorizontal,
+                // The fields of the colour picker.
+                (true, true) => egui::CursorIcon::Crosshair,
+            });
+        } else if under.iter().filter_map(control).any(|r| !r.enabled()) {
+            ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
         }
     }
 
@@ -383,7 +409,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(&job.label);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("Cancel").clicked() {
+                                if ui.button("Cancel").clicked() {
                                     out.push(Action::CancelJob { id: job.id });
                                 }
                                 ui.weak(format!("{:.0}%", job.progress.get() * 100.0));
@@ -681,7 +707,7 @@ fn switched(action: &Action) -> Option<String> {
     match action {
         Action::SetOnion { onion } => onoff("Onion skinning", onion.enabled, "S"),
         Action::SetEvenBrightness { on } => onoff("Deflicker", *on, "E"),
-        Action::ShowGrid { on } => onoff("Thirds grid", *on, "D"),
+        Action::ShowGrid { on } => onoff("Grid", *on, "D"),
         Action::ShowOverlays { on } => onoff("Layers", *on, "R"),
         Action::SetPlayAll { on } => Some(if *on { "Playing all layers (A)" } else { "Playing film only (A)" }.into()),
         Action::SetFps { fps } => Some(format!("{fps} fps")),

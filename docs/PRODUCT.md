@@ -18,6 +18,7 @@ It is made for one person: a semi-professional hobbyist who knows the craft. It 
 6. **Nothing moves.** Panels keep their size, above all during playback.
 7. **Never by colour alone, never by dragging alone, never by two keys alone.**
 8. **Quiet while shooting.** No pop-ups that wait for an answer.
+9. **What can be used looks like it.** The pointer follows the meanings that CSS gives the cursors. WCAG has no rule for them, but it has one for size: controls are at least 24 × 24 points.
 
 ## Changed on 29 December: from beginners to a hobbyist who knows the craft
 

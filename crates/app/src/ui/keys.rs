@@ -25,7 +25,7 @@ pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
             ("Z".into(), "Monitor view"),
             ("W".into(), "Zoom timeline to fit"),
             ("S".into(), "Onion skinning"),
-            ("D".into(), "Thirds grid"),
+            ("D".into(), "Grid"),
             ("R".into(), "Visual layers"),
             ("E".into(), "Deflicker"),
             ("A".into(), "Play all layers / film only"),

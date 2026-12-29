@@ -926,6 +926,10 @@ impl Engine {
                 self.edit(&format!("part {}", self.project.frames[self.project.held(frame).0].id));
                 self.project.set_part(frame, at.filter(|at| at.is_finite()).map(|at| at.clamp(0.0, 1.0)));
             }
+            Action::SetGrid { lines } => {
+                self.project.grid = lines.map(|n| n.min(stopenmotion_core::project::MAX_GRID));
+                self.changed();
+            }
             Action::ShowGrid { on } => {
                 self.project.show_grid = on;
                 self.changed();

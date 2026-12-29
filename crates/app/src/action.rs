@@ -109,8 +109,10 @@ pub enum Action {
     MoveShape { on: bool },
     /// The part to show at a picture, if it moves: it glides from one to the next. Null = not chosen.
     SetPart { frame: usize, at: Option<f32> },
-    /// Lines that divide the picture in thirds.
+    /// Lines over the picture, to compose by. They are never exported.
     ShowGrid { on: bool },
+    /// How many upright and level lines the grid has, 0 to 50. `[2, 2]` = thirds.
+    SetGrid { lines: [u32; 2] },
     SetOnion { onion: Onion },
     /// Smooths out flicker when playing and exporting. The pictures themselves stay as they are.
     SetEvenBrightness { on: bool },
@@ -410,6 +412,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"move_shape","on":true},
 {"type":"set_part","frame":4,"at":0.8},
 {"type":"show_grid","on":true},
+{"type":"set_grid","lines":[3,2]},
 {"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},
 {"type":"set_even_brightness","on":true},
 {"type":"put_overlay","overlay":{"kind":"path","name":"Arc","start":4,"path":{"anchors":[{"p":[0.2,0.8],"h_out":[0.2,-0.5]},{"p":[1.5,0.8],"h_in":[-0.2,-0.5]}],"ticks":12,"easing":"cubic_in_out"}}},

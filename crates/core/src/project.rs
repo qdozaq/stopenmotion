@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 4;
 pub const MIN_FPS: f64 = 1.0;
 pub const MAX_FPS: f64 = 60.0;
+/// Lines of the grid each way.
+pub const MAX_GRID: u32 = 50;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Frame {
@@ -79,8 +81,10 @@ pub struct Project {
     pub shape_at: f32,
     /// Whether that part moves during the film, from one picture for which it was chosen to the next.
     pub shape_moves: bool,
-    /// Lines that divide the picture in thirds.
     pub show_grid: bool,
+    /// How many lines it has: upright ones across the width, and level ones down the height. All parts
+    /// between them are of one size, so 2 and 2 are thirds.
+    pub grid: [u32; 2],
     pub show_overlays: bool,
     pub overlays: Vec<Overlay>,
     /// Pictures that were in the film, and where, to put them back.
@@ -133,6 +137,7 @@ impl Default for Project {
             shape_at: 0.5,
             shape_moves: false,
             show_grid: false,
+            grid: [2, 2],
             show_overlays: true,
             overlays: Vec::new(),
             taken_out: Vec::new(),
@@ -467,6 +472,7 @@ impl Project {
         self.onion.before = self.onion.before.min(20);
         self.onion.after = self.onion.after.min(20);
         self.sanitize_angles();
+        self.grid = self.grid.map(|lines| lines.min(MAX_GRID));
         self.taken_out.retain(|t| t.pictures.values().all(|file| crate::store::is_plain(file)));
         for o in &mut self.overlays {
             sanitize_overlay(o);
@@ -806,7 +812,9 @@ mod tests {
         p.overlays.push(Overlay { opacity: f32::INFINITY, ..Default::default() });
         p.overlays.push(Overlay { kind: crate::Kind::Path, ..Default::default() });
         p.next_id = 0;
+        p.grid = [0, 9999];
         p.sanitize();
+        assert_eq!(p.grid, [0, MAX_GRID]);
         assert_eq!((p.fps, p.live_at, p.range), (12.0, 2, None));
         let mut ids =
             [p.frames[0].id, p.frames[1].id, p.overlays[1].id, p.overlays[0].id, p.next_id].to_vec();

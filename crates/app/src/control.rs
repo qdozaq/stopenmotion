@@ -115,6 +115,8 @@ pub struct Control {
     requests: u64,
     /// Whether input was fed that no frame has been drawn with. A hidden window draws none.
     undrawn: bool,
+    /// What the pointer looks like.
+    cursor: egui::CursorIcon,
     tree: Option<accesskit::TreeUpdate>,
     settled: u32,
 }
@@ -157,6 +159,7 @@ impl Control {
             dropped: Vec::new(),
             requests: 0,
             undrawn: false,
+            cursor: Default::default(),
             tree: None,
             settled: 0,
         };
@@ -174,6 +177,7 @@ impl Control {
                 Ask::State => {
                     let mut state = engine.state();
                     state["window"] = window(ctx);
+                    state["cursor"] = json!(format!("{:?}", self.cursor));
                     let _ = reply.send(Reply::Json(200, state));
                     continue;
                 }
@@ -267,6 +271,7 @@ impl Control {
     /// Keeps the description of what was just drawn.
     pub fn see(&mut self, output: &egui::FullOutput) {
         self.undrawn = false;
+        self.cursor = output.platform_output.cursor_icon;
         if let Some(tree) = &output.platform_output.accesskit_update {
             self.tree = Some(tree.clone());
         }

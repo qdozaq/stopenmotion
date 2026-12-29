@@ -7,7 +7,7 @@ use crate::engine::Engine;
 use crate::images::{Images, Size};
 use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
-    Align2, Color32, CursorIcon, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Shape,
+    Align2, Color32, CursorIcon, FontId, Id, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Shape,
     Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
 };
 use std::time::Duration;
@@ -29,6 +29,8 @@ pub struct Canvas {
     /// The last picture shown, to hold on to while the next one loads.
     held: Option<TextureHandle>,
     epoch: u64,
+    /// Of all of it, as a control.
+    pub id: Option<Id>,
     /// The angle that is shown.
     view: u64,
 }
@@ -86,6 +88,7 @@ impl Canvas {
         }
         let area = ui.max_rect();
         let response = ui.allocate_rect(area, Sense::click_and_drag());
+        self.id = Some(response.id);
         response.widget_info(|| {
             eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Canvas, true, "Viewer")
         });
@@ -129,7 +132,7 @@ impl Canvas {
 
         paint_shape(&picture, view.rect, engine);
         if engine.project.show_grid && !engine.playing() && !empty {
-            paint_grid(&picture, film_rect(view.rect, engine));
+            paint_grid(&picture, film_rect(view.rect, engine), engine.project.grid);
         }
 
         let playing = engine.playing();
@@ -378,6 +381,7 @@ impl Canvas {
             && let (Some(drag), Some(pointer)) = (&self.drag, response.interact_pointer_pos())
         {
             out.push(drag.moved_to(view.to_canvas(pointer), modifiers));
+            ui.ctx().set_cursor_icon(drag.cursor(view, pointer, true));
         }
         if response.drag_stopped() {
             self.drag = None;
@@ -385,16 +389,7 @@ impl Canvas {
         let Some(pointer) = response.hover_pos() else { return };
         let under = grab(view, pointer, engine);
         if self.drag.is_none() {
-            let cursor = match &under {
-                Some(Drag::Anchor { .. } | Drag::Handle { .. }) => CursorIcon::Crosshair,
-                Some(Drag::Path { .. } | Drag::Move { .. }) => CursorIcon::Move,
-                Some(Drag::Scale { overlay, .. }) => {
-                    let d = pointer - view.to_screen(overlay.center);
-                    if d.x * d.y > 0.0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw }
-                }
-                Some(Drag::Rotate { .. } | Drag::Part { .. }) => CursorIcon::Grab,
-                None => CursorIcon::Default,
-            };
+            let cursor = under.as_ref().map_or(CursorIcon::Default, |under| under.cursor(view, pointer, false));
             ui.ctx().set_cursor_icon(cursor);
         }
         if !response.clicked() {
@@ -512,6 +507,20 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
 }
 
 impl Drag {
+    /// `held`: while it is dragged, rather than before.
+    fn cursor(&self, view: View, pointer: Pos2, held: bool) -> CursorIcon {
+        match self {
+            Drag::Anchor { .. } | Drag::Handle { .. } => CursorIcon::Crosshair,
+            Drag::Path { .. } | Drag::Move { .. } => CursorIcon::Move,
+            Drag::Scale { overlay, .. } => {
+                let d = pointer - view.to_screen(overlay.center);
+                if d.x * d.y > 0.0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw }
+            }
+            Drag::Rotate { .. } | Drag::Part { .. } if held => CursorIcon::Grabbing,
+            Drag::Rotate { .. } | Drag::Part { .. } => CursorIcon::Grab,
+        }
+    }
+
     fn item(&self) -> Selected {
         match self {
             Drag::Part { .. } => Selected::None,
@@ -718,13 +727,16 @@ fn paint_shape(painter: &Painter, rect: Rect, engine: &Engine) {
     }
 }
 
-/// Thirds, as photographers use them, and enough to see whether something is level.
-fn paint_grid(painter: &Painter, rect: Rect) {
-    for part in [1.0 / 3.0, 2.0 / 3.0] {
-        let (x, y) = (rect.left() + rect.width() * part, rect.top() + rect.height() * part);
-        for line in [[pos2(x, rect.top()), pos2(x, rect.bottom())], [pos2(rect.left(), y), pos2(rect.right(), y)]] {
-            painter.line_segment(line, Stroke::new(2.0, Color32::from_black_alpha(70)));
-            painter.line_segment(line, Stroke::new(1.0, Color32::from_white_alpha(130)));
+/// So many upright and level lines, with the same room between all of them.
+fn paint_grid(painter: &Painter, rect: Rect, [upright, level]: [u32; 2]) {
+    let parts = |lines: u32| (1..=lines).map(move |i| i as f32 / (lines + 1) as f32);
+    let upright = parts(upright).map(|part| rect.left() + rect.width() * part).map(|x| [pos2(x, rect.top()), pos2(x, rect.bottom())]);
+    let level = parts(level).map(|part| rect.top() + rect.height() * part).map(|y| [pos2(rect.left(), y), pos2(rect.right(), y)]);
+    let lines: Vec<_> = upright.chain(level).collect();
+    // All dark ones first, or they would cut the light ones where they cross.
+    for (width, color) in [(2.0, Color32::from_black_alpha(70)), (1.0, Color32::from_white_alpha(130))] {
+        for line in &lines {
+            painter.line_segment(*line, Stroke::new(width, color));
         }
     }
 }

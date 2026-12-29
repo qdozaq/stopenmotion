@@ -593,7 +593,7 @@ impl Dialogs {
             ui.horizontal(|ui| {
                 ui.label(name);
                 ui.weak(short(path));
-                if path.exists() && ui.small_button("Show").clicked() {
+                if path.exists() && ui.button("Show").clicked() {
                     reveal(path);
                 }
             });
@@ -603,10 +603,10 @@ impl Dialogs {
         ui.horizontal(|ui| {
             let now = engine.settings.start.clone().unwrap_or_else(|| Start::like(&Project::default()));
             ui.label(now.describe());
-            if now != Start::like(&engine.project) && ui.small_button("Use this project's").on_hover_text("Frame rate, exposure, aspect ratio and onion skinning").clicked() {
+            if now != Start::like(&engine.project) && ui.button("Use this project's").on_hover_text("Frame rate, exposure, aspect ratio and onion skinning").clicked() {
                 out.push(Action::SetStart { like_this: true });
             }
-            if engine.settings.start.is_some() && ui.small_button("Reset").clicked() {
+            if engine.settings.start.is_some() && ui.button("Reset").clicked() {
                 out.push(Action::SetStart { like_this: false });
             }
         });

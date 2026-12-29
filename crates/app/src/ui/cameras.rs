@@ -119,7 +119,7 @@ impl Connect {
                     ui.weak("The warning is expected, and only about this page.")
                         .on_hover_text("With the free program cloudflared on this computer there is none. In Terminal: brew install cloudflared");
                 }
-                if ui.small_button("Stop waiting for phones").on_hover_text("Also disconnects the ones there are").clicked() {
+                if ui.button("Stop waiting for phones").on_hover_text("Also disconnects the ones there are").clicked() {
                     out.push(Action::InvitePhones { on: false });
                 }
             }

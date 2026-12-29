@@ -2089,3 +2089,98 @@ fn the_timeline_can_be_made_higher_and_its_layers_scroll() {
     let higher = rect("Layer clips").unwrap();
     assert!((higher[3] - higher[1] - (sight[3] - sight[1]) - 80.0).abs() < 8.0, "{sight:?} {higher:?}");
 }
+
+#[test]
+fn the_pointer_says_what_can_be_done() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 8, "overlay_frames": 12, "overlay_clips": 2, "pos": 3, "ui": { "timeline_zoom": 60 } }));
+    let over = |at: [f64; 2]| {
+        app.input(json!([{ "move": [5, 5] }, { "move": at }]));
+        app.state()["cursor"].clone()
+    };
+    let on = |label: &str| {
+        let ui = app.get("/ui");
+        let r = ui.as_array().unwrap().iter().find(|e| e["label"] == label).unwrap_or_else(|| panic!("no {label}"))["rect"].clone();
+        let r: [f64; 4] = serde_json::from_value(r).unwrap();
+        over([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0])
+    };
+    for (label, cursor) in [
+        ("Export", "PointingHand"), ("Grid", "PointingHand"), ("Grid lines x", "ResizeHorizontal"), ("Shoot on 2s", "PointingHand"), ("Aspect ratio", "PointingHand"),
+        ("Collapse Shot", "PointingHand"), ("Hide Test clip 1", "PointingHand"), ("Layer Test clip 1", "Grab"), ("Timeline zoom", "ResizeHorizontal"),
+        ("Onion opacity", "ResizeHorizontal"), ("Frame rate", "ResizeHorizontal"), ("Timeline height", "ResizeVertical"), ("Redo", "NotAllowed"),
+    ] {
+        assert_eq!(on(label), cursor, "{label}");
+    }
+    let clip = app.clips();
+    assert_eq!([clip(2.5, 0), clip(0.05, 0), clip(7.5, 0)].map(over), ["Grab", "ResizeHorizontal", "PointingHand"]);
+    let ui = app.get("/ui");
+    let y = |label: &str| ui.as_array().unwrap().iter().find(|e| e["label"] == label).unwrap()["rect"][1].as_f64().unwrap() + 9.0;
+    assert_eq!(over([208.0 + 90.0, y("Frames")]), "Grab");
+    assert_eq!(over([208.0 + 8.5 * 60.0, y("Frames")]), "PointingHand", "the live slot");
+    assert_eq!(over([208.0 + 90.0, y("Scrubber")]), "PointingHand");
+
+    // In the viewer, by what is there.
+    let at = app.canvas();
+    let layer = app.state()["project"]["overlays"][0]["id"].clone();
+    app.act(json!({ "type": "select", "item": { "overlay": layer } }));
+    assert_eq!([at(0.8, 0.5), at(0.0, 0.0)].map(over), ["Move", "ResizeNwSe"]);
+    assert_eq!(on("Name"), "Text");
+    app.act(json!({ "type": "set_layer", "row": 0, "locked": true }));
+    app.act(json!({ "type": "set_layer", "row": 1, "locked": true }));
+    assert_eq!([at(0.8, 0.5), clip(2.5, 0)].map(over), ["Default", "PointingHand"]);
+    assert_eq!(on("Layer opacity"), "NotAllowed");
+    app.input(json!({ "key": "B" }));
+    assert_eq!(over(at(0.8, 0.5)), "Crosshair");
+    // The ground of a menu is no button.
+    app.input(json!([{ "key": "Escape" }, { "click": "Settings" }]));
+    assert_eq!(on("Capture sound"), "PointingHand");
+}
+
+#[test]
+fn the_grid_has_as_many_lines_as_one_likes() {
+    let app = App::start();
+    let from = tempfile::tempdir().unwrap();
+    image::RgbImage::new(1200, 600).save(from.path().join("a.png")).unwrap();
+    app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    app.act(json!({ "type": "goto_frame", "frame": 0 }));
+    let at = app.canvas();
+    // Light lines on black, counted along a level and an upright cut through the picture.
+    let lines = || {
+        let shot = app.screenshot();
+        let bright = |p: [f64; 2]| shot.get_pixel(p[0].round() as u32, p[1].round() as u32).0[0] > 60;
+        let count = |cut: &dyn Fn(f64) -> [f64; 2]| {
+            let seen: Vec<bool> = (5..1996).map(|i| bright(cut(i as f64 / 2000.0))).collect();
+            seen.windows(2).filter(|w| !w[0] && w[1]).count()
+        };
+        (count(&|t| at(2.0 * t, 0.03)), count(&|t| at(0.03, t)))
+    };
+    assert_eq!(lines(), (0, 0));
+    assert_eq!(app.act(json!({ "type": "show_grid", "on": true }))["project"]["grid"], json!([2, 2]));
+    assert_eq!(lines(), (2, 2));
+    app.act(json!({ "type": "set_grid", "lines": [5, 0] }));
+    assert_eq!(lines(), (5, 0));
+    // Typed in the panel, which also shows the grid if it was off.
+    app.act(json!({ "type": "show_grid", "on": false }));
+    let state = app.input(json!([{ "click": "Grid lines y" }, { "key": "A", "modifiers": ["command"] }, { "text": "3" }, { "key": "Enter" }]));
+    assert_eq!((&state["project"]["grid"], &state["project"]["show_grid"]), (&json!([5, 3]), &json!(true)));
+    app.input(json!({ "move": [5, 5] }));
+    assert_eq!(lines(), (5, 3));
+    let state = app.act(json!({ "type": "set_grid", "lines": [900, 1] }));
+    assert_eq!(state["project"]["grid"], json!([50, 1]));
+}
+
+#[test]
+fn controls_are_large_enough_to_hit() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 8, "overlay_frames": 12, "words": ["one"], "pos": 3 }));
+    let layers = app.state()["project"]["overlays"].clone();
+    for layer in layers.as_array().unwrap() {
+        app.act(json!({ "type": "select", "item": { "overlay": layer["id"] } }));
+        let ui = app.get("/ui");
+        for e in ui.as_array().unwrap().iter().filter(|e| ["Button", "SpinButton", "ComboBox"].contains(&e["role"].as_str().unwrap())) {
+            let r: [f64; 4] = serde_json::from_value(e["rect"].clone()).unwrap();
+            // WCAG 2.2, 2.5.8.
+            assert!(r[2] - r[0] > 23.5 && r[3] - r[1] > 23.5, "{e}");
+        }
+    }
+}
