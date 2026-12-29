@@ -19,6 +19,7 @@ stopenmotion-media = { path = "../media" }
 stopenmotion-sound = { path = "../sound" }
 stopenmotion-speech = { path = "../speech" }
 stopenmotion-text = { path = "../text" }
+stopenmotion-watch = { path = "../watch" }
 eframe = "0.38.1"
 egui_kittest = { version = "0.38.1", features = ["wgpu"] }
 egui-phosphor = "0.15"

@@ -2,6 +2,19 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, fourth round: a second pair of eyes
+
+### New
+
+- **The app watches the set with you.** Between two pictures it says, in the line under the picture and nowhere else, when the camera has moved or the light has changed, and after a picture when a hand seems to have been in it. It stays silent when it is not sure, and never when only your puppet moved. After a break it compares with your last picture. Settings can turn it off.
+- **Subtitles:** "Make subtitles" on a voice puts what is said over the pictures, as it is said. Change any line, also into another language.
+- While filming on twos, the marks of a motion path that belong to a picture are longer.
+
+### Changed
+
+- Movement along a path is described in words: "Steady", "Slow start", "Very slow start and end".
+- The phone page explains the browser's warning in plain words.
+
 ## 29 December, third round: for every hand and eye
 
 ### New

@@ -8,6 +8,7 @@ use std::io::Cursor;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use crate::Trouble;
 use crate::shared::{Event, Shared};
 
 const WIDTH: usize = 1280;
@@ -49,6 +50,10 @@ pub fn run(shared: &Shared, inbox: &Receiver<Event>) {
         let mut rgba = shared.pixel_buffer(scene.len());
         rgba.copy_from_slice(&scene);
         draw_clock_hand(&mut rgba, started.elapsed());
+        let trouble = shared.trouble();
+        if trouble != Trouble::default() {
+            spoil(&mut rgba, trouble);
+        }
         shared.publish(WIDTH as u32, HEIGHT as u32, rgba);
 
         // After a stall (sleep, busy machine) carry on from now instead of catching up in a burst.
@@ -62,6 +67,32 @@ pub fn run(shared: &Shared, inbox: &Receiver<Event>) {
                 shared.advance_step();
             }
             _ => return,
+        }
+    }
+}
+
+fn spoil(rgba: &mut [u8], trouble: Trouble) {
+    if trouble.hand {
+        // From the right edge to the middle, with a sleeve.
+        fill(rgba, WIDTH as f32 - 260.0, 330.0, 330.0, 75.0, |dx, dy| {
+            let color = if dx > -140.0 { [52.0, 60.0, 96.0] } else { [212.0, 158.0, 128.0] };
+            (color, 70.0 - dy.abs())
+        });
+    }
+    let (right, down) = trouble.shift;
+    if (right, down) != (0, 0) {
+        let from = rgba.to_vec();
+        for (y, row) in rgba.as_chunks_mut::<{ WIDTH * 4 }>().0.iter_mut().enumerate() {
+            let y = (y as i32 - down).clamp(0, HEIGHT as i32 - 1) as usize;
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let at = (y * WIDTH + (x as i32 - right).clamp(0, WIDTH as i32 - 1) as usize) * 4;
+                pixel.copy_from_slice(&from[at..at + 4]);
+            }
+        }
+    }
+    if trouble.light != 1.0 {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel[..3].iter_mut().for_each(|c| *c = (f32::from(*c) * trouble.light) as u8);
         }
     }
 }
@@ -89,6 +120,12 @@ fn ball_pose(step: u64) -> (f32, f32, f32) {
     (x, GROUND - BALL_RADIUS - lift, x / BALL_RADIUS)
 }
 
+/// Faint lines along the boards of the table.
+fn grain(x: f32, y: f32) -> f32 {
+    let wave = (x * 0.011 + (y * 0.05).sin() * 2.0).sin();
+    1.0 + 0.035 * (y * 0.9 + wave * 5.0).sin() * (0.6 + 0.4 * (x * 0.017 + y).sin())
+}
+
 fn draw_background() -> Vec<u8> {
     let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
     for y in 0..HEIGHT {
@@ -105,13 +142,22 @@ fn draw_background() -> Vec<u8> {
                 let edge = y - TABLE_TOP < 4;
                 let light = (0.86 + 0.18 * depth - 0.3 * across * across)
                     * if seam && !edge { 0.86 } else { 1.0 }
-                    * if edge { 1.12 } else { 1.0 };
+                    * if edge { 1.12 } else { 1.0 }
+                    * grain(x as f32, y as f32);
                 [204.0 * light, 158.0 * light, 108.0 * light]
             };
             rgba.extend(color.map(|channel| channel as u8));
             rgba.push(255);
         }
     }
+    // A small picture on the wall, at the left.
+    fill(&mut rgba, 120.0, 130.0, 62.0, 46.0, |dx, dy| {
+        let frame = dx.abs() > 54.0 || dy.abs() > 38.0;
+        let hill = dy > 8.0 + 9.0 * (dx * 0.09).sin();
+        let sun = (dx - 24.0).hypot(dy + 14.0) < 9.0;
+        let color = if frame { [96.0, 72.0, 52.0] } else if sun { [246.0, 214.0, 120.0] } else if hill { [92.0, 132.0, 96.0] } else { [214.0, 222.0, 214.0] };
+        (color, 1.0)
+    });
     fill(
         &mut rgba,
         CLOCK_X,

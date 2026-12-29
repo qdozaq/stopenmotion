@@ -18,6 +18,8 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     /// Click when a picture is taken, and beep when it was not.
     pub click: bool,
+    /// Say when the camera has moved, the light has changed or a hand was in a picture.
+    pub watch: bool,
     /// Seconds between pictures that the timer takes.
     pub timer: f64,
     /// How large text and buttons are; 1 = as designed.
@@ -35,6 +37,7 @@ impl Default for Settings {
             speech_model: stopenmotion_speech::models()[0].id.into(),
             recent: Vec::new(),
             click: true,
+            watch: true,
             timer: 10.0,
             scale: 1.0,
             inspector: true,

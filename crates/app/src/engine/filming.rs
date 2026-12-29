@@ -32,6 +32,11 @@ impl Eye {
             _ => self.stream.as_ref()?.latest(),
         }
     }
+    pub fn trouble(&self, trouble: camera::Trouble) {
+        if let Some(stream) = &self.stream {
+            stream.sim_trouble(trouble);
+        }
+    }
     fn takes_photos(&self) -> bool {
         self.stream.as_ref().is_some_and(Stream::takes_photos)
     }
@@ -269,6 +274,7 @@ impl Engine {
     pub(super) fn open_camera(&mut self, angle: u64, id: Option<String>) {
         // Close the old one first: it may be the same device.
         self.eyes.remove(&angle);
+        self.forget_look();
         for part in self.shots.iter_mut().filter_map(|s| s.parts.get_mut(&angle)) {
             if matches!(part, Part::Wanted) {
                 *part = Part::Failed("The camera was changed before it took the picture.".into());
@@ -401,6 +407,11 @@ impl Engine {
         self.halt();
         self.pos = self.project.live_at;
         self.picked = None;
+        // A camera that takes its own photos is watched by its live view, which looks the same.
+        let view = self.project.view;
+        if let Some(frame) = self.eyes.get(&view).filter(|e| e.takes_photos()).and_then(Eye::live_frame) {
+            self.keep_look(view, frame);
+        }
         let id = self.fresh_id();
         for (angle, part) in &mut parts {
             let Some(stream) = self.eyes[angle].stream.as_ref().filter(|s| s.takes_photos()) else { continue };
@@ -422,6 +433,7 @@ impl Engine {
 
     /// Hands live pictures to the saver, a different and recent one for each picture asked for.
     pub(super) fn take_pictures(&mut self) {
+        let mut taken = None;
         for (angle, eye) in &mut self.eyes {
             let wanted = |s: &&mut Shot| matches!(s.parts.get(angle), Some(Part::Wanted));
             let Some(shot) = self.shots.iter_mut().find(wanted) else { continue };
@@ -436,6 +448,9 @@ impl Engine {
                 }
                 shot.parts.insert(*angle, Part::Coming);
                 let place = Place { shot: shot.id, angle: *angle, dir: shot.dir.clone() };
+                if *angle == self.project.view {
+                    taken = Some((*angle, frame.clone()));
+                }
                 let _ = self.to_save.send((place, Picture::Live(frame)));
                 if let Some(stream) = &eye.stream {
                     stream.sim_advance();
@@ -447,6 +462,9 @@ impl Engine {
                     }
                 }
             }
+        }
+        if let Some((angle, frame)) = taken {
+            self.keep_look(angle, frame);
         }
         self.finish_shots();
     }
@@ -591,6 +609,8 @@ impl Engine {
     pub(super) fn angle_changed(&mut self) {
         self.evening.gains.clear();
         self.evening.gains_for = None;
+        self.forget_look();
+        self.recalled = None;
         let here = match self.selected {
             Selected::None => true,
             Selected::Guide(id) => self.project.guide(id).is_some_and(|g| g.angle == self.project.view),

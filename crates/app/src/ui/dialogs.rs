@@ -534,6 +534,11 @@ impl Dialogs {
         if ui.checkbox(&mut click, "Click when a picture is taken").on_hover_text("And two low notes when it was not").changed() {
             out.push(Action::SetClick { on: click });
         }
+        let mut watch = engine.settings.watch;
+        let tip = "Compares the live view with your last picture. It stays quiet when it is not sure.";
+        if ui.checkbox(&mut watch, "Tell me when the camera has moved or the light has changed").on_hover_text(tip).changed() {
+            out.push(Action::SetWatch { on: watch });
+        }
         if ui.button(format!("{}  All keys…", icon::KEYBOARD)).accessible_name("All keys").clicked() {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Keys), ..engine.ui.clone() } });
         }

@@ -2,8 +2,10 @@
 //! [`Action`]s. Lives on one thread; slow work goes to workers that report back in [`Engine::tick`].
 
 mod filming;
+mod watching;
 
 use filming::{Eye, Picture, Place, Saved, Shot, start_saver};
+use watching::{Kept, Looked, Watching};
 use crate::action::{Action, Selected, Simulated, Tool, UiState};
 use crate::files;
 use crate::films::{self, Film};
@@ -121,6 +123,8 @@ enum Done {
 enum Message {
     Cameras(Vec<CameraInfo>),
     Films(Vec<Film>),
+    Looked(Looked),
+    Kept(Kept),
     Captured { place: Place, result: Saved },
     Job { id: u64, result: Result<Done, String> },
     Measured { run: u64, file: String, level: Option<Arc<[f32]>> },
@@ -200,6 +204,9 @@ pub struct Engine {
     /// By angle.
     eyes: BTreeMap<u64, Eye>,
     shots: VecDeque<Shot>,
+    watching: Watching,
+    /// The picture the set was last compared with after opening a film.
+    recalled: Option<PathBuf>,
     pub shutter_at: Option<Instant>,
     /// When the timer takes the next picture, if it is on.
     pub timer_at: Option<Instant>,
@@ -270,6 +277,8 @@ impl Engine {
             first_camera: camera.or_else(|| settings.camera.clone()),
             eyes: BTreeMap::new(),
             shots: VecDeque::new(),
+            watching: Watching::default(),
+            recalled: None,
             shutter_at: None,
             timer_at: None,
             taken_at: None,
@@ -448,6 +457,7 @@ impl Engine {
             "playing": self.playing(),
             "flipped": self.flipped_to(),
             "retaking": self.retaking(),
+            "noticed": self.watch_state(),
             "timer": self.timer_at.map(|at| at.saturating_duration_since(Instant::now()).as_secs_f64()),
             "plays": self.project.play_span().map(|(a, b)| [a, b]),
             "picked": self.picked.map(|(a, b)| [a, b]),
@@ -577,6 +587,12 @@ impl Engine {
                 self.settings_dirty = Some(Instant::now());
                 self.go(self.project.live_at);
                 self.timer_at = Some(Instant::now() + Duration::from_secs_f64(seconds));
+            }
+            Action::SetWatch { on } => {
+                self.settings.watch = on;
+                self.settings_dirty = Some(Instant::now());
+                self.forget_look();
+                self.recalled = None;
             }
             Action::SetClick { on } => {
                 self.settings.click = on;
@@ -1118,6 +1134,10 @@ impl Engine {
             Action::Dismiss { id } => self.notices.retain(|n| n.id != id),
 
             Action::Simulate { state } => return self.simulate(*state),
+            Action::SimulateTrouble { shift: [right, down], light, hand } => {
+                let trouble = camera::Trouble { shift: (right, down), light, hand };
+                self.eyes.values().for_each(|eye| eye.trouble(trouble));
+            }
             Action::SimulateCameraError { message } => {
                 if let Some(eye) = self.eyes.get_mut(&self.project.view) {
                     eye.error = message;
@@ -1209,6 +1229,8 @@ impl Engine {
         self.watch_cameras();
         self.watch_eyes();
         self.run_timer();
+        self.recall_look();
+        self.watch_set();
         self.take_pictures();
         self.advance();
         self.even_out();
@@ -1243,6 +1265,8 @@ impl Engine {
         match message {
             Message::Cameras(list) => self.found_cameras(list),
             Message::Films(films) => self.films = films,
+            Message::Looked(looked) => self.looked(looked),
+            Message::Kept(kept) => self.kept(kept),
             Message::Measured { run, file, level } => {
                 if run == self.evening.run {
                     self.evening.measuring.remove(&file);
@@ -1734,6 +1758,11 @@ impl Engine {
         }
         self.undo_key = Some((key.to_owned(), Instant::now()));
         self.redo.clear();
+        if matches!(key, "delete" | "live" | "move" | "retake" | "keep old" | "import") {
+            // The picture before the live view may be another one now.
+            self.forget_look();
+            self.recalled = None;
+        }
         if !matches!(key, "capture" | "import" | "fps") && !key.contains("guide") && !key.starts_with("pin ") && !key.contains("overlay") {
             self.halt();
         }
@@ -1786,6 +1815,8 @@ impl Engine {
             self.pos = self.project.live_at;
         }
         self.undo_key = None;
+        self.forget_look();
+        self.recalled = None;
         self.changed();
         Ok(())
     }
@@ -1917,6 +1948,8 @@ impl Engine {
         self.selected = Selected::None;
         self.tool = Tool::Select;
         self.timer_at = None;
+        self.forget_look();
+        self.recalled = None;
         (self.undo, self.redo, self.undo_key) = (Vec::new(), Vec::new(), None);
         self.dirty = None;
         self.log.add(Level::Info, "project", "project opened", json!({ "dir": self.dir }));

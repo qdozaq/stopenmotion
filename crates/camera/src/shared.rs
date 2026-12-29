@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use crate::photos::Taken;
-use crate::{Frame, Status, Wake};
+use crate::{Frame, Status, Trouble, Wake};
 
 /// What a camera thread waits for.
 pub enum Event {
@@ -33,6 +33,7 @@ pub struct Shared {
     wake: Wake,
     closed: AtomicBool,
     step: AtomicU64,
+    trouble: Mutex<Trouble>,
     status: Mutex<Status>,
     frames: Mutex<Frames>,
 }
@@ -43,6 +44,7 @@ impl Shared {
             wake,
             closed: AtomicBool::new(false),
             step: AtomicU64::new(0),
+            trouble: Mutex::default(),
             status: Mutex::new(Status::Starting),
             frames: Mutex::default(),
         }
@@ -75,6 +77,15 @@ impl Shared {
 
     pub fn advance_step(&self) {
         self.step.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// What has gone wrong in the simulated camera's scene.
+    pub fn trouble(&self) -> Trouble {
+        *lock(&self.trouble)
+    }
+
+    pub fn set_trouble(&self, trouble: Trouble) {
+        *lock(&self.trouble) = trouble;
     }
 
     /// The owner is gone: publish nothing more and stop waking it.

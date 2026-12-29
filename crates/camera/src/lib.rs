@@ -30,6 +30,23 @@ pub use stopenmotion_phone::{Invitation, Phone};
 
 use stopenmotion_phone::{Options, Phones};
 
+/// What can go wrong at a set, for the simulated camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Trouble {
+    /// The camera was pushed, so that all is this many pixels further right and down.
+    pub shift: (i32, i32),
+    /// How bright the light is; 1 = as before.
+    pub light: f32,
+    /// An arm reaches into the picture.
+    pub hand: bool,
+}
+
+impl Default for Trouble {
+    fn default() -> Trouble {
+        Trouble { shift: (0, 0), light: 1.0, hand: false }
+    }
+}
+
 /// Id of the built-in simulated camera. Always listed last.
 pub const SIM_ID: &str = "sim";
 /// A simulated DSLR: takes larger photos of its own, a moment after being asked. Not listed.
@@ -212,6 +229,11 @@ impl Stream {
 
     pub fn status(&self) -> Status {
         self.shared.status()
+    }
+
+    /// Simulated camera only: something goes wrong at the set, or is put right again.
+    pub fn sim_trouble(&self, trouble: Trouble) {
+        self.shared.set_trouble(trouble);
     }
 
     /// Simulated camera only: move its scene on by one animation step (called after each capture).

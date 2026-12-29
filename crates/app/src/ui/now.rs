@@ -146,7 +146,7 @@ fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
     let project = &engine.project;
     let (slot, n) = (engine.slot(), project.frames.len());
     let taken = engine.taken_at.is_some_and(|at| at.elapsed() < TAKEN);
-    let mut dot = None;
+    let (mut dot, mut warning) = (None, false);
     let (text, more) = match slot {
         _ if engine.flipped() => ("Picture before".to_owned(), String::new()),
         // The scene must not be touched before the camera is done.
@@ -179,7 +179,12 @@ fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             } else {
                 format!("frame {next} is next")
             };
-            ("Live".to_owned(), more)
+            if let Some(noticed) = engine.noticed() {
+                warning = true;
+                ("Live".to_owned(), noticed.to_owned())
+            } else {
+                ("Live".to_owned(), more)
+            }
         }
         Slot::Frame(i) => {
             let (first, last) = project.held(i);
@@ -213,7 +218,11 @@ fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             ui.label(RichText::new(text).size(size).color(TEXT).strong());
         }
     }
-    let more = RichText::new(more).size(if scale > 1.0 { 34.0 } else { 15.0 }).color(if scale > 1.0 { TEXT } else { WEAK });
+    if warning {
+        ui.label(RichText::new(icon::WARNING).size(if scale > 1.0 { 40.0 } else { 18.0 }).color(ACCENT));
+    }
+    let color = if warning { ACCENT } else if scale > 1.0 { TEXT } else { WEAK };
+    let more = RichText::new(more).size(if scale > 1.0 { 34.0 } else { 15.0 }).color(color);
     ui.add(egui::Label::new(more).truncate());
 }
 

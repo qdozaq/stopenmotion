@@ -641,6 +641,42 @@ fn a_voice_becomes_subtitles() {
 }
 
 #[test]
+fn it_notices_a_bump_new_light_and_a_hand() {
+    let app = App::start();
+    // A ball that moves is no reason to say anything.
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "Space" }]));
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(2500) {
+        let state = app.state();
+        assert_eq!(state["noticed"], Value::Null);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    app.act(json!({ "type": "simulate_trouble", "shift": [14, -6] }));
+    let state = app.until("the bump is noticed", |s| s["noticed"]["note"] == "moved");
+    let moved = &state["noticed"]["moved"];
+    assert!(close(&moved[0], 14.0 / 1280.0, 0.001) && close(&moved[1], -6.0 / 1280.0, 0.001), "{moved}");
+    assert!(app.get("/ui").to_string().contains("The camera has moved"));
+    // Put back, all is well.
+    app.act(json!({ "type": "simulate_trouble" }));
+    app.until("it is quiet again", |s| s["noticed"].is_null());
+    app.act(json!({ "type": "simulate_trouble", "light": 0.75 }));
+    app.until("the light is noticed", |s| s["noticed"]["note"] == "light");
+    // A new picture is what counts from then on.
+    app.input(json!({ "key": "Space" }));
+    app.until("the light is as in the last picture", |s| s["noticed"].is_null());
+    app.act(json!({ "type": "simulate_trouble", "light": 0.75, "hand": true }));
+    app.input(json!({ "key": "Space" }));
+    app.until("the hand is noticed", |s| s["notices"].to_string().contains("perhaps a hand"));
+
+    // After a break it goes by the last picture there is.
+    app.act(json!([{ "type": "delete_frames", "from": 4, "to": 4 }, { "type": "simulate_trouble" }]));
+    app.until("the light is noticed", |s| s["noticed"]["note"] == "light");
+    app.act(json!({ "type": "set_watch", "on": false }));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(app.state()["noticed"], Value::Null);
+}
+
+#[test]
 fn everything_can_be_done_with_single_keys() {
     let app = App::start();
     let start = files(&app.post("/simulate", json!({ "frames": 4, "project": { "fps": 12 } })));

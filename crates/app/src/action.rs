@@ -26,6 +26,9 @@ pub enum Action {
     SetTimer { seconds: Option<f64> },
     /// Whether the app clicks when a picture is taken, and beeps when it was not.
     SetClick { on: bool },
+    /// Whether the app keeps an eye on the set: did the camera move, did the light change, was a
+    /// hand in the picture?
+    SetWatch { on: bool },
     /// For the angle that is shown. `id: null` turns the camera off.
     SelectCamera { id: Option<String> },
     Capture,
@@ -228,6 +231,16 @@ pub enum Action {
     // Simulation
     /// Replaces the project with a scratch one in the given state. See [`Simulated`].
     Simulate { state: Box<Simulated> },
+    /// Something goes wrong at the set of the simulated camera: it is pushed by some pixels, the
+    /// light changes (1 = as before), an arm is in the way. Without any of them all is well again.
+    SimulateTrouble {
+        #[serde(default)]
+        shift: [i32; 2],
+        #[serde(default = "full")]
+        light: f32,
+        #[serde(default)]
+        hand: bool,
+    },
     /// Makes the camera look failed with this message; null = back to normal.
     SimulateCameraError { message: Option<String> },
 }
@@ -311,6 +324,10 @@ pub struct Simulated {
     pub ui: Option<UiState>,
 }
 
+fn full() -> f32 {
+    1.0
+}
+
 fn middle() -> f32 {
     0.5
 }
@@ -345,6 +362,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"capture"},
 {"type":"set_timer","seconds":10},
 {"type":"set_click","on":true},
+{"type":"set_watch","on":true},
 {"type":"goto","pos":3},
 {"type":"goto_frame","frame":0},
 {"type":"goto_live"},
@@ -410,6 +428,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"cancel_job","id":1},
 {"type":"dismiss","id":1},
 {"type":"simulate","state":{"frames":24,"overlay_frames":48,"project":{"fps":12},"pos":5,"playing":false,"camera":"sim"}},
+{"type":"simulate_trouble","shift":[9,-4],"light":0.8,"hand":true},
 {"type":"simulate_camera_error","message":"The camera was unplugged"}
 ]"#;
 

@@ -4704,6 +4704,7 @@ dependencies = [
  "stopenmotion-sound",
  "stopenmotion-speech",
  "stopenmotion-text",
+ "stopenmotion-watch",
  "tempfile",
  "tiny_http",
  "trash",
@@ -4802,6 +4803,10 @@ dependencies = [
  "serde_json",
  "stopenmotion-core",
 ]
+
+[[package]]
+name = "stopenmotion-watch"
+version = "0.1.0"
 
 [[package]]
 name = "str0m"

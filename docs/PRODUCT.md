@@ -48,6 +48,7 @@ Also read: [what other apps do](research/other-apps.md) and [how animators reall
 - **Developer tools moved into Settings.**
 - **A title is a picture made of words,** not a special object. What works on pictures works on it.
 - **Few colours and typefaces for text,** chosen to work together, instead of a colour picker and a font list.
+- **The app may notice, never nag.** A false alarm is worse than a missed one, so it needs to be sure for almost a second before it says that the camera moved, and about two before it mentions the light. It says it in one line, without a sound or a window. In 36,000 drawn scenes that should have stayed silent it spoke up in 0.2%. It has not seen a real set yet.
 - **Blinking is slow and starts by hand.** Fast flicker can hurt people. (Ingrid's idea.)
 
 ## Ideas kept for later
