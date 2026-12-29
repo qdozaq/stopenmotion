@@ -6,6 +6,7 @@ mod canvas;
 mod layers;
 mod dev;
 mod dialogs;
+mod encoding;
 mod films;
 mod inspector;
 mod keys;

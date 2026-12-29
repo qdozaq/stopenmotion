@@ -6,6 +6,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Compression and encoding settings for every export format.** MP4: H.264, H.265 or AV1, constant quality or target bitrate, encoder preset, bit depth, keyframes, AAC bitrate. MOV: six ProRes profiles, H.264 or H.265, PCM or AAC. GIF: colors, dithering, loop. JPEG, PNG, TIFF and WebP: quality or compression. They begin as exports were before, and are kept for each format. Where the size can be known, the dialog says it.
 - **Right-click anywhere in the timeline to add a layer** that starts at that frame. Beside the names of the layers it starts at the playhead.
 - **The grid has as many lines as you choose,** x and y separately, from 0 to 50. It begins with 2 × 2, the rule of thirds.
 - **The pointer shows what can be done** with everything that is under it: a hand to click, an open hand to drag, arrows to resize or change a value, a text cursor to type, and a barred circle for what is switched off.

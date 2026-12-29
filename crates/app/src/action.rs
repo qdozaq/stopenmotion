@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use stopenmotion_core::{Onion, Overlay};
-use stopenmotion_media::Format;
+use stopenmotion_media::{Format, encoding::Encoding};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -207,11 +207,20 @@ pub enum Action {
     Rename { name: String },
     Undo,
     Redo,
+    /// How exports in a format are compressed from now on, for all projects. What is left out is as it comes.
+    SetEncoding {
+        format: Format,
+        #[serde(default)]
+        encoding: Encoding,
+    },
     /// Video: `out` is the file. Images: `out` is the folder. `range` null = all of it,
     /// whatever the play range is.
     Export {
         format: Format,
         out: PathBuf,
+        /// Null = as was set for this format.
+        #[serde(default)]
+        encoding: Option<Encoding>,
         #[serde(default)]
         range: Option<[usize; 2]>,
         /// Null = the size of the pictures.
@@ -444,6 +453,9 @@ pub const EXAMPLES: &str = r#"[
 {"type":"undo"},
 {"type":"redo"},
 {"type":"export","format":"mp4","out":"/tmp/film.mp4","range":[0,23],"sound":true,"times":1},
+{"type":"export","format":"mov","out":"/tmp/film.mov","encoding":{"codec":"h265","crf":20,"ten_bit":true}},
+{"type":"set_encoding","format":"mp4","encoding":{"codec":"h264","bitrate":8.0,"speed":"slow","keyframes":24,"audio_bitrate":256}},
+{"type":"set_encoding","format":"gif","encoding":{"colors":64,"dither":"bayer","repeat":true}},
 {"type":"set_capture_key","key":"Space"},
 {"type":"set_scale","scale":1.25},
 {"type":"ui","ui":{"dialog":"export","dev_tools":true}},

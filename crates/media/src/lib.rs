@@ -1,6 +1,7 @@
 //! Everything that touches ffmpeg, ffprobe or yt-dlp, plus image-sequence writing.
 //! No UI and no project knowledge: callers pass paths and get paths back.
 
+pub mod encoding;
 mod download;
 mod export;
 mod extract;
@@ -105,7 +106,7 @@ pub fn extract_sound(
     sound::extract_sound(source, out, rate, trim, progress)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Jpg,
@@ -113,9 +114,9 @@ pub enum Format {
     Tiff,
     Bmp,
     Webp,
-    /// H.264, yuv420p, faststart: plays everywhere.
+    /// For sharing.
     Mp4,
-    /// ProRes 422 HQ: for editing.
+    /// For editing.
     Mov,
     /// Plays by itself, over and over, wherever pictures can go. No sound, few colours.
     Gif,
@@ -172,6 +173,7 @@ pub struct ExportSpec {
     /// Which part of each frame, 0 = the left or top, 1 = the right or bottom; empty = the middle.
     pub parts: Vec<f32>,
     pub format: Format,
+    pub encoding: encoding::Encoding,
     /// A WAV file as long as the frames, for a video that [has sound](Format::has_sound).
     pub sound: Option<PathBuf>,
     /// Video: the output file. Image sequence: a folder, which gets `<name>_0001.<ext>`, ...

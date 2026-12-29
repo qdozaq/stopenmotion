@@ -93,7 +93,11 @@ The selected layer, onion skinning, the shot and its markers. Every section coll
 ### Projects
 
 - **Projects** at the top left shows all of them. They save themselves in `~/Movies/stopenmotion`. A project is a folder with `project.json`, `frames/` and `overlays/`. Deleted frames stay on disk in `frames/`.
-- **Export (X):** H.264 MP4, ProRes 422 HQ MOV, GIF, or an image sequence. It never replaces a file.
+- **Export (X)** never replaces a file. Each format keeps its own settings for the next time:
+  - **MP4:** H.264, H.265 or AV1, at a constant quality (CRF) or a target bitrate in two passes (AV1 in one). Under Advanced: encoder preset, 10-bit, keyframes and AAC bitrate.
+  - **MOV:** ProRes from Proxy to 4444 XQ, H.264 or H.265, with PCM or AAC audio.
+  - **GIF:** number of colors, dithering, loop or play once.
+  - **Image sequences:** quality of JPEG and WebP, lossless WebP, compression of PNG and TIFF. BMP has none.
 - Drop files on the window: images become frames; video and audio become layers.
 - **Kiosk mode**, in Settings: viewer and four large buttons, for workshops.
 

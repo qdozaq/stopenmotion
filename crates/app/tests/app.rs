@@ -343,7 +343,7 @@ fn export_through_the_dialog() {
         assert!(labels.contains(wanted), "no {wanted}");
     }
     assert!(!labels.contains("Last frame"));
-    app.input(json!({ "click": "More export settings" }));
+    app.input(json!({ "click": "Advanced export settings" }));
     let labels = app.get("/ui").to_string();
     for wanted in ["First frame", "Last frame", "Loops"] {
         assert!(labels.contains(wanted), "no {wanted}");
@@ -2234,4 +2234,65 @@ fn layers_are_added_where_the_timeline_is_right_clicked() {
     // And only looking at the menu changes nothing.
     let state = app.input(json!([{ "right_click": app.clips()(8.5, 7) }, { "key": "Escape" }]));
     assert_eq!((state["playhead"]["pos"].as_u64(), starts(&state).len()), (Some(1), 6));
+}
+
+#[test]
+fn each_format_has_its_own_compression_settings() {
+    let app = App::start();
+    let dir = tempfile::tempdir().unwrap();
+    app.post("/simulate", json!({ "frames": 12, "words": ["one"], "project": { "fps": 12 } }));
+    let labels = || app.get("/ui").to_string();
+    let has = |label: &str| labels().contains(&format!("\"label\":\"{label}\"")) || labels().contains(&format!("\"label\": \"{label}\""));
+    let pick = |menu: &str, option: &str| app.input(json!([{ "click": menu }, { "click": option }]));
+    let stream = |file: &Path, entry: &str| ffprobe_of(file, entry);
+
+    app.input(json!([{ "key": "X" }, { "click": "Advanced export settings" }]));
+    for (format, wanted, unwanted) in [
+        ("MOV (QuickTime)", vec!["Codec", "Audio codec"], vec!["Rate control", "Encoder preset", "Quality"]),
+        ("Animated GIF", vec!["Colors", "Dithering", "Playback"], vec!["Codec", "Audio codec"]),
+        ("JPEG sequence", vec!["Quality"], vec!["Codec", "Compression"]),
+        ("PNG sequence", vec!["Compression"], vec!["Quality"]),
+        ("TIFF sequence", vec!["Compression"], vec!["Quality"]),
+        ("WebP sequence", vec!["Compression"], vec!["Quality", "Codec"]),
+        ("MP4", vec!["Codec", "Rate control", "CRF", "Encoder preset", "Keyframes", "Audio bitrate"], vec!["Bit depth", "Colors"]),
+    ] {
+        pick("Format", format);
+        for label in wanted {
+            assert!(has(label), "{format} has no {label}");
+        }
+        for label in unwanted {
+            assert!(!has(label), "{format} has {label}");
+        }
+    }
+    // Chosen in the dialog, kept for the next time and the next start, and used.
+    pick("Codec", "H.265 (HEVC), smaller files");
+    pick("Bit depth", "10-bit");
+    pick("Rate control", "Target bitrate");
+    let state = app.input(json!([{ "click": "Bitrate" }, { "key": "A", "modifiers": ["command"] }, { "text": "3" }, { "key": "Enter" }]));
+    let mp4 = &state["settings"]["encoding"]["mp4"];
+    assert_eq!((&mp4["codec"], &mp4["ten_bit"], &mp4["bitrate"]), (&json!("h265"), &json!(true), &json!(3.0)));
+    // One second at 3 Mb/s and 192 kb/s is less than half a megabyte.
+    assert!(labels().contains("under 1 MB"));
+    app.input(json!({ "key": "Escape" }));
+    let app = App::start_in(app.quit());
+    assert_eq!(app.state()["settings"]["encoding"]["mp4"]["codec"], "h265");
+    app.post("/simulate", json!({ "frames": 12, "words": ["one"], "project": { "fps": 12 } }));
+    let film = dir.path().join("a.mp4");
+    app.act(json!({ "type": "export", "format": "mp4", "out": film, "sound": true }));
+    assert_eq!((stream(&film, "codec_name").as_str(), stream(&film, "profile").as_str()), ("hevc", "Main 10"));
+    // One export may have its own, and leaves the others alone.
+    let other = dir.path().join("b.mov");
+    app.act(json!({ "type": "export", "format": "mov", "out": other, "encoding": { "codec": "prores_lt" } }));
+    assert_eq!(stream(&other, "profile"), "LT");
+    assert!(app.state()["settings"]["encoding"].get("mov").is_none());
+    // And back to how it comes.
+    app.input(json!([{ "key": "X" }, { "click": "Advanced export settings" }]));
+    let state = app.input(json!({ "click": "Reset encoding" }));
+    assert_eq!(state["settings"]["encoding"], json!({}));
+}
+
+fn ffprobe_of(file: &Path, entry: &str) -> String {
+    let out = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", &format!("stream={entry}"), "-of", "csv=p=0"]).arg(file).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }

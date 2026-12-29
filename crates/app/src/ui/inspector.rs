@@ -704,7 +704,7 @@ pub fn speech_download(engine: &Engine) -> Option<String> {
     missing.then(|| format!("The model is downloaded once: {}.", megabytes(model.bytes)))
 }
 
-fn megabytes(bytes: u64) -> String {
+pub fn megabytes(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
     if mb < 1000.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1000.0) }
 }

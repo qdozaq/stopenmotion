@@ -3,9 +3,9 @@
 use super::theme::{ACCENT, LIVE, WEAK, primary_button};
 use super::cameras::Connect;
 use super::films::{self, Wish};
-use super::keys;
+use super::{encoding, keys};
 use crate::images::{Images, Size};
-use super::inspector::{speech_download, speech_model};
+use super::inspector::{megabytes, speech_download, speech_model};
 use super::{Actions, reveal};
 use crate::action::{Action, Dialog, UiState};
 use crate::engine::{Engine, count, is_link};
@@ -267,7 +267,15 @@ impl Dialogs {
         let size = if gif { e.gif_size } else { e.size }.unwrap_or_else(|| default_size(project, &angles, gif));
         ui.heading("Export");
         ui.add_space(6.0);
-        egui::Grid::new("export").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+        let was = engine.settings.encoding(e.format);
+        let mut encoding = was.clone();
+        let heard = e.sound && e.format.has_sound() && engine.has_sound();
+        // What follows it has to stay in the window. How high that is, is known from the last time.
+        let below = Id::unique("below the export settings");
+        let rest = ui.data(|d| d.get_temp::<f32>(below)).unwrap_or(130.0);
+        let most = (ui.ctx().content_rect().height() - rest - 110.0).max(150.0);
+        let area = egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+        area.show(ui, |ui| egui::Grid::new("export").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
             ui.label("Format");
             egui::ComboBox::from_id_salt("format").width(270.0).selected_text(describe(e.format)).show_ui(ui, |ui| {
                 for format in [Format::Mp4, Format::Gif, Format::Mov] {
@@ -279,6 +287,7 @@ impl Dialogs {
                 }
             }).response.accessible_name("Format");
             ui.end_row();
+            encoding::main(ui, e.format, &mut encoding);
 
             if !project.angles.is_empty() {
                 ui.label("Angle");
@@ -337,14 +346,20 @@ impl Dialogs {
             ui.end_row();
 
             let arrow = if e.more { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-            let button = egui::Button::new(RichText::new(format!("{arrow}  More")).color(WEAK)).frame(false);
-            if ui.add(button).accessible_name("More export settings").clicked() {
+            let button = egui::Button::new(RichText::new(format!("{arrow}  Advanced")).color(WEAK)).frame(false);
+            if ui.add(button).accessible_name("Advanced export settings").clicked() {
                 e.more = !e.more;
+                if e.more {
+                    // With what has just come under it.
+                    let room = egui::Rect::from_min_size(ui.cursor().min, vec2(1.0, 170.0));
+                    ui.scroll_to_rect_animation(room, None, egui::style::ScrollAnimation::none());
+                }
             }
             ui.end_row();
             if !e.more {
                 return;
             }
+            encoding::advanced(ui, e.format, heard, &mut encoding);
 
             ui.label("Frames");
             ui.horizontal(|ui| {
@@ -373,7 +388,11 @@ impl Dialogs {
                 });
                 ui.end_row();
             }
-        });
+        }));
+        let end = ui.cursor().top();
+        if encoding != was {
+            out.push(Action::SetEncoding { format: e.format, encoding: encoding.clone() });
+        }
 
         if project.shape.is_some() {
             glimpses(ui, engine, project, images);
@@ -395,7 +414,12 @@ impl Dialogs {
             let times = if e.format.is_video() { e.times } else { 1 };
             let frames = (b - a + 1) * times;
             let length = frames as f64 / engine.project.fps;
-            ui.label(format!("{length:.1} seconds, {} at {} fps", count(frames, "frame", "frames"), engine.project.fps));
+            let bytes: Option<f64> = angles.iter().map(|a| {
+                let [w, h] = sized(project, *a, size);
+                encoding.bytes(e.format, (w, h), engine.project.fps, frames, heard)
+            }).sum();
+            let about = bytes.map_or(String::new(), |b| if b < 1e6 { ", under 1 MB".into() } else { format!(", about {}", megabytes(b as u64)) });
+            ui.label(format!("{length:.1} seconds, {} at {} fps{about}", count(frames, "frame", "frames"), engine.project.fps));
             if b - a + 1 < n {
                 ui.colored_label(ACCENT, format!("Partial export: the film has {n} frames"));
             }
@@ -421,11 +445,16 @@ impl Dialogs {
             }
         }
         let go = buttons(ui, "Export", problem.is_none());
+        let now = ui.cursor().top() - end;
+        if (now - rest).abs() > 1.0 {
+            ui.data_mut(|d| d.insert_temp(below, now));
+            ui.ctx().request_repaint();
+        }
         if go == Some(true) {
             for (angle, path) in angles.into_iter().zip(paths) {
                 let size = (size > 0).then(|| sized(project, angle, size));
                 let range = Some([a - 1, b - 1]);
-                out.push(Action::Export { format: e.format, out: path, range, size, angle: Some(angle), sound: e.sound, shape: e.shape, times: e.times });
+                out.push(Action::Export { format: e.format, out: path, encoding: None, range, size, angle: Some(angle), sound: e.sound, shape: e.shape, times: e.times });
             }
         }
         go.is_some()
@@ -858,9 +887,9 @@ pub fn shape_box(ui: &mut Ui, shape: &mut Option<[u32; 2]>, width: f32, whole: b
 
 fn describe(format: Format) -> &'static str {
     match format {
-        Format::Mp4 => "MP4, H.264",
+        Format::Mp4 => "MP4",
         Format::Gif => "Animated GIF",
-        Format::Mov => "MOV, ProRes 422 HQ",
+        Format::Mov => "MOV (QuickTime)",
         Format::Jpg => "JPEG sequence",
         Format::Png => "PNG sequence",
         Format::Tiff => "TIFF sequence",

@@ -1212,11 +1212,22 @@ impl Engine {
             Action::Rename { name } => return self.rename(name),
             Action::Undo => return self.step_history(true),
             Action::Redo => return self.step_history(false),
-            Action::Export { format, out, range, size, angle, sound, shape, times } => {
+            Action::SetEncoding { format, mut encoding } => {
+                encoding.sanitize();
+                if encoding == Default::default() {
+                    self.settings.encoding.remove(&format);
+                } else {
+                    self.settings.encoding.insert(format, encoding);
+                }
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::Export { format, out, encoding, range, size, angle, sound, shape, times } => {
+                let mut encoding = encoding.unwrap_or_else(|| self.settings.encoding(format));
+                encoding.sanitize();
                 let own = self.project.shape;
                 self.project.shape = shape.or(own);
                 self.project.sanitize();
-                let result = self.export(format, out, range, size, angle, sound, times);
+                let result = self.export(format, out, encoding, range, size, angle, sound, times);
                 self.project.shape = own;
                 return result;
             }
@@ -2245,8 +2256,8 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)]
     fn export(
-        &mut self, format: media::Format, out: PathBuf, range: Option<[usize; 2]>, size: Option<[u32; 2]>,
-        angle: Option<u64>, sound: bool, times: usize,
+        &mut self, format: media::Format, out: PathBuf, encoding: media::encoding::Encoding, range: Option<[usize; 2]>,
+        size: Option<[u32; 2]>, angle: Option<u64>, sound: bool, times: usize,
     ) -> Outcome {
         let (a, b) = match range {
             Some([a, b]) => (a, b),
@@ -2299,6 +2310,7 @@ impl Engine {
             width,
             height,
             format,
+            encoding,
             out,
             name: files::safe_name(&self.project.name),
             whole: self.project.shape.map(|_| {

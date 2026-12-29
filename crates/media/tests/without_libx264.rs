@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use common::{assert_near, decode, solid, spec, stream};
+use stopenmotion_media::encoding::{Codec, Encoding};
 use stopenmotion_media::{Format, Progress, export, find_tool};
 
 #[test]
@@ -15,7 +16,7 @@ fn mp4_falls_back_to_the_apple_encoder() {
     let real = find_tool("ffmpeg").unwrap();
     let fake = dir.path().join("ffmpeg");
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *-encoders*) exit 0;; *libx264*) exit 1;; esac\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\ncase \"$*\" in *-encoders*) exit 0;; *libx264*|*libx265*) exit 1;; esac\nexec '{}' \"$@\"\n",
         real.display()
     );
     fs::write(&fake, script).unwrap();
@@ -29,10 +30,19 @@ fn mp4_falls_back_to_the_apple_encoder() {
     let mut spec = spec(vec![source; 20], Format::Mp4, out.clone());
     (spec.width, spec.height) = (640, 480);
     export(&spec, &Progress::default()).unwrap();
+    // The same for H.265, in both depths, and at a bitrate.
+    let hevc = dir.path().join("hevc.mp4");
+    spec.out = hevc.clone();
+    spec.encoding = Encoding { codec: Some(Codec::H265), ten_bit: true, bitrate: Some(2.0), ..Default::default() };
+    export(&spec, &Progress::default()).unwrap();
+    spec.encoding = Encoding { codec: Some(Codec::Av1), ..Default::default() };
+    let why = export(&spec, &Progress::default()).unwrap_err().to_string();
+    assert!(why.contains("AV1"), "{why}");
     // Without Apple's encoder for sound too.
     common::sound_after_silence(dir.path());
     unsafe { std::env::remove_var("STOPENMOTION_FFMPEG") };
 
+    assert_eq!([stream(&hevc, "codec_name"), stream(&hevc, "profile"), stream(&hevc, "codec_tag_string")], ["hevc", "Main 10", "hvc1"]);
     assert_eq!(stream(&out, "codec_name"), "h264");
     assert_eq!(stream(&out, "nb_read_frames"), "20");
     assert_eq!(stream(&out, "avg_frame_rate"), "12/1");

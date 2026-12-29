@@ -12,8 +12,10 @@ use std::sync::mpsc::sync_channel;
 use std::thread;
 
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ImageFormat, RgbImage};
 
+use crate::encoding::{Audio, Codec, Dither, PngLevel, Speed, TiffCompression};
 use crate::files::{failed, ffmpeg_url, move_into, scratch_dir};
 use crate::pictures::Loader;
 use crate::process::{Job, run};
@@ -23,7 +25,6 @@ use crate::{Error, ExportSpec, Format, Progress, Result, gain_table};
 const MAX_SIDE: u32 = 16384;
 /// Each decoding thread holds about one picture, so this bounds memory too.
 const MAX_THREADS: usize = 8;
-const JPEG_QUALITY: u8 = 95;
 
 /// The same source shown for one or more frames in a row; decoded once.
 struct Run<'a> {
@@ -125,14 +126,13 @@ fn export_video(
     spec: &ExportSpec, runs: &[Run], out: &Path, parent: &Path, progress: &Progress,
 ) -> Result<()> {
     let ffmpeg = require_tool("ffmpeg")?;
-    let codec = match spec.format {
-        Format::Mov => prores_args(),
-        Format::Gif => Vec::new(),
-        _ => h264_args(spec, has_encoder(&ffmpeg, "libx264", progress)?),
+    let encoder = match spec.encoding.codec(spec.format) {
+        Some(codec) => Some(Encoder::find(codec, &ffmpeg, progress)?),
+        None => None,
     };
     let scratch = scratch_dir(parent)?;
     let file = scratch.path().join("video");
-    // Both codecs halve the colour resolution, so sides must be even.
+    // Most codecs halve the colour resolution, so sides must be even.
     let (width, height) = (spec.width.next_multiple_of(2), spec.height.next_multiple_of(2));
 
     let input = || {
@@ -148,36 +148,59 @@ fn export_video(
         // In two goes, as in one ffmpeg would keep the whole film in memory.
         let palette = scratch.path().join("palette.png");
         let mut first = input();
-        first.args(["-vf", "palettegen", "-update", "1", "-frames:v", "1"]).arg(ffmpeg_url(&palette)?);
+        first.args(["-vf", &format!("palettegen=max_colors={}", spec.encoding.colors), "-update", "1", "-frames:v", "1"]).arg(ffmpeg_url(&palette)?);
         pour(spec, runs, &mut first, progress, 0.0..0.4)?;
         command.arg("-i").arg(ffmpeg_url(&palette)?);
-        command.args(["-filter_complex", "[0:v][1:v]paletteuse=dither=sierra2_4a", "-loop", "0"]);
-    } else {
-        if let Some(sound) = &spec.sound {
-            command.arg("-i").arg(ffmpeg_url(sound)?);
-            command.args(["-map", "0:v", "-map", "1:a", "-c:a"]);
-            command.args(if spec.format == Format::Mov {
-                &["pcm_s16le"][..]
-            } else if has_encoder(&ffmpeg, "aac_at", progress)? {
-                &["aac_at", "-b:a", "192k"][..]
-            } else {
-                // Not the default way: that of ffmpeg 9.1 never ends when a sound begins after silence,
-                // and "twoloop" does not always.
-                &["aac", "-aac_coder", "fast", "-b:a", "192k"][..]
-            });
-        }
+        let dither = match spec.encoding.dither {
+            Dither::None => "none",
+            Dither::Bayer => "bayer",
+            Dither::FloydSteinberg => "floyd_steinberg",
+            Dither::Sierra => "sierra2_4a",
+        };
+        command.args(["-filter_complex", &format!("[0:v][1:v]paletteuse=dither={dither}")]);
+        command.args(["-loop", if spec.encoding.repeat { "0" } else { "-1" }]);
+    }
+    let picture = |command: &mut Command, args: Vec<String>| {
         command.args([
             "-vf",
             "scale=flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,\
              setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
         ]);
-        command.args(codec);
+        command.args(args);
         command.args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]);
         command.args(["-color_range", "tv", "-fps_mode", "passthrough"]);
+        // Where the notes from the first of two passes are kept.
+        command.current_dir(scratch.path());
+        // AV1's talks a lot.
+        command.env("SVT_LOG", "1");
+    };
+    let mut done = if spec.format == Format::Gif { 0.4 } else { 0.0 };
+    if let Some(encoder) = &encoder {
+        let two = encoder.has_passes() && spec.encoding.bitrate.is_some();
+        if two {
+            let mut first = input();
+            picture(&mut first, encoder.args(spec, Some(1)));
+            first.args(["-f", "null", "-"]);
+            pour(spec, runs, &mut first, progress, 0.0..0.4)?;
+            done = 0.4;
+        }
+        if let Some(sound) = &spec.sound {
+            command.arg("-i").arg(ffmpeg_url(sound)?);
+            command.args(["-map", "0:v", "-map", "1:a", "-c:a"]);
+            if spec.encoding.audio(spec.format) == Audio::Pcm {
+                command.arg("pcm_s16le");
+            } else {
+                // Not the default way of "aac": that of ffmpeg 9.1 never ends when a sound begins after
+                // silence, and "twoloop" does not always.
+                let apple = has_encoder(&ffmpeg, "aac_at", progress)?;
+                command.args(if apple { &["aac_at"][..] } else { &["aac", "-aac_coder", "fast"][..] });
+                command.args(["-b:a", &format!("{}k", spec.encoding.audio_bitrate)]);
+            }
+        }
+        picture(&mut command, encoder.args(spec, two.then_some(2)));
     }
     command.args(["-f", spec.format.extension()]).arg(ffmpeg_url(&file)?);
-    let from = if spec.format == Format::Gif { 0.4 } else { 0.0 };
-    pour(spec, runs, &mut command, progress, from..0.99)?;
+    pour(spec, runs, &mut command, progress, done..0.99)?;
     fs::rename(&file, out).map_err(|error| failed("write", out, error))
 }
 
@@ -284,24 +307,96 @@ fn has_encoder(ffmpeg: &Path, name: &str, progress: &Progress) -> Result<bool> {
     Ok(found)
 }
 
-fn h264_args(spec: &ExportSpec, libx264: bool) -> Vec<String> {
-    let args = if libx264 {
-        "-c:v libx264 -preset medium -crf 16".into()
-    } else {
-        // Apple's encoder has a constant-quality mode only on some machines. A quarter bit per
-        // pixel is generous, more so for low rates, where frames differ more.
-        let pixels = f64::from(spec.width) * f64::from(spec.height) * spec.fps.max(24.0);
-        let bitrate = (pixels * 0.25).clamp(1e6, 2e8) as u64;
-        format!("-c:v h264_videotoolbox -allow_sw 1 -b:v {bitrate}")
-    };
-    format!("{args} -pix_fmt yuv420p -movflags +faststart").split(' ').map(String::from).collect()
+/// A codec, and which of ffmpeg's encoders makes it.
+struct Encoder {
+    codec: Codec,
+    /// Apple's, for want of the better one.
+    apple: bool,
 }
 
-fn prores_args() -> Vec<String> {
-    "-c:v prores_ks -profile:v 3 -vendor apl0 -pix_fmt yuv422p10le"
-        .split(' ')
-        .map(String::from)
-        .collect()
+impl Encoder {
+    fn find(codec: Codec, ffmpeg: &Path, progress: &Progress) -> Result<Encoder> {
+        let wanted = match codec {
+            Codec::H264 => "libx264",
+            Codec::H265 => "libx265",
+            Codec::Av1 => "libsvtav1",
+            _ => return Ok(Encoder { codec, apple: false }),
+        };
+        let found = has_encoder(ffmpeg, wanted, progress)?;
+        if !found && codec == Codec::Av1 {
+            return Err(Error::Failed("This ffmpeg cannot make AV1: it lacks libsvtav1. Choose another codec.".into()));
+        }
+        Ok(Encoder { codec, apple: !found })
+    }
+
+    /// Whether it hits a bitrate better when it has seen the whole film before.
+    fn has_passes(&self) -> bool {
+        !self.apple && matches!(self.codec, Codec::H264 | Codec::H265)
+    }
+
+    fn args(&self, spec: &ExportSpec, pass: Option<u32>) -> Vec<String> {
+        let e = &spec.encoding;
+        if let Some((profile, _)) = self.codec.prores() {
+            let pixels = if profile > 3 { "yuv444p10le" } else { "yuv422p10le" };
+            return words(&format!("-c:v prores_ks -profile:v {profile} -vendor apl0 -pix_fmt {pixels}"));
+        }
+        let ten = e.ten_bit && self.codec.has_ten_bit();
+        let crf = e.crf(self.codec);
+        let rate = e.bitrate.map(|megabits| (megabits * 1e6) as u64);
+        let mut args = if self.apple {
+            // It has a constant quality only on some machines. A quarter bit per pixel is generous, more
+            // so for low rates, where frames differ more; six steps of quality halve that.
+            let pixels = f64::from(spec.width) * f64::from(spec.height) * spec.fps.max(24.0);
+            let steps = f64::from(self.codec.default_crf()) - f64::from(crf);
+            let rate = rate.unwrap_or((pixels * 0.25 * (steps / 6.0).exp2()).clamp(1e5, 2e8) as u64);
+            let name = if self.codec == Codec::H264 { "h264" } else { "hevc" };
+            format!("-c:v {name}_videotoolbox -allow_sw 1 -b:v {rate}")
+        } else {
+            let (name, presets) = match self.codec {
+                Codec::H265 => ("libx265", ["fast", "medium", "slow", "slower"]),
+                Codec::Av1 => ("libsvtav1", ["8", "6", "4", "2"]),
+                _ => ("libx264", ["fast", "medium", "slow", "veryslow"]),
+            };
+            let preset = presets[match e.speed {
+                Speed::Fast => 0,
+                Speed::Medium => 1,
+                Speed::Slow => 2,
+                Speed::VerySlow => 3,
+            }];
+            let quality = rate.map_or(format!("-crf {crf}"), |rate| format!("-b:v {rate}"));
+            format!("-c:v {name} -preset {preset} {quality}")
+        };
+        match (self.codec, pass) {
+            (Codec::H265, _) if !self.apple => {
+                args += " -x265-params log-level=error";
+                if let Some(pass) = pass {
+                    args += &format!(":pass={pass}:stats=pass.log");
+                }
+            }
+            (_, Some(pass)) => args += &format!(" -pass {pass} -passlogfile pass"),
+            _ => {}
+        }
+        if let Some(frames) = e.keyframes {
+            args += &format!(" -g {frames}");
+        }
+        if self.codec == Codec::H265 {
+            // Or QuickTime does not know it.
+            args += " -tag:v hvc1";
+        }
+        args += match (ten, self.apple) {
+            (true, true) => " -pix_fmt p010le",
+            (true, false) => " -pix_fmt yuv420p10le",
+            _ => " -pix_fmt yuv420p",
+        };
+        if pass != Some(1) {
+            args += " -movflags +faststart";
+        }
+        words(&args)
+    }
+}
+
+fn words(args: &str) -> Vec<String> {
+    args.split(' ').map(String::from).collect()
 }
 
 // ---- Image sequence ----
@@ -327,7 +422,7 @@ fn export_sequence(
     let write_runs = || -> Result<()> {
         let mut loader = Loader::of(spec);
         while let Some(run) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let picture = encode(&run.load(&mut loader)?, spec.format)
+            let picture = encode(&run.load(&mut loader)?, spec)
                 .map_err(|error| failed("convert", run.path, error))?;
             for name in &names[run.first..run.first + run.count] {
                 if progress.is_cancelled() {
@@ -367,22 +462,39 @@ fn export_sequence(
     Ok(())
 }
 
-fn encode(picture: &RgbImage, format: Format) -> image::ImageResult<Vec<u8>> {
-    let format = match format {
-        Format::Jpg => {
-            let mut bytes = Vec::new();
-            picture.write_with_encoder(JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY))?;
-            return Ok(bytes);
-        }
-        Format::Png => ImageFormat::Png,
-        Format::Tiff => ImageFormat::Tiff,
-        Format::Bmp => ImageFormat::Bmp,
-        // The image crate only writes lossless WebP.
-        Format::Webp => ImageFormat::WebP,
-        Format::Mp4 | Format::Mov | Format::Gif => unreachable!("videos are written by ffmpeg"),
-    };
+fn encode(picture: &RgbImage, spec: &ExportSpec) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let e = &spec.encoding;
+    let (width, height) = picture.dimensions();
     let mut bytes = Cursor::new(Vec::new());
-    picture.write_to(&mut bytes, format)?;
+    match spec.format {
+        Format::Jpg => picture.write_with_encoder(JpegEncoder::new_with_quality(&mut bytes, e.quality.clamp(1, 100) as u8))?,
+        Format::Png => {
+            let level = match e.png {
+                PngLevel::Fast => CompressionType::Fast,
+                PngLevel::Balanced => CompressionType::Default,
+                PngLevel::High => CompressionType::Best,
+            };
+            picture.write_with_encoder(PngEncoder::new_with_quality(&mut bytes, level, FilterType::Adaptive))?;
+        }
+        Format::Tiff => {
+            use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder, colortype::RGB8};
+            let (compression, predictor) = match e.tiff {
+                TiffCompression::None => (Compression::Uncompressed, Predictor::None),
+                TiffCompression::Lzw => (Compression::Lzw, Predictor::Horizontal),
+                TiffCompression::Deflate => (Compression::Deflate(DeflateLevel::Balanced), Predictor::Horizontal),
+            };
+            TiffEncoder::new(&mut bytes)?
+                .with_compression(compression)
+                .with_predictor(predictor)
+                .write_image::<RGB8>(width, height, picture)?;
+        }
+        Format::Bmp => picture.write_to(&mut bytes, ImageFormat::Bmp)?,
+        Format::Webp => {
+            let made = webp::Encoder::from_rgb(picture, width, height).encode_simple(e.lossless, e.quality.clamp(1, 100) as f32);
+            return Ok(made.map_err(|error| format!("{error:?}"))?.to_vec());
+        }
+        Format::Mp4 | Format::Mov | Format::Gif => unreachable!("videos are written by ffmpeg"),
+    }
     Ok(bytes.into_inner())
 }
 

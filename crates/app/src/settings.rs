@@ -64,6 +64,8 @@ pub struct Settings {
     pub inspector: bool,
     /// Sections of the inspector that are closed, by the names in `ui::section`.
     pub collapsed: std::collections::BTreeSet<String>,
+    /// How exports are compressed, where that was changed.
+    pub encoding: std::collections::BTreeMap<stopenmotion_media::Format, stopenmotion_media::encoding::Encoding>,
     pub timeline_zoom: f32,
     pub layers_height: f32,
 }
@@ -84,6 +86,7 @@ impl Default for Settings {
             scale: 1.0,
             inspector: true,
             collapsed: Default::default(),
+            encoding: Default::default(),
             timeline_zoom: 108.0,
             layers_height: 124.0,
         }
@@ -91,6 +94,10 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn encoding(&self, format: stopenmotion_media::Format) -> stopenmotion_media::encoding::Encoding {
+        self.encoding.get(&format).cloned().unwrap_or_default()
+    }
+
     /// The key that plays the last second: Enter, or Space for those who take pictures with Enter.
     pub fn last_second_key(&self) -> &'static str {
         if self.capture_key == "Enter" { "Space" } else { "Enter" }
