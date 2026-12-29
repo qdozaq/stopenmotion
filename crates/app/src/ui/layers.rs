@@ -30,8 +30,8 @@ pub struct Layers {
     drag: Option<Drag>,
     /// The layer whose head is being dragged to another place.
     arranging: Option<usize>,
-    /// The clip and time the context menu was opened on.
-    menu: Option<(u64, usize)>,
+    /// Where the context menu was opened: the clip, if there is one, the time, and the slot.
+    menu: Option<(Option<u64>, usize, usize)>,
     /// How far down they are scrolled.
     scroll: f32,
     /// What was chosen last, to bring it into sight once.
@@ -207,21 +207,9 @@ impl Layers {
     pub fn title(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.spacing_mut().button_padding = vec2(7.0, 1.0);
         ui.spacing_mut().interact_size.y = 24.0;
-        let busy = engine.recording().is_some();
         let add = ui.menu_button(format!("{}  Add layer", icon::PLUS), |ui| {
             ui.set_min_width(190.0);
-            if ui.button(format!("{}  Video, image or audio…", icon::FILM_STRIP)).accessible_name("Video, image or audio…").clicked() {
-                out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
-            }
-            let path = Button::new(format!("{}  Motion path", icon::BEZIER_CURVE)).shortcut_text("B");
-            if ui.add(path).accessible_name("Motion path").clicked() {
-                out.push(Action::SetTool { tool: Tool::Pen });
-            }
-            let voice = Button::new(format!("{}  Voice-over", icon::MICROPHONE));
-            let tip = "Records during playback, from the playhead or from the start, after a count of three";
-            if ui.add_enabled(!busy, voice).on_hover_text(tip).accessible_name("Record voice-over").clicked() {
-                out.push(Action::StartRecording);
-            }
+            add_entries(ui, engine, None, out);
         });
         add.response.accessible_name("Add layer");
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -240,6 +228,13 @@ impl Layers {
         let project = &engine.project;
         let rows: Vec<(f32, f32)> = rows(engine).into_iter().map(|(a, b)| (area.top() - self.scroll + a, area.top() - self.scroll + b)).collect();
         let sight = area.intersect(ui.clip_rect());
+        // Under the heads. Only for its menu, so it is no control that one could go to.
+        let ground = ui.interact(area, ui.scope_id().with("heads"), Sense::CLICK);
+        ground.context_menu(|ui| {
+            ui.set_min_width(190.0);
+            ui.weak("Add layer");
+            add_entries(ui, engine, None, out);
+        });
         for (row, (top, bottom)) in rows.iter().copied().enumerate() {
             let rect = Rect::from_x_y_ranges(area.x_range(), top..=bottom);
             let Some(clip) = front(engine, row).filter(|_| rect.intersects(sight)) else { continue };
@@ -298,6 +293,8 @@ impl Layers {
                 if ui.add_enabled(!clip.locked, Button::new("Delete")).clicked() {
                     out.push(Action::DeleteOverlay { id: clip.id });
                 }
+                ui.separator();
+                ui.menu_button("Add layer", |ui| add_entries(ui, engine, None, out));
             });
             r.on_hover_text(format!("{}: {}\nDrag to reorder. The top layer is in front.", kind(clip).1, clip.name));
         }
@@ -332,17 +329,26 @@ impl Layers {
         &mut self, ui: &Ui, area: Rect, left: f32, cell: f32, engine: &Engine, images: &mut Images, out: &mut Actions,
     ) {
         let project = &engine.project;
+        let layout = Layout::new(engine, area.top() - self.scroll, left, cell);
+        let r = ui.interact(area, ui.scope_id().with("clips"), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Layer clips"));
+        if r.hovered() {
+            // Beside the clips a click goes to that frame.
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         if project.overlays.is_empty() {
             self.drag = None;
             let place = Rect::from_x_y_ranges(ui.clip_rect().x_range(), area.y_range()).shrink2(vec2(12.0, 6.0));
             ui.painter().rect_stroke(place, 6.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-            let text = "No layers. Drop video or audio here.";
+            let text = "No layers. Right-click to add one, or drop video or audio here.";
             ui.painter().text(place.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), WEAK.gamma_multiply(0.8));
-            return;
+            if r.clicked()
+                && let Some(p) = r.interact_pointer_pos()
+            {
+                out.push(Action::Goto { pos: layout.slot(p.x).max(0) as usize });
+            }
+            return self.menu(&r, &layout, engine, out);
         }
-        let layout = Layout::new(engine, area.top() - self.scroll, left, cell);
-        let r = ui.interact(area, ui.scope_id().with("clips"), Sense::click_and_drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Layer clips"));
 
         let painter = ui.painter_at(area.intersect(ui.clip_rect()));
         let here = Rect::from_x_y_ranges(
@@ -375,10 +381,6 @@ impl Layers {
             painter.rect_filled(bar, 2.0, Color32::from_white_alpha(70));
         }
 
-        if r.hovered() {
-            // Beside the clips a click goes to that frame.
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
         self.drag(ui, &r, &layout, &painter, out);
         if r.clicked()
             && let Some(p) = r.interact_pointer_pos()
@@ -470,14 +472,26 @@ impl Layers {
 
     fn menu(&mut self, r: &Response, layout: &Layout, engine: &Engine, out: &mut Actions) {
         if r.secondary_clicked() {
-            let clip = r.interact_pointer_pos().and_then(|p| Some((layout.at(p)?.0.id, layout.time(p.x).max(0) as usize)));
-            self.menu = clip;
-            if let Some((id, _)) = clip {
+            self.menu = r.interact_pointer_pos().map(|p| {
+                let pos = (layout.slot(p.x).max(0) as usize).min(layout.project.last_pos());
+                (layout.at(p).map(|(clip, _)| clip.id), layout.time(p.x).max(0) as usize, pos)
+            });
+            if let Some((Some(id), ..)) = self.menu {
                 out.push(Action::Select { item: Selected::Overlay(id) });
             }
         }
         let project = &engine.project;
-        let Some((clip, at)) = self.menu.and_then(|(id, at)| Some((project.overlay(id)?, at))) else { return };
+        let Some((clip, at, pos)) = self.menu else { return };
+        let add = format!("Add layer at frame {}", project.time_of(project.slot(pos)) + 1);
+        let Some(clip) = clip else {
+            r.context_menu(|ui| {
+                ui.set_min_width(210.0);
+                ui.weak(add);
+                add_entries(ui, engine, Some(pos), out);
+            });
+            return;
+        };
+        let Some(clip) = project.overlay(clip) else { return };
         let id = clip.id;
         let inside = |at: usize| {
             !clip.locked && at as i64 > clip.start && clip.end(project.fps).is_none_or(|end| (at as i64) < end)
@@ -522,7 +536,30 @@ impl Layers {
             if ui.add_enabled(!clip.locked, egui::Button::new("Delete")).clicked() {
                 out.push(Action::DeleteOverlay { id });
             }
+            ui.separator();
+            ui.menu_button(add, |ui| add_entries(ui, engine, Some(pos), out));
         });
+    }
+}
+
+/// The entries of a menu that add a layer: at the playhead, or at slot `at`, where the playhead then goes.
+pub fn add_entries(ui: &mut Ui, engine: &Engine, at: Option<usize>, out: &mut Actions) {
+    ui.set_min_width(190.0);
+    let mut add = |action| {
+        out.extend(at.map(|pos| Action::Goto { pos }));
+        out.push(action);
+    };
+    if ui.button(format!("{}  Video, image or audio…", icon::FILM_STRIP)).accessible_name("Video, image or audio…").clicked() {
+        add(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
+    }
+    let path = Button::new(format!("{}  Motion path", icon::BEZIER_CURVE)).shortcut_text("B");
+    if ui.add(path).accessible_name("Motion path").clicked() {
+        add(Action::SetTool { tool: Tool::Pen });
+    }
+    let voice = Button::new(format!("{}  Voice-over", icon::MICROPHONE));
+    let tip = "Records during playback, from the playhead or from the start, after a count of three";
+    if ui.add_enabled(engine.recording().is_none(), voice).on_hover_text(tip).accessible_name("Record voice-over").clicked() {
+        add(Action::StartRecording);
     }
 }
 

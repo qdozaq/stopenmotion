@@ -74,7 +74,7 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 
 ### Layers
 
-What you animate against is on layers under the frames: video, images, audio and motion paths. **Add layer** at the left of the timeline, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
+What you animate against is on layers under the frames: video, images, audio and motion paths. **Add layer** at the left of the timeline, right-click anywhere in it to add one at that frame, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
 
 - **Arrange:** drag a head up or down. The top layer is in front. `⌘]` and `⌘[` move the selected one, and its menu brings it to the front or sends it to the back.
 - **Place:** drag a clip to move it in time, an end to trim it. `C` splits it at the playhead.

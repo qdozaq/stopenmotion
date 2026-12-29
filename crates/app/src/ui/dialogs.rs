@@ -94,7 +94,7 @@ impl Default for Reference {
 impl Reference {
     /// Behind the last picture is seldom where the first sound belongs.
     fn new(engine: &Engine) -> Reference {
-        let first = engine.project.overlays.is_empty();
+        let first = engine.project.overlays.is_empty() && engine.slot() == Slot::Live;
         Reference { from_first: first, ..Default::default() }
     }
 

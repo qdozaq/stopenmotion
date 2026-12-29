@@ -2518,9 +2518,6 @@ fn fill_overlay(
             (overlay.width, overlay.height) = (width, height);
             // A still picture stays up; a sequence plays one picture per frame.
             overlay.looped = count == 1;
-            if count == 1 {
-                overlay.start = 0;
-            }
         })
     } else {
         media::probe_with(&path, progress)

@@ -2184,3 +2184,54 @@ fn controls_are_large_enough_to_hit() {
         }
     }
 }
+
+#[test]
+fn layers_are_added_where_the_timeline_is_right_clicked() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 12, "ui": { "timeline_zoom": 40 } }));
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("Pose.png");
+    image::RgbImage::new(64, 36).save(&picture).unwrap();
+    let starts = |state: &Value| {
+        let mut all: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().map(|o| (o["kind"].as_str().unwrap().to_owned(), o["start"].as_i64().unwrap())).collect();
+        all.sort();
+        all
+    };
+    let is = |all: &[(&str, i64)]| all.iter().map(|(kind, at)| ((*kind).to_owned(), *at)).collect::<Vec<_>>();
+    let draw = || {
+        let at = app.canvas();
+        app.input(json!([{ "click": at(0.3, 0.5) }, { "click": at(1.2, 0.5) }, { "key": "Enter" }]))
+    };
+    let on = |label: &str| {
+        let ui = app.get("/ui");
+        let r = ui.as_array().unwrap().iter().find(|e| e["label"] == label).unwrap_or_else(|| panic!("no {label}"))["rect"].clone();
+        serde_json::from_value::<[f64; 4]>(r).unwrap()
+    };
+
+    // Where there are no layers yet. The first one starts there too, not with the film.
+    app.input(json!([{ "right_click": app.clips()(4.5, 0) }, { "click": "Video, image or audio…" }, { "drop": [picture] }]));
+    let state = app.input(json!({ "click": "Add" }));
+    assert_eq!(starts(&state), is(&[("picture", 4)]));
+    // Below the layers there are.
+    app.input(json!([{ "right_click": app.clips()(7.5, 2) }, { "click": "Motion path" }]));
+    assert_eq!(starts(&draw()), is(&[("path", 7), ("picture", 4)]));
+    // On a clip and on a frame, among what else can be done with those.
+    let row = app.state()["project"]["overlays"].as_array().unwrap().iter().find(|o| o["kind"] == "path").unwrap()["row"].as_u64().unwrap();
+    app.input(json!([{ "right_click": app.clips()(9.5, row as usize) }, { "click": "Add layer at frame 10" }, { "click": "Motion path" }]));
+    assert_eq!(starts(&draw()), is(&[("path", 7), ("path", 9), ("picture", 4)]));
+    let frames = on("Frames")[1] + 30.0;
+    app.input(json!([{ "right_click": [208.0 + 2.5 * 40.0, frames] }, { "click": "Add layer at frame 3" }, { "click": "Motion path" }]));
+    assert_eq!(starts(&draw()), is(&[("path", 2), ("path", 7), ("path", 9), ("picture", 4)]));
+    app.input(json!([{ "right_click": [208.0 + 5.5 * 40.0, on("Scrubber")[1] + 8.0] }, { "click": "Motion path" }]));
+    assert_eq!(starts(&draw()).len(), 5);
+    assert_eq!(app.state()["playhead"]["pos"], 5);
+
+    // Beside the names of the layers there is no time, so it is the playhead.
+    app.act(json!([{ "type": "ui", "ui": { "layers_height": 300, "timeline_zoom": 40 } }, { "type": "goto", "pos": 1 }]));
+    let area = on("Layer clips");
+    app.input(json!([{ "right_click": [60.0, area[3] - 10.0] }, { "click": "Motion path" }]));
+    assert_eq!(starts(&draw())[0], ("path".to_owned(), 1));
+    // And only looking at the menu changes nothing.
+    let state = app.input(json!([{ "right_click": app.clips()(8.5, 7) }, { "key": "Escape" }]));
+    assert_eq!((state["playhead"]["pos"].as_u64(), starts(&state).len()), (Some(1), 6));
+}

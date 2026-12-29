@@ -219,6 +219,15 @@ impl Timeline {
             let on_ruler = named(ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag()), "Scrubber");
             let on_cells = named(ui.interact(cells, ui.scope_id().with("cells"), Sense::click_and_drag()), "Frames");
             self.scrub(ui, &on_ruler, engine, &x_of, &pos_at, out);
+            if on_ruler.secondary_clicked()
+                && let Some(p) = on_ruler.interact_pointer_pos()
+            {
+                self.menu = pos_at(p.x);
+            }
+            on_ruler.context_menu(|ui| {
+                ui.weak(add_here(project, self.menu));
+                layers::add_entries(ui, engine, Some(self.menu), out);
+            });
             self.frames(ui, &on_cells, engine, cells, &x_of, &pos_at, out);
             let below = Rect::from_min_max(cells.left_bottom(), rect.max);
             self.layers.show(ui, below, left, cell, engine, images, out);
@@ -441,6 +450,8 @@ impl Timeline {
                 if ui.add_enabled(!end, egui::Button::new("Resume capture at end")).clicked() {
                     out.push(Action::SetLivePosition { at: n });
                 }
+                ui.separator();
+                ui.menu_button(add_here(project, self.menu), |ui| layers::add_entries(ui, engine, Some(self.menu), out));
                 return;
             };
             let (from, to) = engine.picked.filter(|(a, b)| (*a..=*b).contains(&i)).unwrap_or((i, i));
@@ -511,8 +522,14 @@ impl Timeline {
             if project.range.is_some() && ui.button("Clear in and out points").clicked() {
                 out.push(Action::SetRange { range: None });
             }
+            ui.separator();
+            ui.menu_button(add_here(project, self.menu), |ui| layers::add_entries(ui, engine, Some(self.menu), out));
         });
     }
+}
+
+fn add_here(project: &stopenmotion_core::Project, pos: usize) -> String {
+    format!("Add layer at frame {}", project.time_of(project.slot(pos)) + 1)
 }
 
 /// A picture as the film shows it.

@@ -454,7 +454,10 @@ impl App {
         let mut paths: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         paths.extend(self.control.iter_mut().flat_map(Control::take_dropped));
-        let (videos, pictures): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| files::is_video(p) || files::is_sound(p));
+        // In the dialog for layers, pictures are meant to be some.
+        let layers = self.engine.ui.dialog == Some(Dialog::ImportOverlay);
+        let (videos, pictures): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|p| layers || files::is_video(p) || files::is_sound(p));
         if !pictures.is_empty() {
             out.push(Action::ImportFrames { paths: pictures });
         }

@@ -6,6 +6,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Right-click anywhere in the timeline to add a layer** that starts at that frame. Beside the names of the layers it starts at the playhead.
 - **The grid has as many lines as you choose,** x and y separately, from 0 to 50. It begins with 2 × 2, the rule of thirds.
 - **The pointer shows what can be done** with everything that is under it: a hand to click, an open hand to drag, arrows to resize or change a value, a text cursor to type, and a barred circle for what is switched off.
 - All buttons and fields are at least 24 × 24 points, the minimum of WCAG 2.2.
@@ -21,6 +22,11 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 - Hiding and locking are for a whole layer, also when it was split.
 - `R` hides all visual layers, motion paths among them. `G`, which hid the paths only, is gone.
 - Projects from before open as they were, their paths as layers in front. Once saved with a path, a project no longer opens in older versions.
+
+### Fixed
+
+- An image dropped on the "Add layers" window became a frame. Now it is added as a layer.
+- An image layer always started at frame 1, whatever was chosen.
 
 ## 29 December, eighth round: professional terms
 
