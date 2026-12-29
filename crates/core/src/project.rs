@@ -40,6 +40,8 @@ pub struct Project {
     /// First and last frame to play and export; None = all.
     pub range: Option<[usize; 2]>,
     pub onion: Onion,
+    /// Smooth out flicker when playing and exporting.
+    pub even_brightness: bool,
     pub show_guides: bool,
     pub guides: Vec<Guide>,
     pub show_overlays: bool,
@@ -60,6 +62,7 @@ impl Default for Project {
             live_at: 0,
             range: None,
             onion: Onion::default(),
+            even_brightness: false,
             show_guides: true,
             guides: Vec::new(),
             show_overlays: true,

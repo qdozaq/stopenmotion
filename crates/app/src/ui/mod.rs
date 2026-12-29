@@ -341,6 +341,7 @@ impl App {
                 let onion = Onion { enabled: !project.onion.enabled, ..project.onion };
                 out.push(Action::SetOnion { onion });
             }
+            Key::E if !repeat => out.push(Action::SetEvenBrightness { on: !project.even_brightness }),
             Key::G if !repeat => out.push(Action::ShowGuides { on: !project.show_guides }),
             Key::R if !repeat => out.push(Action::ShowOverlays { on: !project.show_overlays }),
             Key::V => out.push(Action::SetTool { tool: Tool::Select }),

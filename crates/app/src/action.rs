@@ -43,6 +43,8 @@ pub enum Action {
 
     // Drawing aids
     SetOnion { onion: Onion },
+    /// Smooths out flicker when playing and exporting. The pictures themselves stay as they are.
+    SetEvenBrightness { on: bool },
     ShowGuides { on: bool },
     /// Adds the guide, or replaces the one with the same id. Id 0 = new.
     PutGuide { guide: Guide },
@@ -146,6 +148,8 @@ pub struct Simulated {
     pub project: serde_json::Value,
     /// Draw this many test frames.
     pub frames: usize,
+    /// Make those frames flicker by up to this fraction, such as 0.2.
+    pub flicker: f32,
     /// Add a drawn overlay clip of this many frames at `overlay_fps`.
     pub overlay_frames: usize,
     pub overlay_fps: Option<f64>,
@@ -190,6 +194,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"set_live_position","at":2},
 {"type":"import_frames","paths":["/path/to/folder","/path/to/a.jpg"]},
 {"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},
+{"type":"set_even_brightness","on":true},
 {"type":"show_guides","on":true},
 {"type":"put_guide","guide":{"name":"Arc","anchors":[{"p":[0.2,0.8],"h_out":[0.2,-0.5]},{"p":[1.5,0.8],"h_in":[-0.2,-0.5]}],"ticks":12,"easing":"cubic_in_out"}},
 {"type":"put_guide","guide":{"anchors":[{"p":[0.2,0.5]},{"p":[1.5,0.5]}],"easing":{"custom":[0.4,0.0,0.2,1.0]}}},

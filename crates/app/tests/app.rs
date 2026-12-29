@@ -622,6 +622,59 @@ fn saving_a_copy_goes_on_in_the_copy() {
     assert_eq!(frames(&app.act(json!({ "type": "open_project", "path": old["dir"] }))), 2, "the old one is as it was");
 }
 
+/// Mean brightness of a corner of the set where nothing moves.
+fn corner(image: &image::RgbImage) -> f64 {
+    let (w, h) = (image.width() / 10, image.height() / 10);
+    let sum: u64 = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| image[(x, y)].0[1] as u64).sum();
+    sum as f64 / (w * h) as f64
+}
+/// Largest change from one to the next, as a fraction.
+fn worst(levels: &[f64]) -> f64 {
+    levels.windows(2).map(|w| (w[1] / w[0] - 1.0).abs()).fold(0.0, f64::max)
+}
+
+#[test]
+fn even_brightness_stops_flicker_in_view_and_export_only_when_on() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 16, "flicker": 0.2 }));
+    assert_eq!(state["project"]["even_brightness"], false, "off until asked for");
+    let originals: Vec<_> = (0..16).map(|i| std::fs::read(frame_file(&state, i)).unwrap()).collect();
+    let out = tempfile::tempdir().unwrap();
+    let export = |name: &str, range: Value| -> Vec<f64> {
+        let folder = out.path().join(name);
+        app.act(json!({ "type": "export", "format": "png", "out": folder, "range": range }));
+        let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        files.iter().map(|f| corner(&image::open(f).unwrap().to_rgb8())).collect()
+    };
+    let at = app.canvas();
+    let seen = || -> Vec<f64> {
+        (3..7)
+            .map(|i| {
+                app.act(json!([{ "type": "set_onion", "onion": { "enabled": false } }, { "type": "goto_frame", "frame": i }]));
+                look(&app.screenshot(), at(0.4, 0.1))[1]
+            })
+            .collect()
+    };
+    let (raw, raw_seen) = (export("raw", Value::Null), seen());
+    assert!(worst(&raw) > 0.2 && worst(&raw_seen) > 0.1, "{raw:?} {raw_seen:?}");
+
+    let state = app.input(json!({ "key": "E" }));
+    assert_eq!(state["project"]["even_brightness"], true);
+    let (even, even_seen) = (export("even", Value::Null), seen());
+    assert!(worst(&even) < 0.03 && worst(&even_seen) < 0.03, "{even:?} {even_seen:?}");
+    // A part of the film comes out as it does in the whole.
+    assert_eq!(export("part", json!([4, 9])), even[4..=9]);
+
+    // A new picture joins in by itself, and the originals are never touched.
+    let state = app.input(json!([{ "key": "L" }, { "key": "Space" }]));
+    assert_eq!(state["brightness_gains"].as_array().unwrap().len(), 17);
+    assert!((0..16).all(|i| std::fs::read(frame_file(&state, i)).unwrap() == originals[i]));
+
+    app.input(json!({ "click": "Even out brightness" }));
+    assert_eq!(export("off", json!([0, 15])), raw);
+}
+
 #[test]
 fn passing_over_a_point_does_not_pick_it() {
     let app = App::start();

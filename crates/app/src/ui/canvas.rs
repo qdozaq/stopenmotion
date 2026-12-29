@@ -132,22 +132,23 @@ impl Canvas {
             Slot::Live => engine.live_frame().map(|f| images.live(&f)),
             Slot::Frame(i) => {
                 let Some(path) = engine.frame_path(i) else { return false };
-                let view = images.get(&path, Size::View);
+                let gain = engine.frame_gain(i);
+                let view = images.get(&path, Size::View, gain);
                 let best = if engine.playing() {
                     // Have the next few ready in time.
                     if let Some((first, last)) = engine.project.play_range() {
                         for ahead in 1..=12.min(last - first) {
                             let next = first + (i.saturating_sub(first) + ahead) % (last - first + 1);
                             if let Some(path) = engine.frame_path(next) {
-                                images.prefetch(&path, Size::View);
+                                images.prefetch(&path, Size::View, engine.frame_gain(next));
                             }
                         }
                     }
-                    view.or_else(|| images.any(&path))
+                    view.or_else(|| images.any(&path, gain))
                 } else {
-                    images.get(&path, Size::Full).or(view).or_else(|| images.any(&path))
+                    images.get(&path, Size::Full, gain).or(view).or_else(|| images.any(&path, gain))
                 };
-                if best.is_none() && images.failed(&path, Size::View) {
+                if best.is_none() && images.failed(&path, Size::View, gain) {
                     painter.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -550,7 +551,9 @@ fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Imag
     let p = &engine.project;
     for skin in p.onion.skins(engine.slot(), p.live_at, p.frames.len()) {
         let Some(path) = engine.frame_path(skin.frame) else { continue };
-        let Some(texture) = images.get(&path, Size::View).or_else(|| images.any(&path)) else { continue };
+        let gain = engine.frame_gain(skin.frame);
+        let texture = images.get(&path, Size::View, gain).or_else(|| images.any(&path, gain));
+        let Some(texture) = texture else { continue };
         let color = match (p.onion.tint, skin.earlier) {
             (false, _) => Color32::WHITE,
             (true, true) => theme::EARLIER,
@@ -567,11 +570,11 @@ fn paint_overlay(painter: &Painter, view: View, engine: &Engine, images: &mut Im
     if engine.playing() {
         for ahead in 1..=8 {
             if let Some(next) = overlay.source_index(time + ahead, engine.project.fps) {
-                images.prefetch(&engine.overlay_path(overlay, next), Size::View);
+                images.prefetch(&engine.overlay_path(overlay, next), Size::View, 1.0);
             }
         }
     }
-    let Some(texture) = images.get(&path, Size::View) else { return };
+    let Some(texture) = images.get(&path, Size::View, 1.0) else { return };
     let color = Color32::WHITE.gamma_multiply(overlay.opacity);
     let corners = overlay.corners(engine.project.aspect());
     let mut mesh = Mesh::with_texture(texture.id());

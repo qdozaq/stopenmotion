@@ -131,9 +131,17 @@ impl Format {
     }
 }
 
+/// The new value of each pixel value at a gain. The app shows pictures with it too, so that an
+/// export looks the same.
+pub fn gain_table(gain: f32) -> [u8; 256] {
+    std::array::from_fn(|value| (value as f32 * gain).round() as u8)
+}
+
 pub struct ExportSpec {
     /// Source image files in playback order. The same path may appear more than once.
     pub frames: Vec<PathBuf>,
+    /// What to multiply each frame's pixel values by; empty = nothing. See [`gain_table`].
+    pub gains: Vec<f32>,
     pub fps: f64,
     /// Output size; sources of another shape are letterboxed on black, never stretched.
     pub width: u32,

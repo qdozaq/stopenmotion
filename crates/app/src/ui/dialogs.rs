@@ -147,6 +147,13 @@ impl Dialogs {
             }).response.accessible_name("Size");
             ui.end_row();
 
+            ui.label("Brightness");
+            let mut on = engine.project.even_brightness;
+            if ui.checkbox(&mut on, "Even out").changed() {
+                out.push(Action::SetEvenBrightness { on });
+            }
+            ui.end_row();
+
             ui.label("Name");
             ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(262.0)).accessible_name("File name");
             ui.end_row();
@@ -275,6 +282,7 @@ impl Dialogs {
                 ("P or Enter", "Play or stop"),
                 ("L", "Live camera"),
                 ("S", "Onion skin"),
+                ("E", "Even brightness"),
                 ("G", "Motion paths"),
                 ("R", "References"),
                 ("V, B", "Select, draw a path"),

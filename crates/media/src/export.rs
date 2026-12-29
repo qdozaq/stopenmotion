@@ -17,7 +17,7 @@ use crate::files::{failed, ffmpeg_url, move_into, scratch_dir};
 use crate::pictures::Loader;
 use crate::process::{Job, run};
 use crate::tools::require_tool;
-use crate::{Error, ExportSpec, Format, Progress, Result};
+use crate::{Error, ExportSpec, Format, Progress, Result, gain_table};
 
 const MAX_SIDE: u32 = 16384;
 /// Each decoding thread holds about one picture, so this bounds memory too.
@@ -27,14 +27,26 @@ const JPEG_QUALITY: u8 = 95;
 /// The same source shown for one or more frames in a row; decoded once.
 struct Run<'a> {
     path: &'a Path,
+    gain: f32,
     /// Index of its first frame.
     first: usize,
     count: usize,
 }
 
+impl Run<'_> {
+    fn load(&self, loader: &mut Loader) -> Result<RgbImage> {
+        let mut picture = loader.load(self.path)?;
+        if self.gain != 1.0 {
+            let table = gain_table(self.gain);
+            picture.iter_mut().for_each(|value| *value = table[usize::from(*value)]);
+        }
+        Ok(picture)
+    }
+}
+
 pub fn export(spec: &ExportSpec, progress: &Progress) -> Result<PathBuf> {
     check(spec)?;
-    let runs = runs(&spec.frames);
+    let runs = runs(&spec.frames, &spec.gains);
     // Replace what a link points to, not the link.
     let out = fs::canonicalize(&spec.out).or_else(|_| absolute(&spec.out))?;
     let parent = out.parent().ok_or_else(|| failed("write", &out, "it is not a file name"))?;
@@ -52,6 +64,9 @@ fn check(spec: &ExportSpec) -> Result<()> {
     let fail = |message: String| Err(Error::Failed(message));
     if spec.frames.is_empty() {
         return fail("There are no frames to export".into());
+    }
+    if !spec.gains.is_empty() && spec.gains.len() != spec.frames.len() {
+        return fail("There must be one gain for each frame".into());
     }
     if !(1..=MAX_SIDE).contains(&spec.width) || !(1..=MAX_SIDE).contains(&spec.height) {
         return fail(format!(
@@ -72,7 +87,7 @@ fn check(spec: &ExportSpec) -> Result<()> {
         _ => {}
     }
     // Before the work rather than minutes into it.
-    for run in runs(&spec.frames) {
+    for run in runs(&spec.frames, &spec.gains) {
         run.path.metadata().map_err(|error| {
             Error::Failed(format!(
                 "Could not read frame {}, {}: {error}",
@@ -84,16 +99,16 @@ fn check(spec: &ExportSpec) -> Result<()> {
     Ok(())
 }
 
-fn runs(frames: &[PathBuf]) -> Vec<Run<'_>> {
-    let mut first = 0;
-    frames
-        .chunk_by(|a, b| a == b)
-        .map(|same| {
-            let run = Run { path: &same[0], first, count: same.len() };
-            first += same.len();
-            run
-        })
-        .collect()
+fn runs<'a>(frames: &'a [PathBuf], gains: &[f32]) -> Vec<Run<'a>> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (first, path) in frames.iter().enumerate() {
+        let gain = gains.get(first).copied().unwrap_or(1.0);
+        match runs.last_mut() {
+            Some(run) if run.path == path && run.gain == gain => run.count += 1,
+            _ => runs.push(Run { path, gain, first, count: 1 }),
+        }
+    }
+    runs
 }
 
 fn thread_count(runs: &[Run]) -> usize {
@@ -169,7 +184,7 @@ fn feed(
                 scope.spawn(move || {
                     let mut loader = Loader::new(spec.width, spec.height);
                     for run in runs.iter().skip(index).step_by(threads) {
-                        let picture = loader.load(run.path).map(pad_to_even);
+                        let picture = run.load(&mut loader).map(pad_to_even);
                         if sender.send(picture).is_err() {
                             break;
                         }
@@ -270,7 +285,7 @@ fn export_sequence(
     let write_runs = || -> Result<()> {
         let mut loader = Loader::new(spec.width, spec.height);
         while let Some(run) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let picture = encode(&loader.load(run.path)?, spec.format)
+            let picture = encode(&run.load(&mut loader)?, spec.format)
                 .map_err(|error| failed("convert", run.path, error))?;
             for name in &names[run.first..run.first + run.count] {
                 if progress.is_cancelled() {
@@ -377,9 +392,11 @@ mod tests {
     #[test]
     fn repeats_become_one_run() {
         let frames = ["a", "a", "b", "a"].map(PathBuf::from);
-        let runs = runs(&frames);
-        let summary: Vec<_> = runs.iter().map(|run| (run.first, run.count)).collect();
-        assert_eq!(summary, [(0, 2), (2, 1), (3, 1)]);
+        let summary = |gains: &[f32]| -> Vec<_> {
+            runs(&frames, gains).iter().map(|run| (run.first, run.count)).collect()
+        };
+        assert_eq!(summary(&[]), [(0, 2), (2, 1), (3, 1)]);
+        assert_eq!(summary(&[1.0, 1.1, 1.0, 1.0]), [(0, 1), (1, 1), (2, 1), (3, 1)]);
     }
 
     #[test]

@@ -7,8 +7,10 @@ use crate::log::{EventLog, Level};
 use crate::settings::{Places, Settings};
 use crate::sim;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use stopenmotion_camera::{self as camera, CameraInfo, Status, Stream};
@@ -83,6 +85,29 @@ enum Message {
     Cameras(Vec<CameraInfo>),
     Captured { epoch: u64, result: Result<String, String> },
     Job { id: u64, result: Result<Done, String> },
+    Measured { run: u64, file: String, level: Option<Arc<[f32]>> },
+}
+
+/// What evening out brightness needs to know about the frames.
+#[derive(Default)]
+struct Evening {
+    levels: files::Levels,
+    /// Files being measured, by the run numbered `run`, which ends early when `stop` is set.
+    measuring: HashSet<String>,
+    run: u64,
+    stop: Arc<AtomicBool>,
+    /// By frame id, worked out for the files in `gains_for`.
+    gains: HashMap<u64, f32>,
+    gains_for: Option<Vec<String>>,
+}
+
+impl Evening {
+    fn halt(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.stop = Default::default();
+        self.run += 1;
+        self.measuring.clear();
+    }
 }
 
 struct ToSave {
@@ -128,6 +153,7 @@ pub struct Engine {
 
     /// While one frame is being taken again: where pictures go after that.
     live_after_retake: Option<usize>,
+    evening: Evening,
     playback: Option<Playback>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -179,6 +205,7 @@ impl Engine {
             saving: 0,
             last_seq: 0,
             live_after_retake: None,
+            evening: Evening::default(),
             playback: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -220,6 +247,15 @@ impl Engine {
     pub fn frame_path(&self, index: usize) -> Option<PathBuf> {
         Some(store::frames_dir(&self.dir).join(&self.project.frames.get(index)?.file))
     }
+    /// What to multiply a frame's pixel values by when showing it.
+    pub fn frame_gain(&self, index: usize) -> f32 {
+        let frame = self.project.frames.get(index).filter(|_| self.project.even_brightness);
+        frame.and_then(|f| self.evening.gains.get(&f.id)).copied().unwrap_or(1.0)
+    }
+    /// How many pictures still have to be measured to even out their brightness.
+    pub fn measuring(&self) -> usize {
+        self.evening.measuring.len()
+    }
     pub fn overlay_path(&self, overlay: &Overlay, index: usize) -> PathBuf {
         store::overlays_dir(&self.dir).join(overlay.file(index))
     }
@@ -246,7 +282,7 @@ impl Engine {
     }
     /// True when nothing is going on in the background.
     pub fn idle(&self) -> bool {
-        self.jobs.is_empty() && self.captures_pending() == 0 && !self.listing
+        self.jobs.is_empty() && self.captures_pending() == 0 && !self.listing && self.measuring() == 0
     }
     /// How long until playback shows its next frame.
     pub fn next_frame_in(&self) -> Option<Duration> {
@@ -278,6 +314,9 @@ impl Engine {
                 "size": self.live_frame().map(|f| [f.width, f.height]),
                 "available": self.cameras.iter().map(|c| json!({ "id": c.id, "name": c.name })).collect::<Vec<_>>(),
             },
+            "brightness_gains": self.project.even_brightness.then(|| {
+                (0..self.project.frames.len()).map(|i| self.frame_gain(i)).collect::<Vec<_>>()
+            }),
             "captures_pending": self.captures_pending(),
             "jobs": self.jobs.iter().map(|j| json!({ "id": j.id, "label": j.label, "progress": j.progress.get() })).collect::<Vec<_>>(),
             "notices": self.notices.iter().map(|n| json!({ "id": n.id, "level": n.level, "text": n.text })).collect::<Vec<_>>(),
@@ -423,6 +462,10 @@ impl Engine {
             Action::SetOnion { onion } => {
                 self.project.onion = onion;
                 self.project.sanitize();
+                self.changed();
+            }
+            Action::SetEvenBrightness { on } => {
+                self.project.even_brightness = on;
                 self.changed();
             }
             Action::ShowGuides { on } => {
@@ -592,7 +635,7 @@ impl Engine {
 
             Action::SetCaptureKey { key } => {
                 let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
-                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "Tab", "Escape", "Backspace", "Delete", "Home", "End"]
+                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "Tab", "Escape", "Backspace", "Delete", "Home", "End"]
                     .contains(&known.name())
                     || known.name().starts_with("Arrow")
                 {
@@ -657,6 +700,7 @@ impl Engine {
         self.watch_camera();
         self.take_pictures();
         self.advance();
+        self.even_out();
         if self.dirty.is_some_and(|at| at.elapsed() > SAVE_DELAY)
             && let Err(e) = self.save_now()
         {
@@ -693,6 +737,12 @@ impl Engine {
                         .or_else(|| self.cameras.first().map(|c| c.id.clone()))
                         .filter(|id| id != "none");
                     self.open_camera();
+                }
+            }
+            Message::Measured { run, file, level } => {
+                if run == self.evening.run {
+                    self.evening.measuring.remove(&file);
+                    self.evening.levels.insert(file, level);
                 }
             }
             Message::Captured { epoch, result } => {
@@ -940,6 +990,42 @@ impl Engine {
         }
     }
 
+    // ---- Brightness ----
+
+    /// Keeps the gains in step with the frames, measuring new ones first.
+    fn even_out(&mut self) {
+        let frames = &self.project.frames;
+        let e = &mut self.evening;
+        let current = |files: &Vec<String>| files.iter().eq(frames.iter().map(|f| &f.file));
+        if !self.project.even_brightness || e.gains_for.as_ref().is_some_and(current) {
+            return;
+        }
+        let files: Vec<String> = frames.iter().map(|f| f.file.clone()).collect();
+        let mut new = Vec::new();
+        for file in &files {
+            if !e.levels.contains_key(file) && e.measuring.insert(file.clone()) {
+                new.push(file.clone());
+            }
+        }
+        if !new.is_empty() {
+            let dir = store::frames_dir(&self.dir);
+            let (run, stop) = (e.run, e.stop.clone());
+            let (tx, wake) = (self.tx.clone(), self.wake.clone());
+            std::thread::spawn(move || {
+                files::measure_all(&dir, &new, &|| stop.load(Ordering::Relaxed), &|file, level| {
+                    let _ = tx.send(Message::Measured { run, file, level });
+                    wake();
+                });
+            });
+        }
+        // Until all are measured, frames keep the gains they have.
+        if e.measuring.is_empty() {
+            let gains = files::gains(files.iter(), &e.levels);
+            e.gains = frames.iter().map(|f| f.id).zip(gains).collect();
+            e.gains_for = Some(files);
+        }
+    }
+
     // ---- Playback ----
 
     fn play(&mut self) -> Outcome {
@@ -1143,6 +1229,8 @@ impl Engine {
         self.epoch += 1;
         self.on_disk = false;
         self.live_after_retake = None;
+        self.evening.halt();
+        self.evening = Evening { run: self.evening.run, ..Default::default() };
         self.lock = lock;
         self.simulated = false;
         self.pos = project.live_at;
@@ -1179,6 +1267,8 @@ impl Engine {
             self.settings.recent.retain(|p| *p != self.dir);
         }
         self.dir = to;
+        // It would look for the pictures in the old place.
+        self.evening.halt();
         if self.on_disk {
             self.remember();
         }
@@ -1253,8 +1343,14 @@ impl Engine {
         if !(16..=8192).contains(&width) || !(16..=8192).contains(&height) {
             return Err("The export size must be between 16 and 8192 pixels".into());
         }
-        let spec = ExportSpec {
+        // By all frames, not just the exported ones, so that it looks as it does when played.
+        let even = self.project.even_brightness.then(|| {
+            let files: Vec<String> = self.project.frames.iter().map(|f| f.file.clone()).collect();
+            (store::frames_dir(&self.dir), files, self.evening.levels.clone())
+        });
+        let mut spec = ExportSpec {
             frames: (a..=b).filter_map(|i| self.frame_path(i)).collect(),
+            gains: Vec::new(),
             fps: self.project.fps,
             width,
             height,
@@ -1265,6 +1361,17 @@ impl Engine {
         self.start_job("Exporting", true, move |progress| {
             if let Some(parent) = spec.out.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            if let Some((dir, files, mut levels)) = even {
+                let mut new: Vec<String> = files.iter().filter(|f| !levels.contains_key(*f)).cloned().collect();
+                new.sort();
+                new.dedup();
+                let found = std::sync::Mutex::new(Vec::new());
+                files::measure_all(&dir, &new, &|| progress.is_cancelled(), &|file, level| {
+                    found.lock().unwrap().push((file, level));
+                });
+                levels.extend(found.into_inner().unwrap());
+                spec.gains = files::gains(files.iter(), &levels)[a..=b].to_vec();
             }
             media::export(&spec, progress).map(Done::Exported).map_err(|e| e.to_string())
         });
@@ -1293,7 +1400,8 @@ impl Engine {
                 .map(|i| {
                     let name = format!("{:06}.png", i + 1);
                     let file = std::fs::File::create(frames.join(&name))?;
-                    files::write_png(file, w, h, &sim::frame(i, state.frames, w, h))?;
+                    let light = sim::light(i, state.flicker.clamp(0.0, 1.0));
+                    files::write_png(file, w, h, &sim::frame(i, state.frames, w, h, light))?;
                     Ok(name)
                 })
                 .collect()

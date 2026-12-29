@@ -37,7 +37,15 @@ impl Size {
     }
 }
 
-type Key = (PathBuf, Size);
+/// Path, size and gain in steps of `1 / GAIN_STEPS`.
+type Key = (PathBuf, Size, u16);
+
+/// Fine enough not to see, coarse enough that a tiny change does not reload a picture.
+const GAIN_STEPS: f32 = 256.0;
+
+fn key(path: &Path, size: Size, gain: f32) -> Key {
+    (path.to_owned(), size, (gain * GAIN_STEPS).round() as u16)
+}
 
 enum Entry {
     Loading,
@@ -144,34 +152,34 @@ impl Images {
     }
 
     /// The picture if it is loaded; otherwise it will be soon, and the UI repaints when it is.
-    pub fn get(&mut self, path: &Path, size: Size) -> Option<TextureHandle> {
-        self.ask(path, size, true)
+    /// `gain` is what to multiply its pixel values by.
+    pub fn get(&mut self, path: &Path, size: Size, gain: f32) -> Option<TextureHandle> {
+        self.ask(key(path, size, gain), true)
     }
 
     /// Loads a picture that will be wanted shortly.
-    pub fn prefetch(&mut self, path: &Path, size: Size) {
-        self.ask(path, size, false);
+    pub fn prefetch(&mut self, path: &Path, size: Size, gain: f32) {
+        self.ask(key(path, size, gain), false);
     }
 
-    pub fn failed(&self, path: &Path, size: Size) -> bool {
-        matches!(self.entries.get(&(path.to_owned(), size)), Some(Entry::Failed))
+    pub fn failed(&self, path: &Path, size: Size, gain: f32) -> bool {
+        matches!(self.entries.get(&key(path, size, gain)), Some(Entry::Failed))
     }
 
-    /// The best that is already loaded, without asking for more.
-    pub fn any(&mut self, path: &Path) -> Option<TextureHandle> {
-        [Size::Full, Size::View, Size::Thumb].into_iter().find_map(|size| {
-            match self.entries.get_mut(&(path.to_owned(), size)) {
-                Some(Entry::Ready { texture, used }) => {
-                    *used = self.now;
-                    Some(texture.clone())
-                }
-                _ => None,
-            }
-        })
+    /// The best that is already loaded, without asking for more: nearest in brightness, or it
+    /// would flash, and then the largest.
+    pub fn any(&mut self, path: &Path, gain: f32) -> Option<TextureHandle> {
+        let wanted = key(path, Size::Full, gain).2;
+        let ready = self.entries.iter_mut().filter(|(k, _)| k.0 == path).filter_map(|(k, entry)| match entry {
+            Entry::Ready { texture, used } => Some((k.2.abs_diff(wanted), k.1, texture, used)),
+            _ => None,
+        });
+        let (.., texture, used) = ready.min_by_key(|(off, size, ..)| (*off, std::cmp::Reverse(size.max_side())))?;
+        *used = self.now;
+        Some(texture.clone())
     }
 
-    fn ask(&mut self, path: &Path, size: Size, urgent: bool) -> Option<TextureHandle> {
-        let key = (path.to_owned(), size);
+    fn ask(&mut self, key: Key, urgent: bool) -> Option<TextureHandle> {
         match self.entries.get_mut(&key) {
             Some(Entry::Ready { texture, used }) => {
                 *used = self.now;
@@ -244,7 +252,7 @@ fn work(queue: &(Mutex<Queue>, Condvar), done: &Sender<(Key, Option<ColorImage>)
                 }
             }
         };
-        let image = std::panic::catch_unwind(|| load(&key.0, key.1)).ok().flatten();
+        let image = std::panic::catch_unwind(|| load(&key)).ok().flatten();
         if done.send((key, image)).is_err() {
             return;
         }
@@ -252,8 +260,15 @@ fn work(queue: &(Mutex<Queue>, Condvar), done: &Sender<(Key, Option<ColorImage>)
     }
 }
 
-fn load(path: &Path, size: Size) -> Option<ColorImage> {
-    let image = files::shrink(files::read_upright(path).ok()?.0, size.max_side()).into_rgba8();
+fn load((path, size, gain): &Key) -> Option<ColorImage> {
+    let mut image = files::shrink(files::read_upright(path).ok()?.0, size.max_side()).into_rgba8();
+    let gain = *gain as f32 / GAIN_STEPS;
+    if gain != 1.0 {
+        let table = stopenmotion_media::gain_table(gain);
+        for pixel in image.pixels_mut() {
+            (0..3).for_each(|c| pixel.0[c] = table[pixel.0[c] as usize]);
+        }
+    }
     let dims = [image.width() as usize, image.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(dims, &image))
 }

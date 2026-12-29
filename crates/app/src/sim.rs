@@ -2,8 +2,13 @@
 
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 
+/// How bright the light is at frame `i` when it flickers by up to `amount`.
+pub fn light(i: usize, amount: f32) -> f32 {
+    1.0 + amount * (((i * i * 7 + i * 5) % 19) as f32 / 9.0 - 1.0)
+}
+
 /// Frame `i` of `n`: a ball flying in an arc over a table.
-pub fn frame(i: usize, n: usize, w: u32, h: u32) -> RgbImage {
+pub fn frame(i: usize, n: usize, w: u32, h: u32, light_level: f32) -> RgbImage {
     let t = i as f32 / n.saturating_sub(1).max(1) as f32;
     let (cx, cy) = ball(t);
     RgbImage::from_fn(w, h, |x, y| {
@@ -20,7 +25,7 @@ pub fn frame(i: usize, n: usize, w: u32, h: u32) -> RgbImage {
             let light = (1.15 - ((u - cx + 0.03).hypot(v - cy + 0.03) / 0.09) * 0.55).max(0.3);
             c = [232.0, 96.0, 58.0].map(|c: f32| c * light);
         }
-        Rgb(c.map(|c| c.clamp(0.0, 255.0) as u8))
+        Rgb(c.map(|c| (c * light_level).clamp(0.0, 255.0) as u8))
     })
 }
 

@@ -310,3 +310,21 @@ fn cancel_leaves_the_old_output() {
         }
     }
 }
+
+#[test]
+fn gains_brighten_and_darken_each_frame() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("grey.png");
+    RgbImage::from_pixel(64, 48, Rgb([100, 150, 250])).save(&source).unwrap();
+    let out = dir.path().join("out");
+    let gains = vec![1.0, 0.8, 1.2];
+    let even = ExportSpec { gains, ..spec(vec![source.clone(); 3], Format::Png, out.clone()) };
+    export(&even, &Progress::default()).unwrap();
+    let seen: Vec<_> = names(&out)
+        .iter()
+        .map(|name| image::open(out.join(name)).unwrap().into_rgb8().get_pixel(5, 5).0)
+        .collect();
+    assert_eq!(seen, [[100, 150, 250], [80, 120, 200], [120, 180, 255]]);
+    let short = ExportSpec { gains: vec![1.0], ..even };
+    assert!(export(&short, &Progress::default()).is_err());
+}

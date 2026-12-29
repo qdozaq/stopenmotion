@@ -2,9 +2,13 @@
 
 use fast_image_resize as fir;
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, metadata::Orientation};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use stopenmotion_core::even::{self, GRID};
 use stopenmotion_media::Progress;
 
 pub const IMAGES: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp", "bmp"];
@@ -218,6 +222,53 @@ pub fn shrink(image: DynamicImage, max: u32) -> DynamicImage {
         Ok(()) => out,
         Err(_) => source.thumbnail(max, max),
     }
+}
+
+/// How bright a picture is at each place of the grid. None if it cannot be read.
+fn measure(path: &Path) -> Option<Arc<[f32]>> {
+    // A decoder that panics on a damaged file must not take the others with it.
+    let rgb = std::panic::catch_unwind(|| read_upright(path).ok().map(|(image, _)| image.into_rgb8())).ok()??;
+    let (columns, rows) = GRID;
+    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+    let mut sums = vec![(0u64, 0u64); columns * rows];
+    for (y, line) in rgb.as_raw().chunks_exact(w.max(1) * 3).enumerate() {
+        let places = &mut sums[y * rows / h * columns..][..columns];
+        for (x, p) in line.as_chunks::<3>().0.iter().enumerate() {
+            let (sum, count) = &mut places[x * columns / w];
+            *sum += 299 * p[0] as u64 + 587 * p[1] as u64 + 114 * p[2] as u64;
+            *count += 1;
+        }
+    }
+    Some(sums.iter().map(|(sum, count)| *sum as f32 / (1000 * (*count).max(1)) as f32).collect())
+}
+
+/// By file name; None for one that cannot be read.
+pub type Levels = HashMap<String, Option<Arc<[f32]>>>;
+
+/// Measures pictures on several threads, handing each to `done` as it is ready.
+pub fn measure_all(
+    dir: &Path, files: &[String], stop: &(dyn Fn() -> bool + Sync),
+    done: &(dyn Fn(String, Option<Arc<[f32]>>) + Sync),
+) {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 6));
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(files.len()) {
+            scope.spawn(|| {
+                while !stop()
+                    && let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    done(file.clone(), measure(&dir.join(file)));
+                }
+            });
+        }
+    });
+}
+
+/// The gain for each frame, given its file.
+pub fn gains<'a>(files: impl Iterator<Item = &'a String>, levels: &Levels) -> Vec<f32> {
+    let levels: Vec<_> = files.map(|f| levels.get(f).and_then(|l| l.as_deref())).collect();
+    even::gains(&levels)
 }
 
 /// Turns a name into a folder or file name.

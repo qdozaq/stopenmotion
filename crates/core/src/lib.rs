@@ -1,5 +1,6 @@
 //! The project model and its maths. No UI, camera or video code lives here.
 
+pub mod even;
 pub mod guide;
 pub mod onion;
 pub mod overlay;

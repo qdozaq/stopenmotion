@@ -97,7 +97,7 @@ impl Timeline {
                     Slot::Frame(i) => {
                         painter.rect_filled(cell_rect, radius, Color32::BLACK);
                         if let Some(texture) =
-                            engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb).or_else(|| images.any(&p)))
+                            engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0).or_else(|| images.any(&p, 1.0)))
                         {
                             paint_thumb(&painter, &texture, cell_rect);
                         }

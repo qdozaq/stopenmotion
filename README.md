@@ -26,6 +26,7 @@ Real cameras work on macOS 14 or newer. On Linux and Windows only the simulated 
 - Arrow keys step, P plays, L returns to the camera. Settings lists the other keys.
 - Drag along the numbers to scrub. Drag a frame to move it. Shift-click to pick several. I and O set the range to play and export.
 - Onion skin: how many frames before and after, their opacity, and how fast it falls off.
+- Even brightness (E): smooths out the flicker that automatic exposure and changing light cause, when you play and export. Fades and cuts stay, and your pictures are never changed. It is off until you turn it on.
 - Motion paths (B): click to add points, drag to bend. Each mark is where the object should be in one picture; the spacing curve decides how it speeds up and slows down. The mark for the current frame is highlighted.
 - References: a video, pictures or a YouTube link over the picture. Drag to move, corners to scale, the knob to turn. Hold Alt to scale x and y separately. They are never exported.
 - You can also drop files on the window: pictures become frames, videos become references.

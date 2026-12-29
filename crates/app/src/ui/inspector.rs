@@ -3,7 +3,7 @@
 use super::theme::{self, ACCENT, WEAK, icon_button};
 use super::{Actions, section};
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
-use crate::engine::Engine;
+use crate::engine::{Engine, count};
 use eframe::egui::{
     self, Color32, CursorIcon, DragValue, Rect, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -11,7 +11,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use stopenmotion_core::guide::MAX_TICKS;
 use stopenmotion_core::pt::pt;
-use stopenmotion_core::{Easing, Guide, Overlay, Timing};
+use stopenmotion_core::{Easing, Guide, Overlay, Slot, Timing};
 
 const LABEL: f32 = 78.0;
 
@@ -20,6 +20,8 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         // Room for the scroll bar.
         ui.set_width(ui.available_width() - 8.0);
         onion(ui, engine, out);
+        ui.separator();
+        brightness(ui, engine, out);
         ui.separator();
         guides(ui, engine, out);
         ui.separator();
@@ -81,6 +83,34 @@ fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     });
     if o != engine.project.onion {
         out.push(Action::SetOnion { onion: o });
+    }
+}
+
+fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let mut on = engine.project.even_brightness;
+    if ui
+        .checkbox(&mut on, "Even out brightness")
+        .on_hover_text("Smooths out flicker when you play and export. Fades and cuts stay as they are. (E)")
+        .changed()
+    {
+        out.push(Action::SetEvenBrightness { on });
+    }
+    match (on, engine.measuring(), engine.slot()) {
+        (false, ..) => {}
+        (true, 0, Slot::Frame(i)) => {
+            let percent = ((engine.frame_gain(i) - 1.0) * 100.0).round() as i32;
+            ui.weak(match percent {
+                0 => "This frame is shown as it was taken.".to_owned(),
+                p if p > 0 => format!("This frame is shown {p}% brighter than it was taken."),
+                p => format!("This frame is shown {}% darker than it was taken.", -p),
+            });
+        }
+        (true, 0, Slot::Live) => {
+            ui.weak("Your pictures themselves are not changed.");
+        }
+        (true, n, _) => {
+            ui.weak(format!("Measuring {}…", count(n, "picture", "pictures")));
+        }
     }
 }
 
