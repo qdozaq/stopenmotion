@@ -29,6 +29,8 @@ pub struct Canvas {
     /// The last picture shown, to hold on to while the next one loads.
     held: Option<TextureHandle>,
     epoch: u64,
+    /// The angle that is shown.
+    view: u64,
 }
 
 /// What is being dragged, with how it was when the drag began.
@@ -68,6 +70,11 @@ impl Canvas {
         if self.epoch != engine.epoch {
             *self = Canvas { epoch: engine.epoch, ..Default::default() };
         }
+        if self.view != engine.project.view {
+            self.view = engine.project.view;
+            (self.drag, self.held) = (None, None);
+            self.draft.clear();
+        }
         if engine.tool != Tool::Pen {
             self.draft.clear();
         }
@@ -96,7 +103,7 @@ impl Canvas {
             paint_skins(&picture, view.rect, engine, images);
         }
         if engine.project.show_overlays && !engine.pictures_only() {
-            for overlay in engine.project.front_first().into_iter().rev().filter(|o| o.visible && !o.is_sound()) {
+            for overlay in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o)) {
                 paint_overlay(&picture, view, engine, images, overlay);
             }
         }
@@ -109,7 +116,7 @@ impl Canvas {
         let playing = engine.playing();
         let time = engine.project.time_of(engine.slot());
         if engine.project.show_guides && !engine.pictures_only() {
-            for guide in engine.project.guides.iter().filter(|g| g.visible) {
+            for guide in engine.project.guides.iter().filter(|g| g.visible && g.angle == engine.project.view) {
                 paint_guide(&painter, view, guide, time);
             }
         }
@@ -140,16 +147,21 @@ impl Canvas {
         let texture = match engine.slot() {
             Slot::Empty(time) => {
                 self.held = None;
-                let shows = |o: &Overlay| o.visible && !o.is_sound() && o.source_index(time, project.fps).is_some();
+                let shows = |o: &Overlay| laid_over(engine, o) && o.source_index(time, project.fps).is_some();
                 if !project.show_overlays || !project.overlays.iter().any(shows) {
                     let font = FontId::proportional(15.0);
                     painter.text(rect.center(), Align2::CENTER_CENTER, "No picture here yet", font, WEAK);
                 }
                 return true;
             }
-            Slot::Live => engine.live_frame().map(|f| images.live(&f)),
+            Slot::Live => engine.live_frame().map(|f| images.live(project.view, &f)),
             Slot::Frame(i) => {
-                let Some(path) = engine.frame_path(i) else { return false };
+                let Some(path) = engine.frame_path(i) else {
+                    let text = format!("No picture from {} in this frame", project.angle_name(project.view));
+                    painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), WEAK);
+                    self.held = None;
+                    return true;
+                };
                 let gain = engine.frame_gain(i);
                 let view = images.get(&path, Size::View, gain);
                 let best = if engine.playing() {
@@ -197,7 +209,7 @@ impl Canvas {
                 ui.label(RichText::new(detail).color(WEAK));
                 if retry && ui.button("Try again").clicked() {
                     out.push(Action::RefreshCameras);
-                    out.push(Action::SelectCamera { id: engine.camera.clone() });
+                    out.push(Action::SelectCamera { id: engine.camera().map(str::to_owned) });
                 }
             });
         });
@@ -211,7 +223,7 @@ impl Canvas {
                 paint_anchors(painter, view, &guide.anchors, current, false);
             }
             Selected::Overlay(id) if engine.project.show_overlays => {
-                let Some(overlay) = engine.project.overlay(id).filter(|o| o.visible && !o.is_sound()) else { return };
+                let Some(overlay) = engine.project.overlay(id).filter(|o| laid_over(engine, o)) else { return };
                 let corners = overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c));
                 let color = if overlay.locked { WEAK } else { ACCENT };
                 painter.add(Shape::closed_line(corners.to_vec(), Stroke::new(1.5, color)));
@@ -391,11 +403,16 @@ impl Canvas {
     }
 }
 
+/// Whether a reference is to be seen over the angle that is shown.
+fn laid_over(engine: &Engine, overlay: &Overlay) -> bool {
+    overlay.visible && !overlay.is_sound() && engine.project.shows(overlay)
+}
+
 /// What a press at `at` would take hold of.
 fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     let p = &engine.project;
     let here = view.to_canvas(at);
-    let editable = |g: &&Guide| p.show_guides && g.visible && !g.locked;
+    let editable = |g: &&Guide| p.show_guides && g.visible && !g.locked && g.angle == p.view;
     if let Selected::Guide(id) = engine.selected
         && let Some(guide) = p.guide(id).filter(editable)
     {
@@ -415,7 +432,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
             return Some(drag);
         }
     }
-    let usable = |o: &&Overlay| p.show_overlays && o.visible && !o.locked && !o.is_sound();
+    let usable = |o: &&Overlay| p.show_overlays && !o.locked && laid_over(engine, o);
     if let Selected::Overlay(id) = engine.selected
         && let Some(o) = p.overlay(id).filter(usable)
     {
@@ -528,7 +545,7 @@ fn toggle_corner(guide: &mut Guide, index: usize) {
 
 fn path_at(view: View, at: Pos2, engine: &Engine) -> Option<(&Guide, usize, f32)> {
     let p = &engine.project;
-    p.guides.iter().rev().filter(|g| p.show_guides && g.visible && !g.locked).find_map(|g| {
+    p.guides.iter().rev().filter(|g| p.show_guides && g.visible && !g.locked && g.angle == p.view).find_map(|g| {
         let (segment, t, distance) = g.path().nearest(view.to_canvas(at))?;
         (distance * view.rect.height() <= GRAB * 0.8).then_some((g, segment, t))
     })
@@ -573,7 +590,7 @@ fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Imag
 }
 
 /// The times that playback comes to next.
-fn upcoming(engine: &Engine, count: usize) -> impl Iterator<Item = usize> + use<> {
+pub fn upcoming(engine: &Engine, count: usize) -> impl Iterator<Item = usize> + use<> {
     let (first, last) = engine.project.play_span().unwrap_or((0, 0));
     let from = engine.project.time_of(engine.slot()).saturating_sub(first);
     (1..=count.min(last - first)).map(move |ahead| first + (from + ahead) % (last - first + 1))
@@ -669,6 +686,8 @@ fn caption(painter: &Painter, at: Pos2, text: &str) -> Rect {
 fn badge(painter: &Painter, area: Rect, engine: &Engine) {
     let n = engine.project.frames.len();
     let (text, dot) = match engine.slot() {
+        // The scene must not be touched before the camera is done.
+        _ if engine.exposing() => ("Taking the picture, keep still".to_owned(), Some(ACCENT)),
         Slot::Live if engine.live_frame().is_some() => (format!("Live, frame {}", engine.project.live_at + 1), Some(LIVE)),
         Slot::Live => (format!("Frame {}", engine.project.live_at + 1), None),
         Slot::Frame(i) => (format!("Frame {} of {n}", i + 1), None),

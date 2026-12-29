@@ -38,7 +38,8 @@ pub fn overlays_dir(dir: &Path) -> PathBuf {
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let json = serde_json::to_vec_pretty(project).map_err(io::Error::other)?;
+    let version = if project.angles.is_empty() { 1 } else { crate::project::VERSION };
+    let json = serde_json::to_vec_pretty(&Project { version, ..project.clone() }).map_err(io::Error::other)?;
     write_atomic(&dir.join(FILE), &json)
 }
 
@@ -76,13 +77,18 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     project.overlays.retain(|o| is_plain(&o.dir) && is_plain(&o.ext));
     project.sanitize();
     for i in (0..project.frames.len()).rev() {
-        if !is_plain(&project.frames[i].file) {
-            project.remove(i, i);
+        let frame = &mut project.frames[i];
+        frame.angles.retain(|_, file| is_plain(file));
+        if !is_plain(&frame.file) {
+            frame.file.clear();
+            if frame.angles.is_empty() {
+                project.remove(i, i);
+            }
         }
     }
     let frames = frames_dir(dir);
     let missing =
-        project.frames.iter().map(|f| &f.file).filter(|f| !frames.join(f).is_file()).cloned().collect();
+        project.frames.iter().flat_map(|f| f.pictures().into_values()).filter(|f| !frames.join(f).is_file()).collect();
     Ok(Loaded { project, missing })
 }
 

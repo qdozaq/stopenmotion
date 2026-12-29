@@ -32,6 +32,8 @@ pub const SOUND_UNITS: f64 = 100.0;
 pub struct Overlay {
     pub id: u64,
     pub kind: Kind,
+    /// The angle it is laid over. Means nothing for a sound.
+    pub angle: u64,
     pub name: String,
     /// File or URL it came from.
     pub source: String,
@@ -74,6 +76,7 @@ impl Default for Overlay {
         Overlay {
             id: 0,
             kind: Kind::Picture,
+            angle: 0,
             name: String::new(),
             source: String::new(),
             dir: String::new(),

@@ -1049,3 +1049,164 @@ fn youtube_link_becomes_an_overlay() {
     assert_eq!(overlay["count"], 45, "{}", state["notices"]);
     assert!(overlay["name"].as_str().unwrap().contains("zoo"));
 }
+
+#[test]
+fn a_dslr_gives_full_size_photos() {
+    let app = App::start();
+    app.act(json!({"type": "select_camera", "id": "sim-dslr"}));
+    let s = app.until("it runs", |s| s["camera"]["status"] == "running" && !s["camera"]["size"].is_null());
+    assert_eq!((&s["camera"]["takes_photos"], &s["camera"]["name"]), (&json!(true), &json!("Simulated DSLR")));
+    assert_eq!(s["project"]["width"], 1280);
+    app.input(json!([{"key": "Space"}, {"key": "Space"}, {"key": "Space"}]));
+    let s = app.until("three photos", |s| s["project"]["frames"].as_array().unwrap().len() == 3);
+    assert_eq!((&s["project"]["width"], &s["project"]["height"]), (&json!(3840), &json!(2160)));
+    let dir = PathBuf::from(s["dir"].as_str().unwrap()).join("frames");
+    let mut seen = Vec::new();
+    for frame in s["project"]["frames"].as_array().unwrap() {
+        let file = frame["file"].as_str().unwrap();
+        assert!(file.ends_with(".jpg"), "{file}");
+        assert_eq!(image::image_dimensions(dir.join(file)).unwrap(), (3840, 2160));
+        seen.push(std::fs::read(dir.join(file)).unwrap());
+    }
+    assert!(seen[0] != seen[1] && seen[1] != seen[2]);
+
+    // Closing the camera in the middle of a photo is no reason to hang or to count wrong.
+    app.http("POST", "/action?wait=0", &json!([{"type": "capture"}, {"type": "select_camera", "id": "sim"}]).to_string(), "");
+    let s = app.until("nothing pending", |s| s["captures_pending"] == 0 && s["camera"]["status"] == "running");
+    let n = s["project"]["frames"].as_array().unwrap().len();
+    assert!(n == 3 || n == 4);
+    let s = app.act(json!({"type": "capture"}));
+    assert_eq!(s["project"]["width"], 3840, "a smaller picture does not change the film");
+}
+
+#[test]
+fn network_cameras_are_remembered_and_their_passwords_kept_out_of_sight() {
+    let app = App::start();
+    assert!(app.fail(json!({"type": "add_network_camera", "address": "file:///etc/hosts"})).contains("rtsp://"));
+    app.input(json!([{"click": "Camera menu"}]));
+    app.input(json!([{"click": "Connect a camera or phone…"}, {"click": "Network"}, {"click": "Address"},
+        {"text": "http://ann:sesame@127.0.0.1:9/video"}]));
+    let s = app.input(json!([{"key": "Enter"}]));
+    assert_eq!(s["camera"]["name"], "127.0.0.1:9/video");
+    let s = app.until("it fails", |s| !s["camera"]["status"]["failed"].is_null());
+    assert!(s["camera"]["status"]["failed"].as_str().unwrap().contains("cannot be reached"));
+    assert!(!app.get("/events").to_string().contains("sesame"));
+    assert!(!app.get("/ui").to_string().contains("sesame"));
+    let s = app.act(json!({"type": "refresh_cameras"}));
+    let kinds: Vec<_> = s["camera"]["available"].as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
+    assert_eq!((kinds.iter().filter(|k| **k == "network").count(), *kinds.last().unwrap()), (1, "simulated"));
+
+    app.until("settings are saved", |s| s["settings"]["network_cameras"][0].is_string());
+    std::thread::sleep(Duration::from_millis(900));
+    let app = App::start_in(app.quit());
+    assert_eq!(app.state()["settings"]["network_cameras"].as_array().unwrap().len(), 1);
+    let s = app.act(json!({"type": "remove_network_camera", "address": "http://ann:sesame@127.0.0.1:9/video"}));
+    assert!(s["settings"]["network_cameras"].as_array().unwrap().is_empty());
+}
+
+/// Adds the simulated DSLR as a second angle. Returns its id.
+fn second_angle(app: &App) -> u64 {
+    let s = app.act(json!({"type": "add_angle", "camera": "sim-dslr", "name": "Above"}));
+    let id = s["project"]["view"].as_u64().unwrap();
+    app.until("both cameras run", |s| {
+        let angles = s["angles"].as_array().unwrap();
+        angles.len() == 2 && angles.iter().all(|a| a["camera"]["status"] == "running" && !a["camera"]["size"].is_null())
+    });
+    id
+}
+
+fn shots(s: &Value) -> &Vec<Value> {
+    s["project"]["frames"].as_array().unwrap()
+}
+
+#[test]
+fn one_press_takes_a_picture_from_every_angle() {
+    let app = App::start();
+    let above = second_angle(&app);
+    let key = above.to_string();
+    app.input(json!([{"key": "Space"}, {"key": "Space"}, {"key": "Space"}]));
+    let s = app.until("three frames", |s| shots(s).len() == 3 && s["captures_pending"] == 0);
+    let dir = PathBuf::from(s["dir"].as_str().unwrap()).join("frames");
+    let mut files = std::collections::BTreeSet::new();
+    for frame in shots(&s) {
+        let (front, above) = (frame["file"].as_str().unwrap(), frame["angles"][&key].as_str().unwrap());
+        assert_eq!(image::image_dimensions(dir.join(front)).unwrap(), (1280, 720));
+        assert_eq!(image::image_dimensions(dir.join(above)).unwrap(), (3840, 2160));
+        files.extend([front.to_owned(), above.to_owned()]);
+    }
+    assert_eq!(files.len(), 6);
+    assert_eq!((&s["project"]["width"], &s["project"]["angles"][0]["width"]), (&json!(1280), &json!(3840)));
+
+    // Editing frames keeps the angles together.
+    let before = shots(&s).clone();
+    let s = app.act(json!({"type": "move_frames", "from": 0, "to": 0, "pos": 3}));
+    assert_eq!(shots(&s)[2], before[0]);
+    app.act(json!({"type": "delete_frames", "from": 0, "to": 0}));
+    app.act(json!({"type": "undo"}));
+    let s = app.act(json!({"type": "undo"}));
+    assert_eq!(*shots(&s), before);
+
+    // The number keys and the tiles change the angle.
+    assert_eq!(app.input(json!([{"key": "1"}]))["camera"]["name"], "Simulated camera");
+    assert_eq!(app.input(json!([{"click": "Above"}]))["camera"]["name"], "Simulated DSLR");
+    assert!(app.fail(json!({"type": "select_camera", "id": "sim"})).contains("Angle 1 uses this camera already"));
+
+    // Each angle is exported at its own size.
+    let out = app.dir.path().join("out");
+    for (angle, size) in [(0, (1280, 720)), (above, (3840, 2160))] {
+        let out = out.join(angle.to_string());
+        app.act(json!({"type": "export", "format": "png", "out": out, "angle": angle}));
+        let first = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().path()).min().unwrap();
+        assert_eq!(image::image_dimensions(first).unwrap(), size);
+    }
+
+    // The film is as it was after opening it again, cameras included.
+    let app = App::start_in(app.quit());
+    let s = app.until("both cameras run", |s| s["angles"].as_array().unwrap().iter().all(|a| a["camera"]["status"] == "running"));
+    assert_eq!((shots(&s), &s["project"]["version"]), (&before, &json!(2)));
+    assert_eq!(s["angles"][1]["camera"]["name"], "Simulated DSLR");
+}
+
+#[test]
+fn no_angle_is_left_out_by_accident() {
+    let app = App::start();
+    let above = second_angle(&app);
+    let key = above.to_string();
+    app.act(json!({"type": "capture"}));
+    let s = app.until("a frame", |s| shots(s).len() == 1 && s["captures_pending"] == 0);
+    let first = shots(&s)[0].clone();
+
+    // One camera has trouble: nothing is taken, and it says which.
+    app.act(json!({"type": "simulate_camera_error", "message": "The camera was unplugged."}));
+    let why = app.fail(json!({"type": "capture"}));
+    assert!(why.contains("Above is not ready. The camera was unplugged."), "{why}");
+    assert_eq!(shots(&app.state()).len(), 1);
+
+    // Turned off on purpose, the others go on without it.
+    app.act(json!({"type": "select_camera", "id": null}));
+    app.act(json!({"type": "capture"}));
+    let s = app.until("another frame", |s| shots(s).len() == 2);
+    assert!(shots(&s)[1]["angles"].is_null());
+
+    // Taking a frame again keeps what the camera that is off had taken.
+    app.act(json!({"type": "retake_frame", "frame": 0}));
+    app.act(json!({"type": "capture"}));
+    let s = app.until("it is taken", |s| shots(s).len() == 2 && s["captures_pending"] == 0);
+    assert_eq!(shots(&s)[0]["angles"][&key], first["angles"][&key]);
+    assert_ne!(shots(&s)[0]["file"], first["file"]);
+
+    // Paths belong to the angle they were drawn over.
+    let s = app.act(json!({"type": "put_guide", "guide": {"anchors": [{"p": [0.2, 0.5]}, {"p": [1.5, 0.5]}]}}));
+    let path = s["project"]["guides"][0]["id"].clone();
+    assert_eq!(s["project"]["guides"][0]["angle"], above);
+    assert_eq!(app.act(json!({"type": "show_angle", "angle": 0}))["selected"], "none");
+    assert_eq!(app.act(json!({"type": "select", "item": {"guide": path}}))["project"]["view"], above);
+
+    // An angle can go and come back.
+    let s = app.act(json!({"type": "remove_angle", "angle": above}));
+    assert_eq!((s["angles"].as_array().unwrap().len(), s["project"]["guides"].as_array().unwrap().len()), (1, 0));
+    assert_eq!(shots(&s).len(), 2);
+    let s = app.act(json!({"type": "undo"}));
+    assert_eq!(shots(&s)[0]["angles"][&key], first["angles"][&key]);
+    assert!(app.fail(json!({"type": "remove_angle", "angle": 0})).contains("Only angles you have added"));
+}

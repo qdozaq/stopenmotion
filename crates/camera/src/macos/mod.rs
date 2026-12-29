@@ -25,7 +25,7 @@ use objc2_av_foundation::{
 use objc2_foundation::NSArray;
 
 use crate::shared::{Event, Shared};
-use crate::{CameraInfo, not_connected};
+use crate::{CameraInfo, Kind, not_connected};
 use capture::Capture;
 
 /// How often a running camera is checked for having gone away.
@@ -43,7 +43,7 @@ pub fn list() -> Vec<CameraInfo> {
     let describe = |device: Retained<AVCaptureDevice>| CameraInfo {
         id: unsafe { device.uniqueID() }.to_string(),
         name: unsafe { device.localizedName() }.to_string(),
-        simulated: false,
+        kind: if unsafe { device.isContinuityCamera() } { Kind::Continuity } else { Kind::Webcam },
     };
     autoreleasepool(|_| {
         guarded(|| devices().into_iter().map(describe).collect()).unwrap_or_default()
@@ -93,7 +93,7 @@ fn watch(
         let lost = match inbox.recv_timeout(CHECK_EVERY) {
             Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Ok(Event::Lost(reason)) => Some(reason),
-            Ok(Event::Permission(_)) | Err(RecvTimeoutError::Timeout) => None,
+            Ok(Event::Permission(_) | Event::Take(_)) | Err(RecvTimeoutError::Timeout) => None,
         };
         // Polled as well, because the unplugged notification needs a running main event loop.
         autoreleasepool(|_| {
@@ -198,7 +198,7 @@ fn reported_reason(inbox: &Receiver<Event>) -> Option<String> {
     loop {
         match inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Event::Lost(reason)) => return Some(reason),
-            Ok(Event::Permission(_)) => {}
+            Ok(Event::Permission(_) | Event::Take(_)) => {}
             Ok(Event::Stop) | Err(_) => return None,
         }
     }
@@ -255,7 +255,7 @@ fn wait_for_permission(events: &Sender<Event>, inbox: &Receiver<Event>) -> Resul
             Ok(Event::Permission(true)) => return Ok(true),
             Ok(Event::Permission(false)) => return Err(permission_denied()),
             Ok(Event::Stop) | Err(_) => return Ok(false),
-            Ok(Event::Lost(_)) => {}
+            Ok(Event::Lost(_) | Event::Take(_)) => {}
         }
     }
 }

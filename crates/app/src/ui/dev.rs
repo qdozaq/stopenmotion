@@ -114,6 +114,9 @@ fn simulate(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         open(Simulated { frames: 1000, camera: camera.clone(), ui: keep.clone(), ..Default::default() });
     }
     ui.separator();
+    if ui.button("Simulated DSLR").clicked() {
+        out.push(Action::SelectCamera { id: Some(stopenmotion_camera::SIM_DSLR_ID.into()) });
+    }
     if ui.button("Camera unplugged").clicked() {
         out.push(Action::SimulateCameraError { message: Some("The camera was unplugged".into()) });
     }

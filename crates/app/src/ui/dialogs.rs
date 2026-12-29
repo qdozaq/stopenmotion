@@ -1,6 +1,7 @@
 //! Dialogs: export, adding a reference, settings, rename; and the system's file pickers.
 
 use super::theme::{ACCENT, LIVE, WEAK, primary_button};
+use super::cameras::Connect;
 use super::inspector::{speech_download, speech_model};
 use super::{Actions, reveal};
 use crate::action::{Action, Dialog, UiState};
@@ -10,6 +11,7 @@ use crate::settings::home;
 use eframe::egui::{self, Align, Context, DragValue, Event, Id, Key, Layout, Modal, ModalResponse, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
+use stopenmotion_core::Project;
 use stopenmotion_media::{Format, find_tool};
 
 #[derive(Default)]
@@ -17,7 +19,9 @@ pub struct Dialogs {
     open: Option<Dialog>,
     export: Export,
     reference: Reference,
-    rename: Option<String>,
+    cameras: Connect,
+    /// The angle to rename, or None for the project, and the new name.
+    rename: Option<(Option<u64>, String)>,
     waiting_for_key: bool,
     /// Files dropped on the window, for the reference dialog about to open.
     offered: Vec<PathBuf>,
@@ -30,11 +34,13 @@ struct Export {
     /// First and last, counted from 1 as shown.
     range: [usize; 2],
     percent: u32,
+    /// None for all of them, a file each.
+    angle: Option<u64>,
 }
 
 impl Default for Export {
     fn default() -> Self {
-        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], percent: 100 }
+        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], percent: 100, angle: None }
     }
 }
 
@@ -74,8 +80,19 @@ impl Reference {
 }
 
 impl Export {
-    fn out(&self) -> PathBuf {
-        let name = files::safe_name(&self.name);
+    /// Where an angle goes, which is part of the name where there are several.
+    fn out(&self, project: &Project, angle: u64) -> PathBuf {
+        let mut name = self.name.clone();
+        if !project.angles.is_empty() {
+            name += &format!(" - {}", project.angle_name(angle));
+            // Angles can have the same name.
+            let same = project.angle_ids().take_while(|a| *a != angle).filter(|a| project.angle_name(*a) == project.angle_name(angle));
+            match same.count() {
+                0 => {}
+                n => name += &format!(" ({})", n + 1),
+            }
+        }
+        let name = files::safe_name(&name);
         if self.format.is_video() {
             self.folder.join(format!("{name}.{}", self.format.extension()))
         } else {
@@ -101,6 +118,7 @@ impl Dialogs {
             match open {
                 Some(Dialog::Export) => self.prepare_export(engine),
                 Some(Dialog::ImportOverlay) => self.reference = Reference::default(),
+                Some(Dialog::Cameras) => self.cameras = Connect::default(),
                 _ => {}
             }
         }
@@ -111,6 +129,7 @@ impl Dialogs {
                 match dialog {
                     Dialog::Export => self.export(ui, engine, headless, out),
                     Dialog::ImportOverlay => self.reference(ui, engine, headless, out),
+                    Dialog::Cameras => self.cameras.show(ui, engine, out),
                     Dialog::Settings => {
                         // Taller than the smallest window.
                         let most = ctx.content_rect().height() - 130.0;
@@ -135,6 +154,10 @@ impl Dialogs {
             e.folder = if movies.is_dir() { movies } else { home() };
         }
         e.name = engine.project.name.clone();
+        // Photos can be larger than most players and editors take as a video.
+        let sizes = engine.project.angle_ids().map(|a| engine.project.size_of(a));
+        let side = sizes.map(|(w, h)| w.max(h)).max().unwrap_or_default();
+        e.percent = [100, 75, 50, 25].into_iter().find(|p| side * p / 100 <= 4096).unwrap_or(25);
         let (a, b) = engine.project.play_range().unwrap_or((0, 0));
         e.range = [a + 1, b + 1];
     }
@@ -142,7 +165,16 @@ impl Dialogs {
     /// Returns true to close.
     fn export(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
         let e = &mut self.export;
-        let n = engine.project.frames.len();
+        let project = &engine.project;
+        let n = project.frames.len();
+        // It may have been removed since.
+        e.angle = e.angle.filter(|a| project.has_angle(*a));
+        let angles: Vec<u64> =
+            project.angle_ids().filter(|a| e.angle.unwrap_or(*a) == *a && project.has_pictures(*a)).collect();
+        let sized = |percent| match angles[..] {
+            [angle] => sized(project, angle, percent),
+            _ => format!("{percent}% of the size of each angle"),
+        };
         ui.heading("Export");
         ui.add_space(6.0);
         egui::Grid::new("export").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
@@ -158,6 +190,17 @@ impl Dialogs {
             }).response.accessible_name("Format");
             ui.end_row();
 
+            if !project.angles.is_empty() {
+                ui.label("Angle");
+                let name = |angle: Option<u64>| angle.map_or("All, each in its own file", |a| project.angle_name(a));
+                egui::ComboBox::from_id_salt("angle").width(270.0).selected_text(name(e.angle)).show_ui(ui, |ui| {
+                    for angle in std::iter::once(None).chain(project.angle_ids().map(Some)) {
+                        ui.selectable_value(&mut e.angle, angle, name(angle));
+                    }
+                }).response.accessible_name("Angle");
+                ui.end_row();
+            }
+
             ui.label("Frames");
             ui.horizontal(|ui| {
                 let [a, b] = &mut e.range;
@@ -171,9 +214,9 @@ impl Dialogs {
             ui.end_row();
 
             ui.label("Size");
-            egui::ComboBox::from_id_salt("size").width(270.0).selected_text(sized(engine, e.percent)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("size").width(270.0).selected_text(sized(e.percent)).show_ui(ui, |ui| {
                 for percent in [100, 75, 50, 25] {
-                    ui.selectable_value(&mut e.percent, percent, sized(engine, percent));
+                    ui.selectable_value(&mut e.percent, percent, sized(percent));
                 }
             }).response.accessible_name("Size");
             ui.end_row();
@@ -202,11 +245,13 @@ impl Dialogs {
         });
 
         let [a, b] = e.range;
-        let path = e.out();
+        let paths: Vec<PathBuf> = angles.iter().map(|a| e.out(project, *a)).collect();
         ui.add_space(4.0);
         let mut problem = None;
         if a > b {
             problem = Some("The first frame comes after the last".to_owned());
+        } else if angles.is_empty() {
+            problem = Some("There are no pictures from this angle yet".to_owned());
         } else if e.format.is_video() && find_tool("ffmpeg").is_none() {
             problem = Some("Videos need ffmpeg. Install it with: brew install ffmpeg".to_owned());
         }
@@ -216,17 +261,32 @@ impl Dialogs {
             let frames = b - a + 1;
             let length = frames as f64 / engine.project.fps;
             ui.weak(format!("{} at {} fps, {length:.2} seconds", count(frames, "frame", "frames"), engine.project.fps));
-            if path.exists() {
-                ui.colored_label(ACCENT, "This file exists and will be replaced");
-            } else if !e.format.is_video() {
-                ui.weak(format!("Into a new folder, {}", path.file_name().unwrap_or_default().to_string_lossy()));
+            let there = paths.iter().filter(|p| p.exists()).count();
+            let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if there > 0 {
+                let text = if paths.len() > 1 { "Files with these names exist and will be replaced" } else { "This file exists and will be replaced" };
+                ui.colored_label(ACCENT, text);
+            } else if !e.format.is_video() || !project.angles.is_empty() {
+                let into = if e.format.is_video() { "As" } else { "Into a new folder," };
+                let into = if !e.format.is_video() && paths.len() > 1 { "Into new folders:" } else { into };
+                ui.weak(format!("{into} {}", paths.iter().map(name).collect::<Vec<_>>().join(", ")));
+            }
+            let gap = |i: usize| angles.iter().any(|a| project.frames[i].picture(*a).is_none());
+            let gaps = (a - 1..b).filter(|i| gap(*i)).count();
+            if gaps > 0 {
+                let missing = count(gaps, "frame lacks", "frames lack");
+                ui.weak(format!("{missing} an angle. The picture before stays up there, so that all angles stay in step."));
             }
         }
         let go = buttons(ui, "Export", problem.is_none());
         if go == Some(true) {
             let scale = |side: u32| ((side * e.percent + 50) / 100).max(16);
-            let size = (e.percent != 100).then(|| [scale(engine.project.width), scale(engine.project.height)]);
-            out.push(Action::Export { format: e.format, out: path, range: Some([a - 1, b - 1]), size });
+            for (angle, path) in angles.into_iter().zip(paths) {
+                let (width, height) = project.size_of(angle);
+                let size = (e.percent != 100).then(|| [scale(width), scale(height)]);
+                let range = Some([a - 1, b - 1]);
+                out.push(Action::Export { format: e.format, out: path, range, size, angle: Some(angle) });
+            }
         }
         go.is_some()
     }
@@ -361,6 +421,7 @@ impl Dialogs {
                 ("Delete", "Delete what is selected"),
                 (&format!("{command}Z"), "Undo"),
                 (&format!("{command}D"), "Duplicate frame"),
+                ("1 to 9", "Show an angle"),
             ];
             for pair in keys.chunks(2) {
                 for (key, what) in pair {
@@ -419,18 +480,25 @@ impl Dialogs {
     // ---- Rename ----
 
     pub fn rename(&mut self, name: &str) {
-        self.rename = Some(name.to_owned());
+        self.rename = Some((None, name.to_owned()));
+    }
+    pub fn rename_angle(&mut self, angle: u64, name: &str) {
+        self.rename = Some((Some(angle), name.to_owned()));
     }
     pub fn renaming(&self) -> bool {
         self.rename.is_some()
     }
 
     fn show_rename(&mut self, ctx: &Context, out: &mut Actions) {
-        let Some(name) = &mut self.rename else { return };
+        let Some((angle, name)) = &mut self.rename else { return };
+        let (title, label) = match angle {
+            Some(_) => ("Rename angle", "Angle name"),
+            None => ("Rename project", "Project name"),
+        };
         let shown = modal(ctx, "rename", |ui| {
             ui.set_width(320.0);
-            ui.heading("Rename project");
-            let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).accessible_name("Project name");
+            ui.heading(title);
+            let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).accessible_name(label);
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !name.trim().is_empty();
             if !field.has_focus() && !entered {
                 field.request_focus();
@@ -438,7 +506,10 @@ impl Dialogs {
             if entered { Some(true) } else { buttons(ui, "Rename", !name.trim().is_empty()) }
         });
         match shown.inner {
-            Some(true) => out.push(Action::Rename { name: name.clone() }),
+            Some(true) => out.push(match angle {
+                Some(angle) => Action::RenameAngle { angle: *angle, name: name.clone() },
+                None => Action::Rename { name: name.clone() },
+            }),
             None if !shown.should_close() => return,
             _ => {}
         }
@@ -489,7 +560,7 @@ fn buttons(ui: &mut Ui, go: &str, enabled: bool) -> Option<bool> {
     })
 }
 
-fn button_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn button_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(10.0);
     let size = vec2(ui.available_width(), 30.0);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add).inner
@@ -512,9 +583,10 @@ fn describe(format: Format) -> &'static str {
     }
 }
 
-fn sized(engine: &Engine, percent: u32) -> String {
+fn sized(project: &Project, angle: u64, percent: u32) -> String {
     let side = |v: u32| (v * percent + 50) / 100;
-    format!("{} × {} ({percent}%)", side(engine.project.width), side(engine.project.height))
+    let (width, height) = project.size_of(angle);
+    format!("{} × {} ({percent}%)", side(width), side(height))
 }
 
 fn short(path: &std::path::Path) -> String {

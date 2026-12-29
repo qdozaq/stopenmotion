@@ -1,5 +1,7 @@
 //! The interface. Parts of it read the engine and push [`Action`]s; those run once drawing is done.
 
+mod angles;
+mod cameras;
 mod canvas;
 mod clips;
 mod dev;
@@ -18,6 +20,7 @@ use eframe::egui::{self, Align, Button, Event, Frame, Key, Layout, Margin, Modif
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
 use std::sync::Arc;
+use stopenmotion_camera::{CameraInfo, Kind};
 use stopenmotion_core::{Onion, Slot};
 use theme::{ACCENT, LIVE, WEAK, icon_button};
 
@@ -31,6 +34,7 @@ pub struct App {
     control: Option<Control>,
     headless: bool,
     canvas: canvas::Canvas,
+    angles: angles::Angles,
     timeline: timeline::Timeline,
     dialogs: dialogs::Dialogs,
     dev: dev::DevTools,
@@ -52,6 +56,7 @@ impl App {
             control,
             headless,
             canvas: Default::default(),
+            angles: Default::default(),
             timeline: Default::default(),
             dialogs: Default::default(),
             dev: Default::default(),
@@ -106,6 +111,13 @@ impl App {
         if self.engine.ui.inspector {
             Panel::right("inspector").frame(panel).exact_size(294.0).show(ui, |ui| {
                 inspector::show(ui, &self.engine, &mut out);
+            });
+        }
+        if !self.engine.project.angles.is_empty() {
+            Panel::left("angles").frame(panel).exact_size(angles::WIDTH).resizable(false).show(ui, |ui| {
+                if let Some(angle) = self.angles.show(ui, &self.engine, &mut self.images, &mut out) {
+                    self.dialogs.rename_angle(angle, self.engine.project.angle_name(angle));
+                }
             });
         }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BACKDROP)).show(ui, |ui| {
@@ -336,6 +348,10 @@ impl App {
             Key::ArrowRight => out.push(Action::Step { by: if modifiers.shift { 10 } else { 1 } }),
             Key::Home => out.push(Action::Goto { pos: 0 }),
             Key::End => out.push(Action::Goto { pos: project.frames.len() }),
+            Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9 => {
+                let number = key as usize - Key::Num1 as usize;
+                out.extend(project.angle_ids().nth(number).map(|angle| Action::ShowAngle { angle }));
+            }
             Key::P | Key::Enter if !repeat => out.push(Action::TogglePlay),
             Key::L if !repeat => out.push(Action::GotoLive),
             Key::S if !repeat => {
@@ -436,22 +452,24 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
 }
 
 fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    let on = engine.camera.is_some();
+    let on = engine.camera().is_some();
     let symbol = if on { icon::VIDEO_CAMERA } else { icon::VIDEO_CAMERA_SLASH };
     let menu = ui.menu_button(format!("{symbol}  {}", shorten(engine.camera_name(), 22)), |ui| {
-        ui.set_min_width(220.0);
+        ui.set_min_width(240.0);
         for camera in &engine.cameras {
-            let chosen = engine.camera.as_ref() == Some(&camera.id);
-            if ui.add(Button::selectable(chosen, &camera.name)).clicked() {
+            let chosen = engine.camera() == Some(&camera.id);
+            let (text, free) = camera_line(engine, camera);
+            if ui.add_enabled(free, Button::selectable(chosen, text)).accessible_name(&camera.name).clicked() {
                 out.push(Action::SelectCamera { id: Some(camera.id.clone()) });
             }
         }
-        if ui.add(Button::selectable(!on, "No camera")).clicked() {
+        if ui.add(Button::selectable(!on, format!("{}  No camera", icon::VIDEO_CAMERA_SLASH))).accessible_name("No camera").clicked() {
             out.push(Action::SelectCamera { id: None });
         }
         ui.separator();
-        if ui.button("Look for cameras again").clicked() {
-            out.push(Action::RefreshCameras);
+        ui.menu_button("Film from another angle too", |ui| angles::add_menu(ui, engine, out));
+        if ui.button("Connect a camera or phone…").clicked() {
+            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Cameras), ..engine.ui.clone() } });
         }
     });
     // Look for newly plugged in ones whenever the menu opens.
@@ -460,7 +478,29 @@ fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     }
     menu.response.accessible_name("Camera menu");
     if let Some(frame) = engine.live_frame() {
-        ui.label(RichText::new(format!("{} × {}", frame.width, frame.height)).color(WEAK).small());
+        let label = ui.label(RichText::new(format!("{} × {}", frame.width, frame.height)).color(WEAK).small());
+        if engine.takes_photos() {
+            label.on_hover_text("The size of the live view. Pictures are taken at the camera's full size.");
+        }
+    }
+}
+
+/// A camera in a list, and whether it can be chosen for the angle that is shown.
+fn camera_line(engine: &Engine, camera: &CameraInfo) -> (String, bool) {
+    let text = format!("{}  {}", camera_icon(camera.kind), shorten(&camera.name, 40));
+    match engine.angle_with(&camera.id).filter(|user| *user != engine.project.view) {
+        Some(user) => (format!("{text}  ({})", shorten(engine.project.angle_name(user), 18)), false),
+        None => (text, true),
+    }
+}
+
+fn camera_icon(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Webcam => icon::WEBCAM,
+        Kind::Continuity | Kind::Phone => icon::DEVICE_MOBILE_CAMERA,
+        Kind::Dslr => icon::CAMERA,
+        Kind::Network => icon::BROADCAST,
+        Kind::Simulated => icon::FLASK,
     }
 }
 

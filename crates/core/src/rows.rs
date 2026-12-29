@@ -200,7 +200,7 @@ impl Project {
     }
 
     /// Leaves no row empty.
-    fn close_rows(&mut self) {
+    pub(crate) fn close_rows(&mut self) {
         let mut used: Vec<usize> = self.overlays.iter().map(|o| o.row).collect();
         used.sort_unstable();
         used.dedup();

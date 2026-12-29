@@ -4,6 +4,7 @@
 //! one copy plus the small clock hand, which keeps debug builds fast.
 
 use std::f32::consts::{PI, TAU};
+use std::io::Cursor;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,9 @@ const TABLE_TOP: usize = 420;
 const BALL_RADIUS: f32 = 62.0;
 /// Where the ball touches the table.
 const GROUND: f32 = 590.0;
+/// How long the simulated DSLR takes for a photo, and how much larger that is than its live view.
+const PHOTO_TIME: Duration = Duration::from_millis(400);
+const PHOTO_SCALE: u32 = 3;
 const LEFT_END: u64 = 140;
 const TRAVEL: u64 = 1000;
 const STRIDE: u64 = 26;
@@ -51,9 +55,28 @@ pub fn run(shared: &Shared, inbox: &Receiver<Event>) {
         next = (next + FRAME_PERIOD).max(Instant::now());
         match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Err(RecvTimeoutError::Timeout) => {}
+            Ok(Event::Take(taken)) => {
+                // Like a real one, it shows nothing new meanwhile.
+                std::thread::sleep(PHOTO_TIME);
+                taken.done(Ok(photo(shared.step())));
+                shared.advance_step();
+            }
             _ => return,
         }
     }
+}
+
+/// The scene as a JPEG, larger than it is on screen.
+pub fn photo(step: u64) -> Vec<u8> {
+    let scene = draw_scene(&draw_background(), step);
+    let (width, height) = (WIDTH as u32 * PHOTO_SCALE, HEIGHT as u32 * PHOTO_SCALE);
+    let picture = image::RgbImage::from_fn(width, height, |x, y| {
+        let at = ((y / PHOTO_SCALE) as usize * WIDTH + (x / PHOTO_SCALE) as usize) * 4;
+        image::Rgb([scene[at], scene[at + 1], scene[at + 2]])
+    });
+    let mut jpeg = Cursor::new(Vec::new());
+    picture.write_to(&mut jpeg, image::ImageFormat::Jpeg).expect("memory takes any picture");
+    jpeg.into_inner()
 }
 
 /// Ball centre and roll angle, a function of the step alone.

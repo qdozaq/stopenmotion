@@ -110,6 +110,10 @@ impl Timeline {
                     }
                     Slot::Frame(i) => {
                         painter.rect_filled(cell_rect, radius, Color32::BLACK);
+                        if engine.frame_path(i).is_none() && cell > 20.0 {
+                            let font = FontId::proportional(14.0);
+                            painter.text(cell_rect.center(), Align2::CENTER_CENTER, icon::CAMERA_SLASH, font, WEAK);
+                        }
                         if let Some(texture) =
                             engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0).or_else(|| images.any(&p, 1.0)))
                         {
@@ -424,8 +428,11 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let text = RichText::new(format!("{}  Take picture", icon::CAMERA)).color(Color32::WHITE).strong();
         let button = egui::Button::new(text).fill(Color32::from_rgb(196, 48, 40)).min_size(vec2(112.0, 34.0));
         if ui
-            .add_enabled(engine.live_frame().is_some(), button)
-            .on_hover_text(format!("{} key", engine.settings.capture_key))
+            .add_enabled(engine.can_capture(), button)
+            .on_hover_text(match project.angles.len() {
+                0 => format!("{} key", engine.settings.capture_key),
+                _ => format!("With every camera at once. {} key", engine.settings.capture_key),
+            })
             .accessible_name("Take picture")
             .clicked()
         {

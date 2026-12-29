@@ -96,6 +96,27 @@ pub fn save_capture(dir: &Path, width: u32, height: u32, rgba: &[u8]) -> io::Res
     write_claimed(dir, "png", |file| write_png(file, width, height, &rgb))
 }
 
+/// Saves a photo exactly as the camera made it, except one that is marked as turned, as not every
+/// program looks at that mark. Returns the file name and size.
+pub fn save_photo(dir: &Path, jpeg: &[u8]) -> Result<(String, (u32, u32)), String> {
+    let mut decoder = ImageReader::with_format(io::Cursor::new(jpeg), image::ImageFormat::Jpeg)
+        .into_decoder()
+        .map_err(|e| format!("The camera sent a damaged picture ({e}). Take it again."))?;
+    let turned = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut size = decoder.dimensions();
+    let saved = if turned == Orientation::NoTransforms {
+        write_claimed(dir, "jpg", |file| file.write_all(jpeg))
+    } else {
+        let mut image = DynamicImage::from_decoder(decoder)
+            .map_err(|e| format!("The camera sent a damaged picture ({e}). Take it again."))?;
+        image.apply_orientation(turned);
+        let rgb = image.into_rgb8();
+        size = rgb.dimensions();
+        write_claimed(dir, "png", |file| write_png(file, size.0, size.1, &rgb))
+    };
+    saved.map(|name| (name, size)).map_err(|e| format!("The picture could not be saved: {e}"))
+}
+
 pub fn write_png(out: impl Write, width: u32, height: u32, rgb: &[u8]) -> io::Result<()> {
     let mut encoder = png::Encoder::new(BufWriter::new(out), width, height);
     encoder.set_color(png::ColorType::Rgb);

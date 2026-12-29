@@ -1,6 +1,9 @@
 //! The app without its interface: owns the project, camera, jobs and history, and carries out
 //! [`Action`]s. Lives on one thread; slow work goes to workers that report back in [`Engine::tick`].
 
+mod filming;
+
+use filming::{Eye, Picture, Place, Saved, Shot, start_saver};
 use crate::action::{Action, Selected, Simulated, Tool, UiState};
 use crate::files;
 use crate::log::{EventLog, Level};
@@ -8,16 +11,16 @@ use crate::settings::{Places, Settings};
 use crate::sim;
 use crate::sound::{self, Sound, Word, Words};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
-use stopenmotion_camera::{self as camera, CameraInfo, Status, Stream};
+use stopenmotion_camera::{self as camera, CameraInfo, Cameras, Invitation, Status, Stream, Taken};
 use stopenmotion_core::project::{MAX_FPS, MIN_FPS, sanitize_guide, sanitize_overlay};
 use stopenmotion_core::overlay::SOUND_UNITS;
-use stopenmotion_core::{Frame, Guide, Kind, Overlay, Project, Slot, pt::pt, store};
+use stopenmotion_core::{Angle, Frame, Guide, Kind, Overlay, Pictures, Project, Slot, pt::pt, store};
 use stopenmotion_media::{self as media, ExportSpec, Progress, Trim};
 use stopenmotion_sound::{Clip, Player, Playing};
 use stopenmotion_speech as speech;
@@ -32,6 +35,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(600);
 const SOUND_LEAD: Duration = Duration::from_millis(130);
 /// How long a picture may wait for the camera to deliver.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often to look for cameras that were plugged in or came back.
+const LOOK_AGAIN: Duration = Duration::from_secs(3);
 /// Overlay clips are only looked at, so this is plenty and keeps them quick to load.
 const OVERLAY_SIDE: u32 = 1280;
 
@@ -48,6 +53,8 @@ pub struct Options {
 #[derive(Clone, PartialEq)]
 struct Edit {
     size: (u32, u32),
+    first_angle: String,
+    angles: Vec<Angle>,
     fps: f64,
     frames: Vec<Frame>,
     live_at: usize,
@@ -61,6 +68,13 @@ struct Playback {
     from: usize,
     /// Go back to the camera afterwards.
     was_live: bool,
+}
+
+struct Retake {
+    /// Where pictures go after that.
+    live_at: usize,
+    /// What the frame had.
+    pictures: Pictures,
 }
 
 pub struct Job {
@@ -84,7 +98,8 @@ pub struct Notice {
 }
 
 enum Done {
-    Frames(files::Imported),
+    /// For this angle.
+    Frames(files::Imported, u64),
     /// And whether to look for words in it.
     Overlay(Box<Overlay>, bool),
     Exported(PathBuf),
@@ -96,7 +111,7 @@ enum Done {
 
 enum Message {
     Cameras(Vec<CameraInfo>),
-    Captured { epoch: u64, result: Result<String, String> },
+    Captured { place: Place, result: Saved },
     Job { id: u64, result: Result<Done, String> },
     Measured { run: u64, file: String, level: Option<Arc<[f32]>> },
     Sound { epoch: u64, dir: String, sound: Result<Sound, String> },
@@ -145,12 +160,6 @@ impl Evening {
     }
 }
 
-struct ToSave {
-    epoch: u64,
-    dir: PathBuf,
-    frame: Arc<camera::Frame>,
-}
-
 pub struct Engine {
     pub project: Project,
     /// The project's folder. It may not exist yet: an empty new project leaves no trace.
@@ -174,20 +183,22 @@ pub struct Engine {
     pub jobs: Vec<Job>,
 
     pub cameras: Vec<CameraInfo>,
-    pub camera: Option<String>,
+    /// To open first, once it is known which there are.
+    first_camera: Option<String>,
+    /// By angle.
+    eyes: BTreeMap<u64, Eye>,
+    shots: VecDeque<Shot>,
     pub shutter_at: Option<Instant>,
-    stream: Option<Stream>,
-    camera_error: Option<String>,
-    camera_status: Option<Status>,
+    opener: Arc<Cameras>,
+    /// Phones that are or were connected.
+    phones: Vec<CameraInfo>,
+    looked_at: Instant,
+    /// Whether the user asked for the look for cameras that is going on.
+    asked_to_look: bool,
     camera_chosen: bool,
     listing: bool,
-    wanted: usize,
-    wanted_since: Instant,
-    saving: usize,
-    last_seq: u64,
-
-    /// While one frame is being taken again: where pictures go after that.
-    live_after_retake: Option<usize>,
+    /// While one frame is being taken again.
+    retake: Option<Retake>,
     evening: Evening,
     /// By folder. None while it loads or if it cannot be.
     sounds: HashMap<String, Option<Arc<Sound>>>,
@@ -209,7 +220,7 @@ pub struct Engine {
     wake: Wake,
     tx: Sender<Message>,
     rx: Receiver<Message>,
-    to_save: Sender<ToSave>,
+    to_save: Sender<(Place, Picture)>,
 }
 
 impl Engine {
@@ -237,18 +248,17 @@ impl Engine {
             notices: Vec::new(),
             jobs: Vec::new(),
             cameras: Vec::new(),
-            camera: camera.or_else(|| settings.camera.clone()),
+            first_camera: camera.or_else(|| settings.camera.clone()),
+            eyes: BTreeMap::new(),
+            shots: VecDeque::new(),
             shutter_at: None,
-            stream: None,
-            camera_error: None,
-            camera_status: None,
+            opener: Arc::default(),
+            phones: Vec::new(),
+            looked_at: Instant::now(),
+            asked_to_look: false,
             camera_chosen: false,
             listing: false,
-            wanted: 0,
-            wanted_since: Instant::now(),
-            saving: 0,
-            last_seq: 0,
-            live_after_retake: None,
+            retake: None,
             evening: Evening::default(),
             sounds: HashMap::new(),
             loading_sounds: 0,
@@ -276,6 +286,7 @@ impl Engine {
         if let Some(path) = open.or(last) {
             let _ = engine.dispatch(Action::OpenProject { path });
         }
+        engine.asked_to_look = true;
         engine.list_cameras();
         engine
     }
@@ -303,7 +314,16 @@ impl Engine {
         !self.redo.is_empty()
     }
     pub fn frame_path(&self, index: usize) -> Option<PathBuf> {
-        Some(store::frames_dir(&self.dir).join(&self.project.frames.get(index)?.file))
+        self.frame_path_of(index, self.project.view)
+    }
+    /// The picture of a frame from an angle. While playing, gaps are filled as in an export.
+    pub fn frame_path_of(&self, index: usize, angle: u64) -> Option<PathBuf> {
+        let file = if self.playing() {
+            self.project.film_at(index, angle)
+        } else {
+            self.project.frames.get(index)?.picture(angle)
+        };
+        Some(store::frames_dir(&self.dir).join(file?))
     }
     /// What to multiply a frame's pixel values by when showing it.
     pub fn frame_gain(&self, index: usize) -> f32 {
@@ -327,30 +347,13 @@ impl Engine {
     pub fn overlay_path(&self, overlay: &Overlay, index: usize) -> PathBuf {
         store::overlays_dir(&self.dir).join(overlay.file(index))
     }
-    pub fn live_frame(&self) -> Option<Arc<camera::Frame>> {
-        match self.camera_status() {
-            Some(Status::Failed(_)) => None,
-            _ => self.stream.as_ref()?.latest(),
-        }
-    }
-    /// None when the camera is off.
-    pub fn camera_status(&self) -> Option<Status> {
-        self.stream.as_ref().map(|s| match &self.camera_error {
-            Some(message) => Status::Failed(message.clone()),
-            None => s.status(),
-        })
-    }
-    pub fn camera_name(&self) -> &str {
-        let id = self.camera.as_deref();
-        self.cameras.iter().find(|c| Some(c.id.as_str()) == id).map_or("No camera", |c| &c.name)
-    }
-    /// Pictures asked for but not yet in the timeline.
-    pub fn captures_pending(&self) -> usize {
-        self.wanted + self.saving
+    /// How phones can connect; None when they are not being waited for.
+    pub fn invitation(&self) -> Option<Invitation> {
+        self.opener.invitation()
     }
     /// True when nothing is going on in the background.
     pub fn idle(&self) -> bool {
-        self.jobs.is_empty() && self.captures_pending() == 0 && !self.listing && self.measuring() == 0 && !self.loading_sound()
+        self.jobs.is_empty() && self.captures_pending() == 0 && !self.asked_to_look && self.measuring() == 0 && !self.loading_sound()
     }
     /// How long until playback shows its next frame.
     pub fn next_frame_in(&self) -> Option<Duration> {
@@ -360,12 +363,10 @@ impl Engine {
     }
 
     pub fn state(&self) -> Value {
-        let status = match self.camera_status() {
-            None => json!("off"),
-            Some(Status::Starting) => json!("starting"),
-            Some(Status::Running) => json!("running"),
-            Some(Status::Failed(e)) => json!({ "failed": e }),
-        };
+        let mut camera = self.camera_state(self.project.view);
+        camera["available"] = self.cameras.iter().map(|c| json!({
+            "id": c.id, "name": c.name, "kind": format!("{:?}", c.kind).to_lowercase(),
+        })).collect();
         json!({
             "dir": self.dir,
             "project": self.project,
@@ -376,12 +377,13 @@ impl Engine {
             "selected": self.selected,
             "tool": self.tool,
             "ui": self.ui,
-            "camera": {
-                "id": self.camera,
-                "name": self.camera_name(),
-                "status": status,
-                "size": self.live_frame().map(|f| [f.width, f.height]),
-                "available": self.cameras.iter().map(|c| json!({ "id": c.id, "name": c.name })).collect::<Vec<_>>(),
+            "camera": camera,
+            "angles": self.cameras_state(),
+            "phones": match self.invitation() {
+                None => json!("not invited"),
+                Some(Invitation::Starting) => json!("starting"),
+                Some(Invitation::Failed(why)) => json!({ "failed": why }),
+                Some(Invitation::Ready { url, warns, note }) => json!({ "url": url, "warns": warns, "note": note }),
             },
             "brightness_gains": self.project.even_brightness.then(|| {
                 (0..self.project.frames.len()).map(|i| self.frame_gain(i)).collect::<Vec<_>>()
@@ -412,6 +414,14 @@ impl Engine {
         let name = action.name();
         if let Some(fields) = data.as_object_mut() {
             fields.remove("type");
+            // Addresses of cameras can contain a password.
+            for key in ["id", "address"] {
+                if let Some(value) = fields.get_mut(key)
+                    && let Some(address) = value.as_str().filter(|v| v.contains("://"))
+                {
+                    *value = json!(camera::without_password(address));
+                }
+            }
         }
         let data = if data.as_object().is_some_and(|o| o.is_empty()) { Value::Null } else { data };
         self.log.add(Level::Info, "action", &name, data);
@@ -425,12 +435,54 @@ impl Engine {
 
     fn apply(&mut self, action: Action) -> Outcome {
         match action {
-            Action::RefreshCameras => self.list_cameras(),
-            Action::SelectCamera { id } => {
-                self.settings.camera = Some(id.clone().unwrap_or_else(|| "none".into()));
+            Action::RefreshCameras => {
+                self.asked_to_look = true;
+                self.list_cameras();
+            }
+            Action::InvitePhones { on } => {
+                if on {
+                    self.opener.invite(self.wake.clone());
+                } else {
+                    self.opener.stop_inviting();
+                    let phones: Vec<_> = std::mem::take(&mut self.phones).into_iter().map(|p| p.id).collect();
+                    self.let_go(&phones);
+                }
+            }
+            Action::AddNetworkCamera { address } => {
+                let camera = camera::network_camera(&address)?;
+                let id = camera.id.clone();
+                if !self.settings.network_cameras.contains(&id) {
+                    self.settings.network_cameras.push(id.clone());
+                    self.cameras.push(camera);
+                }
+                return self.dispatch(Action::SelectCamera { id: Some(id) });
+            }
+            Action::RemoveNetworkCamera { address } => {
+                self.settings.network_cameras.retain(|a| *a != address);
                 self.settings_dirty = Some(Instant::now());
-                self.camera = id.filter(|id| id != "none");
-                self.open_camera();
+                self.let_go(&[address]);
+            }
+            Action::SelectCamera { id } => return self.choose_camera(self.project.view, id),
+            Action::AddAngle { camera, name } => return self.add_angle(camera, name),
+            Action::ShowAngle { angle } => return self.show_angle(angle),
+            Action::RenameAngle { angle, name } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() || !self.project.has_angle(angle) {
+                    return Err("An angle needs a name".into());
+                }
+                self.edit("rename angle");
+                match self.project.angles.iter_mut().find(|a| a.id == angle) {
+                    Some(a) => a.name = name,
+                    None => self.project.first_angle = name,
+                }
+            }
+            Action::RemoveAngle { angle } => {
+                if angle == 0 || !self.project.has_angle(angle) {
+                    return Err("Only angles you have added can be removed".into());
+                }
+                self.edit("remove angle");
+                self.project.remove_angle(angle);
+                self.angle_changed();
             }
             Action::Capture => return self.capture(),
 
@@ -498,9 +550,8 @@ impl Engine {
             Action::DuplicateFrames { from, to } => {
                 self.check_frames(from, to)?;
                 self.edit("duplicate");
-                let copies: Vec<String> =
-                    self.project.frames[from..=to].iter().map(|f| f.file.clone()).collect();
-                let n = self.project.insert(to + 1, copies);
+                let copies: Vec<Pictures> = self.project.frames[from..=to].iter().map(|f| f.pictures()).collect();
+                let n = self.project.insert_shots(to + 1, copies);
                 self.picked = None;
                 self.pos = self.project.pos_of(Slot::Frame(to + n));
             }
@@ -515,8 +566,11 @@ impl Engine {
             Action::RetakeFrame { frame } => {
                 self.check_frames(frame, frame)?;
                 self.edit("retake");
-                // Taking the frame out and putting one in cancel out, so this still holds then.
-                self.live_after_retake = Some(self.project.live_at);
+                self.retake = Some(Retake {
+                    // Taking the frame out and putting one in cancel out, so this still holds then.
+                    live_at: self.project.live_at,
+                    pictures: self.project.frames[frame].pictures(),
+                });
                 self.project.remove(frame, frame);
                 self.project.live_at = frame;
                 self.pos = frame;
@@ -524,7 +578,7 @@ impl Engine {
             }
             Action::SetLivePosition { at } => {
                 self.edit("live");
-                self.live_after_retake = None;
+                self.retake = None;
                 self.project.live_at = at.min(self.project.frames.len());
                 self.pos = self.project.live_at;
                 self.picked = None;
@@ -533,8 +587,9 @@ impl Engine {
                 self.check_not_copying()?;
                 let paths: Vec<PathBuf> = paths.iter().map(|p| files::expand(p)).collect();
                 let dir = store::frames_dir(&self.make_dir()?);
+                let angle = self.project.view;
                 self.start_job("Importing pictures", false, move |progress| {
-                    files::import_images(&paths, &dir, progress).map(Done::Frames)
+                    files::import_images(&paths, &dir, progress).map(|done| Done::Frames(done, angle))
                 });
             }
 
@@ -556,6 +611,7 @@ impl Engine {
                 if guide.id == 0 {
                     self.edit("new guide");
                     guide.id = self.project.new_id();
+                    guide.angle = self.project.view;
                     if guide.name.is_empty() {
                         guide.name = format!("Path {}", self.project.guides.len() + 1);
                     }
@@ -565,6 +621,7 @@ impl Engine {
                 } else {
                     let i = self.project.guides.iter().position(|g| g.id == guide.id);
                     let i = i.ok_or("There is no such guide")?;
+                    guide.angle = self.project.guides[i].angle;
                     if self.project.guides[i] != guide {
                         self.edit(&format!("guide {}", guide.id));
                         self.project.guides[i] = guide;
@@ -605,6 +662,7 @@ impl Engine {
                 // Where its pictures are is not up for change; a script may leave it out.
                 overlay = Overlay {
                     kind: old.kind,
+                    angle: old.angle,
                     dir: old.dir.clone(),
                     ext: old.ext.clone(),
                     count: old.count,
@@ -650,6 +708,15 @@ impl Engine {
                 self.project.delete_overlay(id);
             }
             Action::Select { item } => {
+                // Go to the angle it belongs to.
+                let angle = match item {
+                    Selected::Guide(id) => self.project.guide(id).map(|g| g.angle),
+                    Selected::Overlay(id) => self.project.overlay(id).filter(|o| !o.is_sound()).map(|o| o.angle),
+                    Selected::None => None,
+                };
+                if let Some(angle) = angle {
+                    self.show_angle(angle)?;
+                }
                 self.selected = item;
                 // Delete goes by what was picked last.
                 if item != Selected::None {
@@ -746,7 +813,7 @@ impl Engine {
             Action::Rename { name } => return self.rename(name),
             Action::Undo => return self.step_history(true),
             Action::Redo => return self.step_history(false),
-            Action::Export { format, out, range, size } => return self.export(format, out, range, size),
+            Action::Export { format, out, range, size, angle } => return self.export(format, out, range, size, angle),
 
             Action::SetCaptureKey { key } => {
                 let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
@@ -772,7 +839,11 @@ impl Engine {
             Action::Dismiss { id } => self.notices.retain(|n| n.id != id),
 
             Action::Simulate { state } => return self.simulate(*state),
-            Action::SimulateCameraError { message } => self.camera_error = message,
+            Action::SimulateCameraError { message } => {
+                if let Some(eye) = self.eyes.get_mut(&self.project.view) {
+                    eye.error = message;
+                }
+            }
         }
         Ok(())
     }
@@ -815,7 +886,7 @@ impl Engine {
             }
             vec![id]
         } else {
-            let all = self.project.overlays.iter().filter(|o| o.visible && !o.locked && inside(o));
+            let all = self.project.overlays.iter().filter(|o| self.project.shows(o) && o.visible && !o.locked && inside(o));
             all.map(|o| o.id).collect()
         };
         if ids.is_empty() {
@@ -856,7 +927,8 @@ impl Engine {
         while let Ok(message) = self.rx.try_recv() {
             self.receive(message);
         }
-        self.watch_camera();
+        self.watch_cameras();
+        self.watch_eyes();
         self.take_pictures();
         self.advance();
         self.even_out();
@@ -882,24 +954,7 @@ impl Engine {
 
     fn receive(&mut self, message: Message) {
         match message {
-            Message::Cameras(list) => {
-                self.listing = false;
-                if list != self.cameras {
-                    let names: Vec<_> = list.iter().map(|c| c.name.as_str()).collect();
-                    self.log.add(Level::Info, "camera", "cameras found", json!(names));
-                }
-                self.cameras = list;
-                if !std::mem::replace(&mut self.camera_chosen, true) {
-                    let known = |id: &String| id == "none" || self.cameras.iter().any(|c| c.id == *id);
-                    self.camera = self
-                        .camera
-                        .take()
-                        .filter(known)
-                        .or_else(|| self.cameras.first().map(|c| c.id.clone()))
-                        .filter(|id| id != "none");
-                    self.open_camera();
-                }
-            }
+            Message::Cameras(list) => self.found_cameras(list),
             Message::Measured { run, file, level } => {
                 if run == self.evening.run {
                     self.evening.measuring.remove(&file);
@@ -916,35 +971,7 @@ impl Engine {
                 });
                 self.sounds.insert(dir, sound.ok());
             }
-            Message::Captured { epoch, result } => {
-                self.saving = self.saving.saturating_sub(1);
-                match result {
-                    Ok(file) if epoch == self.epoch => {
-                        self.edit("capture");
-                        let live = self.slot() == Slot::Live;
-                        let at = self.project.live_at;
-                        self.project.insert(at, [file.clone()]);
-                        if let Some(back) = self.live_after_retake.take() {
-                            self.project.live_at = back.min(self.project.frames.len());
-                        }
-                        self.picked = None;
-                        self.pos = if live { self.project.live_at } else { self.pos };
-                        self.log.add(Level::Info, "camera", "picture taken", json!({ "frame": at, "file": file }));
-                        // Pictures are precious: do not wait for the autosave.
-                        if let Err(e) = self.save_now() {
-                            self.notify(Level::Error, "project", "save failed", e, None);
-                        }
-                    }
-                    Ok(file) => {
-                        let text = format!("A picture was saved too late for its project. It is there as frames/{file}.");
-                        self.notify(Level::Warn, "camera", "picture late", text, None);
-                    }
-                    Err(e) => {
-                        let text = format!("The picture could not be saved: {e}");
-                        self.notify(Level::Error, "camera", "picture not saved", text, None);
-                    }
-                }
-            }
+            Message::Captured { place, result } => self.captured(place, result),
             Message::Job { id, result } => {
                 let Some(i) = self.jobs.iter().position(|j| j.id == id) else { return };
                 let job = self.jobs.remove(i);
@@ -998,13 +1025,16 @@ impl Engine {
                 }
             }
             _ if epoch != self.epoch => {}
-            Done::Frames(files::Imported { files, size, skipped }) => {
+            Done::Frames(files::Imported { files, size, skipped }, angle) => {
                 self.edit("import");
-                if self.project.frames.is_empty() {
-                    (self.project.width, self.project.height) = size;
+                // It may have been removed meanwhile.
+                let angle = if self.project.has_angle(angle) { angle } else { 0 };
+                if !self.project.has_pictures(angle) {
+                    self.project.set_size(angle, size);
                 }
+                let files = files.into_iter().map(|file| Pictures::from([(angle, file)]));
                 let live = self.slot() == Slot::Live;
-                let n = self.project.insert(self.project.live_at, files);
+                let n = self.project.insert_shots(self.project.live_at, files);
                 self.picked = None;
                 if live {
                     self.pos = self.project.live_at;
@@ -1090,106 +1120,21 @@ impl Engine {
         });
     }
 
-    // ---- Camera ----
-
-    fn list_cameras(&mut self) {
-        if std::mem::replace(&mut self.listing, true) {
-            return;
-        }
-        let (tx, wake) = (self.tx.clone(), self.wake.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(Message::Cameras(camera::list()));
-            wake();
-        });
-    }
-
-    fn open_camera(&mut self) {
-        // Close the old one first: it may be the same device.
-        self.stream = None;
-        self.camera_error = None;
-        self.camera_status = None;
-        self.last_seq = 0;
-        self.wanted = 0;
-        self.stream = self.camera.as_deref().map(|id| Stream::open(id, self.wake.clone()));
-    }
-
-    fn watch_camera(&mut self) {
-        let status = self.camera_status();
-        if status != self.camera_status {
-            let name = self.camera_name().to_owned();
-            match &status {
-                Some(Status::Failed(e)) => self.log.add(Level::Error, "camera", "camera failed", json!(e)),
-                Some(Status::Running) => self.log.add(Level::Info, "camera", "camera running", json!(name)),
-                Some(Status::Starting) => self.log.add(Level::Info, "camera", "camera starting", json!(name)),
-                None => self.log.add(Level::Info, "camera", "camera off", Value::Null),
-            }
-            self.camera_status = status;
-        }
-        // Until there are pictures, the project takes the camera's shape.
-        if self.project.frames.is_empty()
-            && let Some(f) = self.live_frame()
-            && (self.project.width, self.project.height) != (f.width, f.height)
-        {
-            (self.project.width, self.project.height) = (f.width, f.height);
-        }
-    }
-
-    fn capture(&mut self) -> Outcome {
-        match self.camera_status() {
-            None => return Err("Choose a camera first".into()),
-            Some(Status::Failed(e)) => return Err(e),
-            Some(Status::Starting) => return Err("The camera is still starting".into()),
-            Some(Status::Running) => {}
-        }
-        self.make_dir()?;
-        self.halt();
-        self.pos = self.project.live_at;
-        self.picked = None;
-        if self.wanted == 0 {
-            self.wanted_since = Instant::now();
-        }
-        self.wanted += 1;
-        self.take_pictures();
-        Ok(())
-    }
-
-    /// Hands camera frames to the saver, a different and recent one for each picture asked for.
-    fn take_pictures(&mut self) {
-        if self.wanted == 0 {
-            return;
-        }
-        let fresh = self
-            .live_frame()
-            .filter(|f| f.seq >= self.last_seq + 2 && f.at.elapsed() < Duration::from_millis(500));
-        if let Some(frame) = fresh {
-            self.last_seq = frame.seq;
-            self.wanted -= 1;
-            self.wanted_since = Instant::now();
-            self.saving += 1;
-            self.shutter_at = Some(Instant::now());
-            let dir = store::frames_dir(&self.dir);
-            let _ = self.to_save.send(ToSave { epoch: self.epoch, dir, frame });
-            if let Some(stream) = &self.stream {
-                stream.sim_advance();
-            }
-        } else if self.wanted_since.elapsed() > CAPTURE_TIMEOUT {
-            self.wanted = 0;
-            let text = "The camera stopped sending pictures. Nothing was captured.".to_owned();
-            self.notify(Level::Error, "camera", "capture timed out", text, None);
-        }
-    }
-
     // ---- Brightness ----
 
     /// Keeps the gains in step with the frames, measuring new ones first.
     fn even_out(&mut self) {
         let frames = &self.project.frames;
         let e = &mut self.evening;
-        let current = |files: &Vec<String>| files.iter().eq(frames.iter().map(|f| &f.file));
-        if !self.project.even_brightness || e.gains_for.as_ref().is_some_and(current) {
+        if !self.project.even_brightness {
             return;
         }
-        let files: Vec<String> = frames.iter().map(|f| f.file.clone()).collect();
+        let film = self.project.film(self.project.view);
+        let current = |files: &Vec<String>| files.iter().map(String::as_str).eq(film.iter().copied().flatten());
+        if e.gains_for.as_ref().is_some_and(current) {
+            return;
+        }
+        let files: Vec<String> = film.iter().copied().flatten().map(str::to_owned).collect();
         let mut new = Vec::new();
         for file in &files {
             if !e.levels.contains_key(file) && e.measuring.insert(file.clone()) {
@@ -1464,6 +1409,8 @@ impl Engine {
         let p = &self.project;
         Edit {
             size: (p.width, p.height),
+            first_angle: p.first_angle.clone(),
+            angles: p.angles.clone(),
             fps: p.fps,
             frames: p.frames.clone(),
             live_at: p.live_at,
@@ -1482,12 +1429,24 @@ impl Engine {
         to.push(now);
         let p = &mut self.project;
         (p.width, p.height) = edit.size;
+        let now = std::mem::replace(&mut p.angles, edit.angles);
+        for angle in &mut p.angles {
+            // Which camera is where is a fact of the room, not an edit.
+            if let Some(same) = now.iter().find(|a| a.id == angle.id) {
+                angle.camera = same.camera.clone();
+            }
+        }
+        p.first_angle = edit.first_angle;
+        if !p.has_angle(p.view) {
+            p.view = 0;
+        }
         // With the clips, whose places depend on it.
         p.fps = edit.fps;
         self.picked = None;
-        self.live_after_retake = None;
+        self.retake = None;
         (p.frames, p.live_at, p.range) = (edit.frames, edit.live_at, edit.range);
         (p.guides, p.overlays) = (edit.guides, edit.overlays);
+        self.angle_changed();
         if was_live {
             self.pos = self.project.live_at;
         }
@@ -1504,7 +1463,7 @@ impl Engine {
 
     fn worth_saving(&self) -> bool {
         let p = &self.project;
-        self.on_disk || !(p.frames.is_empty() && p.guides.is_empty() && p.overlays.is_empty())
+        self.on_disk || !(p.frames.is_empty() && p.guides.is_empty() && p.overlays.is_empty() && p.angles.is_empty())
     }
 
     /// Writes the project if it has changed. An unchanged one is left alone: this may not be the
@@ -1570,13 +1529,6 @@ impl Engine {
         while let Ok(message) = self.rx.try_recv() {
             self.receive(message);
         }
-        // Pictures already asked for are a moment away.
-        let until = Instant::now() + Duration::from_millis(500);
-        while self.wanted > 0 && Instant::now() < until && matches!(self.camera_status(), Some(Status::Running)) {
-            self.take_pictures();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.wanted = 0;
         self.finish_captures();
         if self.lost() {
             // Nowhere to save to, and no reason to be stuck here.
@@ -1593,19 +1545,10 @@ impl Engine {
         Ok(())
     }
 
-    fn finish_captures(&mut self) {
-        while self.saving > 0 {
-            match self.rx.recv_timeout(Duration::from_secs(10)) {
-                Ok(message) => self.receive(message),
-                Err(_) => break,
-            }
-        }
-    }
-
     fn enter_project(&mut self, dir: PathBuf, project: Project, lock: Option<store::Lock>) {
         self.epoch += 1;
         self.on_disk = false;
-        self.live_after_retake = None;
+        self.retake = None;
         self.sounds.clear();
         self.stepped = None;
         self.evening.halt();
@@ -1675,6 +1618,7 @@ impl Engine {
         let id = self.project.new_id();
         let mut overlay = Overlay {
             id,
+            angle: self.project.view,
             dir: id.to_string(),
             center: pt(self.project.aspect() / 2.0, 0.5),
             start: self.project.time_of(self.slot()) as i64,
@@ -1698,6 +1642,7 @@ impl Engine {
 
     fn export(
         &mut self, format: media::Format, out: PathBuf, range: Option<[usize; 2]>, size: Option<[u32; 2]>,
+        angle: Option<u64>,
     ) -> Outcome {
         let (a, b) = match range {
             Some([a, b]) => (a, b),
@@ -1718,17 +1663,21 @@ impl Engine {
                 return Err(format!("{} is a folder", out.display()));
             }
         }
-        let [width, height] = size.unwrap_or([self.project.width, self.project.height]);
+        let angle = angle.unwrap_or(self.project.view);
+        let film = self.project.film(angle);
+        let files: Vec<String> = film.into_iter().flatten().map(str::to_owned).collect();
+        if files.is_empty() {
+            return Err(format!("{} has no pictures to export yet", self.project.angle_name(angle)));
+        }
+        let [width, height] = size.unwrap_or(self.project.size_of(angle).into());
         if !(16..=8192).contains(&width) || !(16..=8192).contains(&height) {
             return Err("The export size must be between 16 and 8192 pixels".into());
         }
         // By all frames, not just the exported ones, so that it looks as it does when played.
-        let even = self.project.even_brightness.then(|| {
-            let files: Vec<String> = self.project.frames.iter().map(|f| f.file.clone()).collect();
-            (store::frames_dir(&self.dir), files, self.evening.levels.clone())
-        });
+        let dir = store::frames_dir(&self.dir);
+        let even = self.project.even_brightness.then(|| (dir.clone(), files.clone(), self.evening.levels.clone()));
         let mut spec = ExportSpec {
-            frames: (a..=b).filter_map(|i| self.frame_path(i)).collect(),
+            frames: files[a..=b].iter().map(|f| dir.join(f)).collect(),
             gains: Vec::new(),
             fps: self.project.fps,
             width,
@@ -1854,10 +1803,12 @@ impl Engine {
         self.ui = state.ui.unwrap_or_default();
         if let Some(id) = state.camera {
             self.camera_chosen = true;
-            self.camera = Some(id).filter(|id| id != "none");
-            self.open_camera();
+            self.open_camera(0, Some(id).filter(|id| id != "none"));
         }
-        self.camera_error = state.camera_error;
+        self.follow_angles();
+        if let Some(eye) = self.eyes.get_mut(&self.project.view) {
+            eye.error = state.camera_error;
+        }
         if state.playing {
             self.play()?;
         }
@@ -1893,22 +1844,6 @@ impl Drop for Engine {
         let _ = std::fs::remove_dir_all(self.simulated_dir());
         self.log.add(Level::Info, "app", "closed", Value::Null);
     }
-}
-
-/// One thread saves pictures in the order they were taken, off the UI thread.
-fn start_saver(tx: Sender<Message>, wake: Wake) -> Sender<ToSave> {
-    let (to_save, queue) = channel::<ToSave>();
-    std::thread::spawn(move || {
-        for ToSave { epoch, dir, frame } in queue {
-            let result =
-                files::save_capture(&dir, frame.width, frame.height, &frame.rgba).map_err(|e| e.to_string());
-            if tx.send(Message::Captured { epoch, result }).is_err() {
-                return;
-            }
-            wake();
-        }
-    });
-    to_save
 }
 
 fn fill_overlay(

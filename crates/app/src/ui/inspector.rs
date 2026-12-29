@@ -159,11 +159,12 @@ fn guides(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::SetTool { tool: Tool::Pen });
         }
     });
-    if project.guides.is_empty() {
+    let mut here = project.guides.iter().filter(|g| g.angle == project.view).peekable();
+    if here.peek().is_none() {
         ui.weak("Draw a path, and marks along it show how far to move your object for each picture.");
         return;
     }
-    for guide in &project.guides {
+    for guide in here {
         let chosen = engine.selected == Selected::Guide(guide.id);
         let mut edited = guide.clone();
         ui.push_id(guide.id, |ui| {
@@ -339,11 +340,12 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
         }
     });
-    if project.overlays.is_empty() {
+    let mut here = project.front_first().into_iter().filter(|o| project.shows(o)).peekable();
+    if here.peek().is_none() {
         ui.weak("Lay a video over the picture, or add a voice, and animate along with it. References are never part of an export.");
         return;
     }
-    for overlay in project.front_first() {
+    for overlay in here {
         let chosen = engine.selected == Selected::Overlay(overlay.id);
         let mut edited = overlay.clone();
         ui.push_id(overlay.id, |ui| {

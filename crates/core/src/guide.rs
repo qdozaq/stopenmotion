@@ -118,6 +118,8 @@ impl Anchor {
 #[serde(default)]
 pub struct Guide {
     pub id: u64,
+    /// The angle it is drawn over.
+    pub angle: u64,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -136,6 +138,7 @@ impl Default for Guide {
     fn default() -> Self {
         Guide {
             id: 0,
+            angle: 0,
             name: String::new(),
             visible: true,
             locked: false,

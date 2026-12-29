@@ -195,7 +195,10 @@ impl Clips {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
             let said = r.hover_pos().and_then(|p| word_at(engine, clip, layout.moment(p.x)));
-            let tip = describe(clip, project.fps, said);
+            let mut tip = describe(clip, project.fps, said);
+            if !project.shows(clip) {
+                tip += &format!("\n\nIt belongs to {}.", project.angle_name(clip.angle));
+            }
             r.clone().on_hover_text_at_pointer(tip);
         }
         self.menu(&r, &layout, engine, out);
@@ -433,7 +436,7 @@ fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
     let sight = painter.clip_rect();
     let inside = painter.with_clip_rect(rect.intersect(sight));
     let shown = clip.visible && engine.project.show_overlays;
-    if !shown {
+    if !shown || !engine.project.shows(clip) {
         painter.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
     }
 

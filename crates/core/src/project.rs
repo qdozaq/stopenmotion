@@ -1,9 +1,10 @@
 //! The project: its frames in playing order, and everything drawn around them.
 
-use crate::{Guide, Onion, Overlay};
+use crate::{Angle, Guide, Onion, Overlay, Pictures};
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+/// 2 has angles. Projects without any are still saved as 1, which older versions can open.
+pub const VERSION: u32 = 2;
 pub const MIN_FPS: f64 = 1.0;
 pub const MAX_FPS: f64 = 60.0;
 
@@ -11,7 +12,11 @@ pub const MAX_FPS: f64 = 60.0;
 pub struct Frame {
     pub id: u64,
     /// File name in the project's `frames/`. Several frames may share one.
+    /// Empty if the first angle has no picture in this frame.
     pub file: String,
+    /// Files from the other angles.
+    #[serde(default, skip_serializing_if = "Pictures::is_empty")]
+    pub angles: Pictures,
 }
 
 /// What the playhead is on.
@@ -38,6 +43,13 @@ pub struct Project {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    /// What the first angle is called.
+    pub first_angle: String,
+    /// The other angles.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub angles: Vec<Angle>,
+    /// The angle that is shown.
+    pub view: u64,
     pub fps: f64,
     pub looped: bool,
     /// Play the references along with the pictures, to the end of the longest; or only the pictures.
@@ -60,10 +72,13 @@ pub struct Project {
 impl Default for Project {
     fn default() -> Self {
         Project {
-            version: VERSION,
+            version: 1,
             name: "Untitled".into(),
             width: 1920,
             height: 1080,
+            first_angle: "Angle 1".into(),
+            angles: Vec::new(),
+            view: 0,
             fps: 12.0,
             looped: true,
             play_all: true,
@@ -83,7 +98,8 @@ impl Default for Project {
 
 impl Project {
     pub fn aspect(&self) -> f32 {
-        self.width.max(1) as f32 / self.height.max(1) as f32
+        let (width, height) = self.size();
+        width.max(1) as f32 / height.max(1) as f32
     }
 
     pub fn new_id(&mut self) -> u64 {
@@ -168,8 +184,13 @@ impl Project {
     /// except that frames added at the live slot go before it. A range that reached the last frame
     /// still does.
     pub fn insert(&mut self, at: usize, files: impl IntoIterator<Item = String>) -> usize {
+        self.insert_shots(at, files.into_iter().map(|file| Pictures::from([(0, file)])))
+    }
+
+    /// As `insert`, with a picture for each of several angles in every frame.
+    pub fn insert_shots(&mut self, at: usize, shots: impl IntoIterator<Item = Pictures>) -> usize {
         let at = at.min(self.frames.len());
-        let new: Vec<Frame> = files.into_iter().map(|file| Frame { id: self.new_id(), file }).collect();
+        let new: Vec<Frame> = shots.into_iter().map(|shot| Frame::new(self.new_id(), shot)).collect();
         let n = new.len();
         let at_end = at == self.frames.len();
         self.frames.splice(at..at, new);
@@ -250,6 +271,7 @@ impl Project {
         self.onion.falloff = unit(self.onion.falloff, 0.5);
         self.onion.before = self.onion.before.min(20);
         self.onion.after = self.onion.after.min(20);
+        self.sanitize_angles();
         for g in &mut self.guides {
             sanitize_guide(g);
         }
@@ -260,11 +282,12 @@ impl Project {
         const TOO_BIG: u64 = 1 << 53;
         let ids = || {
             let frames = self.frames.iter().map(|f| f.id);
-            frames.chain(self.guides.iter().map(|g| g.id)).chain(self.overlays.iter().map(|o| o.id))
+            frames.chain(self.angles.iter().map(|a| a.id)).chain(self.guides.iter().map(|g| g.id)).chain(self.overlays.iter().map(|o| o.id))
         };
         let used = ids().filter(|id| *id < TOO_BIG).max().unwrap_or(0);
         let mut next = if self.next_id < TOO_BIG { self.next_id.max(used + 1) } else { used + 1 };
-        let mut seen = std::collections::HashSet::new();
+        // Angles keep theirs, because frames go by them.
+        let mut seen: std::collections::HashSet<u64> = self.angles.iter().map(|a| a.id).collect();
         let all = self
             .frames
             .iter_mut()

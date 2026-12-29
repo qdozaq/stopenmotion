@@ -10,7 +10,19 @@ use stopenmotion_media::Format;
 pub enum Action {
     // Camera
     RefreshCameras,
-    /// `id: null` turns the camera off.
+    /// Lets phones connect as cameras, or disconnects them all.
+    InvitePhones { on: bool },
+    /// Remembers a camera by the address of its video, and uses it.
+    AddNetworkCamera { address: String },
+    RemoveNetworkCamera { address: String },
+    /// Films with another camera at the same time, from another angle, and shows that.
+    AddAngle { camera: Option<String>, name: Option<String> },
+    /// 0 is the first angle.
+    ShowAngle { angle: u64 },
+    RenameAngle { angle: u64, name: String },
+    /// Its pictures stay on disk, and undo brings it back.
+    RemoveAngle { angle: u64 },
+    /// For the angle that is shown. `id: null` turns the camera off.
     SelectCamera { id: Option<String> },
     Capture,
 
@@ -117,9 +129,12 @@ pub enum Action {
         out: PathBuf,
         #[serde(default)]
         range: Option<[usize; 2]>,
-        /// Null = the project's size.
+        /// Null = the size of the pictures.
         #[serde(default)]
         size: Option<[u32; 2]>,
+        /// Null = the one that is shown.
+        #[serde(default)]
+        angle: Option<u64>,
     },
 
     // Interface
@@ -156,6 +171,8 @@ pub enum Tool {
 #[serde(rename_all = "snake_case")]
 pub enum Dialog {
     Export,
+    /// How to connect phones, DSLRs and others.
+    Cameras,
     ImportOverlay,
     Settings,
 }
@@ -219,6 +236,13 @@ impl Action {
 pub const EXAMPLES: &str = r#"[
 {"type":"refresh_cameras"},
 {"type":"select_camera","id":"sim"},
+{"type":"invite_phones","on":true},
+{"type":"add_network_camera","address":"rtsp://192.168.1.50/stream"},
+{"type":"remove_network_camera","address":"rtsp://192.168.1.50/stream"},
+{"type":"add_angle","camera":"sim-dslr","name":"From above"},
+{"type":"show_angle","angle":0},
+{"type":"rename_angle","angle":0,"name":"Front"},
+{"type":"remove_angle","angle":7},
 {"type":"capture"},
 {"type":"goto","pos":3},
 {"type":"goto_frame","frame":0},

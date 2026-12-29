@@ -1,31 +1,68 @@
-//! Camera access: device listing and live streams, plus a simulated camera.
+//! Every kind of camera behind one interface: finding them, live views and photos.
 //!
-//! * macOS (14 or newer): real cameras through AVFoundation, one capture session per [`Stream`].
-//!   The app bundle must have `NSCameraUsageDescription` in its `Info.plist`; macOS kills a
-//!   bundled app that asks for the camera without it.
-//! * Linux and Windows: only the simulated camera is listed. There is no real backend yet.
+//! * `macos` (14 or newer): what macOS knows as a camera, through AVFoundation, one capture
+//!   session per [`Stream`]. The app bundle must have `NSCameraUsageDescription` in its
+//!   `Info.plist`; macOS kills a bundled app that asks for the camera without it.
+//! * `photos`: DSLRs over USB and phones with a browser, which take photos of their own.
+//! * `network`: addresses, read with ffmpeg.
+//! * `sim`: simulated cameras, to test with.
+//!
+//! On Linux and Windows there is nothing yet for webcams and DSLRs.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use shared::{Event, Shared};
 
 #[cfg(target_os = "macos")]
 mod macos;
+mod network;
+mod photos;
 mod shared;
 mod sim;
 
+pub use network::{describe as network_camera, without_password};
+pub use photos::{Photo, Taken};
+pub use stopenmotion_dslr::missing as dslr_missing;
+pub use stopenmotion_phone::{Invitation, Phone};
+
+use stopenmotion_phone::{Options, Phones};
+
 /// Id of the built-in simulated camera. Always listed last.
 pub const SIM_ID: &str = "sim";
+/// A simulated DSLR: takes larger photos of its own, a moment after being asked. Not listed.
+pub const SIM_DSLR_ID: &str = "sim-dslr";
+const DSLR: &str = "dslr:";
+const PHONE: &str = "phone:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Built in, plugged in or made by another program: whatever macOS calls a camera.
+    Webcam,
+    /// An iPhone with the same Apple Account. They come and go as the phone moves about.
+    Continuity,
+    Dslr,
+    /// A phone that opened our page.
+    Phone,
+    Network,
+    Simulated,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CameraInfo {
-    /// Stable across runs (the AVFoundation uniqueID on macOS).
+    /// Stable across runs, except for phones. For a network camera its address, which may
+    /// contain a password: not for showing.
     pub id: String,
     pub name: String,
-    pub simulated: bool,
+    pub kind: Kind,
+}
+
+impl CameraInfo {
+    pub fn simulated_dslr() -> CameraInfo {
+        CameraInfo { id: SIM_DSLR_ID.to_owned(), name: "Simulated DSLR".to_owned(), kind: Kind::Dslr }
+    }
 }
 
 /// One decoded video frame, tightly packed RGBA8, alpha always 255.
@@ -49,14 +86,63 @@ pub enum Status {
 /// Called from a camera thread whenever a new frame or status is available.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// Connected cameras, then the simulated one. Does not need camera permission.
+/// Connected cameras, then the simulated one. Does not need camera permission. Leaves out phones,
+/// which [`Cameras`] knows about.
 pub fn list() -> Vec<CameraInfo> {
     let simulated = CameraInfo {
         id: SIM_ID.to_owned(),
         name: "Simulated camera".to_owned(),
-        simulated: true,
+        kind: Kind::Simulated,
     };
-    real_cameras().into_iter().chain([simulated]).collect()
+    let dslrs = stopenmotion_dslr::list().into_iter().map(|found| CameraInfo {
+        id: format!("{DSLR}{}", found.id),
+        name: found.name,
+        kind: Kind::Dslr,
+    });
+    real_cameras().into_iter().chain(dslrs).chain([simulated]).collect()
+}
+
+/// Opens cameras, and waits for phones when asked to.
+#[derive(Default)]
+pub struct Cameras {
+    phones: Mutex<Option<Arc<Phones>>>,
+}
+
+impl Cameras {
+    fn phones(&self) -> Option<Arc<Phones>> {
+        self.phones.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Lets phones connect from now on. `wake` is called when there is news of them.
+    pub fn invite(&self, wake: Wake) {
+        let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
+        if phones.is_none() {
+            let cloudflared = stopenmotion_media::find_tool("cloudflared");
+            *phones = Some(Arc::new(Phones::start(Options { cloudflared }, wake)));
+        }
+    }
+
+    /// Disconnects all phones and lets no more in.
+    pub fn stop_inviting(&self) {
+        let phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner).take();
+        drop(phones);
+    }
+
+    /// None when phones are not being waited for.
+    pub fn invitation(&self) -> Option<Invitation> {
+        self.phones().map(|p| p.invitation())
+    }
+
+    pub fn connected_phones(&self) -> Vec<CameraInfo> {
+        let phones = self.phones().map(|p| p.phones()).unwrap_or_default();
+        let describe = |p: Phone| CameraInfo { id: format!("{PHONE}{}", p.id), name: p.name, kind: Kind::Phone };
+        phones.into_iter().map(describe).collect()
+    }
+
+    /// As [`Stream::open`], and also for phones.
+    pub fn open(&self, id: &str, wake: Wake) -> Stream {
+        Stream::start(id, wake, self.phones())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -71,17 +157,23 @@ fn real_cameras() -> Vec<CameraInfo> {
 pub struct Stream {
     shared: Arc<Shared>,
     events: Sender<Event>,
+    takes_photos: bool,
 }
 
 impl Stream {
     /// Returns at once; opening happens on another thread. Never panics.
     pub fn open(id: &str, wake: Wake) -> Stream {
+        Stream::start(id, wake, None)
+    }
+
+    fn start(id: &str, wake: Wake, phones: Option<Arc<Phones>>) -> Stream {
+        let takes_photos = id == SIM_DSLR_ID || id.starts_with(DSLR) || id.starts_with(PHONE);
         let shared = Arc::new(Shared::new(wake));
         let (events, inbox) = channel();
         let worker = {
             let (id, shared, events) = (id.to_owned(), shared.clone(), events.clone());
             move || {
-                let result = catch_unwind(AssertUnwindSafe(|| run(&id, &shared, &events, &inbox)));
+                let result = catch_unwind(AssertUnwindSafe(|| run(&id, phones, &shared, &events, &inbox)));
                 let result = result.unwrap_or_else(|_| {
                     Err("The camera stopped because of an internal error. Choose it again.".into())
                 });
@@ -98,7 +190,19 @@ impl Stream {
                 "The camera could not be started ({error}). Close some other apps and try again."
             )));
         }
-        Stream { shared, events }
+        Stream { shared, events, takes_photos }
+    }
+
+    /// Whether pictures are to be taken with [`Stream::take`], because the camera makes better
+    /// ones than its live view. Otherwise the live view is all there is.
+    pub fn takes_photos(&self) -> bool {
+        self.takes_photos
+    }
+
+    /// Takes a photo, a JPEG file. Photos come in the order they were asked for.
+    pub fn take(&self, taken: Taken) {
+        // If the camera has just stopped, dropping the request reports that.
+        let _ = self.events.send(Event::Take(taken));
     }
 
     /// Newest frame, cheap to call every UI frame.
@@ -128,13 +232,23 @@ impl Drop for Stream {
 /// Runs a stream until its owner drops it (`Ok`) or it fails. Everything is torn down on return.
 fn run(
     id: &str,
+    phones: Option<Arc<Phones>>,
     shared: &Arc<Shared>,
     events: &Sender<Event>,
     inbox: &Receiver<Event>,
 ) -> Result<(), String> {
-    if id == SIM_ID {
+    if id == SIM_ID || id == SIM_DSLR_ID {
         sim::run(shared, inbox);
         return Ok(());
+    }
+    if let Some(id) = id.strip_prefix(DSLR) {
+        return photos::run_dslr(id, shared, events, inbox);
+    }
+    if let Some(id) = id.strip_prefix(PHONE) {
+        return photos::run_phone(phones, id, shared, inbox);
+    }
+    if id.contains("://") {
+        return network::run(id, shared, inbox);
     }
     #[cfg(target_os = "macos")]
     return macos::run(id, shared, events, inbox);
@@ -187,7 +301,8 @@ mod tests {
         let last = cameras.last().unwrap();
         assert_eq!(last.id, SIM_ID);
         assert_eq!(last.name, "Simulated camera");
-        assert_eq!(cameras.iter().filter(|camera| camera.simulated).count(), 1);
+        let simulated = cameras.iter().filter(|camera| camera.kind == Kind::Simulated);
+        assert_eq!(simulated.count(), 1);
     }
 
     #[test]
@@ -257,6 +372,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dslr_takes_photos_in_order_and_forgets_none() {
+        let (stream, _) = open_counting(SIM_DSLR_ID);
+        assert!(stream.takes_photos());
+        frame_after(&stream, 0);
+        let (tx, rx) = channel();
+        let ask = |n: u32| {
+            let tx = tx.clone();
+            stream.take(Taken::new(move |photo| tx.send((n, photo)).unwrap()));
+        };
+        ask(1);
+        ask(2);
+        let photos: Vec<_> = rx.iter().take(2).collect();
+        assert_eq!(photos.iter().map(|p| p.0).collect::<Vec<_>>(), [1, 2]);
+        assert!(photos[0].1.is_ok() && photos[1].1.is_ok() && photos[0].1 != photos[1].1);
+        ask(3);
+        ask(4);
+        drop(stream);
+        let left: Vec<_> = rx.iter().take(2).collect();
+        assert_eq!(left.iter().map(|p| p.0).collect::<Vec<_>>(), [3, 4]);
+    }
+
+    #[test]
     fn a_panicking_wake_does_not_stop_the_stream() {
         let stream = Stream::open(SIM_ID, Arc::new(|| panic!("wake")));
         frame_after(&stream, 3);
@@ -267,7 +404,7 @@ mod tests {
     #[test]
     #[ignore = "needs a real camera and permission"]
     fn real_camera_delivers_frames_and_reopens_at_once() {
-        let camera = list().into_iter().find(|camera| !camera.simulated).unwrap();
+        let camera = list().into_iter().find(|camera| camera.kind == Kind::Webcam).unwrap();
         for _ in 0..2 {
             let (stream, _) = open_counting(&camera.id);
             let frame = frame_after(&stream, 5);

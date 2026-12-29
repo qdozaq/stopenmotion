@@ -1,5 +1,6 @@
 //! The project model and its maths. No UI, camera or video code lives here.
 
+pub mod angles;
 pub mod even;
 pub mod guide;
 pub mod onion;
@@ -9,6 +10,7 @@ pub mod project;
 pub mod rows;
 pub mod store;
 
+pub use angles::{Angle, Pictures};
 pub use guide::{Anchor, Easing, Guide};
 pub use onion::Onion;
 pub use overlay::{Kind, Overlay, Timing};

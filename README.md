@@ -17,7 +17,29 @@ On macOS, build an app bundle so that the app can ask for the camera under its o
 ./scripts/bundle-macos.sh && open dist/stopenmotion.app
 ```
 
-Real cameras work on macOS 14 or newer. On Linux and Windows only the simulated camera is available so far; nothing there has been tested.
+The app runs on macOS 14 or newer. On Linux and Windows nothing has been tested, and webcams and DSLRs do not work there yet.
+
+## Cameras
+
+Choose one in the camera menu at the top. New ones appear there by themselves a few seconds after you connect them, and a camera that was unplugged goes on when it is back. "Connect a camera or phone…" explains each kind.
+
+- **Webcams, HDMI capture boxes and virtual cameras** (OBS, a camera maker's webcam program): just connect them.
+- **iPhone with the same Apple Account as the Mac:** in the menu by itself (Continuity Camera).
+- **Any iPhone or Android phone:** scan a code, and the phone opens a page that is the camera. Nothing to install on the phone. Both must be on the same Wi-Fi; pictures go straight from the phone to your computer. The browser warns about the page once, unless you have `brew install cloudflared`: then the page, but never the pictures, comes through a temporary Cloudflare address. macOS may ask whether stopenmotion may accept incoming connections and use the local network; allow both, or the phone cannot reach it.
+- **Android 14 or newer, by cable:** tap the USB notification on the phone and choose Webcam.
+- **DSLR and mirrorless cameras, by USB:** live view, and photos at full size as the camera makes them. Needs `brew install libgphoto2`, which knows [these cameras](http://www.gphoto.org/proj/libgphoto2/support.php). Set the camera to M, manual focus, and JPEG or RAW and JPEG. To get at the camera, the app ends `ptpcamerad`, the part of macOS that takes every camera for Photos and Image Capture; macOS starts it again by itself. Take pictures in the app: ones taken with the camera's own button while it is connected are not kept. Files on the memory card are never deleted.
+- **Network cameras:** anything with a video address that ffmpeg can read, such as `rtsp://192.168.1.50/stream`. Addresses are kept in the settings file as you typed them, with any password.
+
+### Several angles at once
+
+"Film from another angle too" in the camera menu adds a camera. From then on every press takes a picture with each of them, and a strip at the left shows what each one sees. The first angle can be a DSLR, the second a phone, the third a webcam; there can be up to nine.
+
+- Click an angle, or press its number, to look at it. The live view, onion skin, timeline, motion paths and picture references are those of that angle. Sounds are for all of them.
+- A frame holds a picture from each angle, so moving, deleting and taking frames again keeps the angles in step.
+- If a camera is not ready nothing is taken, and the app says which one it is: once you have moved your puppet, a missing angle cannot be made up for. Choose "No camera" for an angle to go on without it.
+- Export writes a file for each angle, all of the same length, ready to cut between in a video editor. Where an angle has no picture, the one before stays up.
+
+A project with several angles can only be opened with this version or a newer one.
 
 ## Use it
 
@@ -59,7 +81,10 @@ The bug icon opens the same things in the app: the event log, the state, and sim
 cargo test --workspace                              # unit tests, and the app end to end
 cargo test -p stopenmotion -- --ignored youtube     # needs the network and yt-dlp
 cargo test -p stopenmotion -- --ignored real_speech # needs the speech model
-cargo run -p stopenmotion-camera --example probe    # checks a real camera
+cargo run -p stopenmotion-camera --example probe    # checks a real webcam
+cargo run -p stopenmotion-dslr --example dslr -- photos 20       # takes 20 photos with a DSLR
+cargo run --release -p stopenmotion-phone --example phone        # tries a phone
+cargo test --release -p stopenmotion-phone chrome_ -- --ignored --test-threads=1   # needs Chrome
 ```
 
 ## Speech models
@@ -71,7 +96,9 @@ The app does not contain any; it downloads the one you choose from [handy-comput
 | Crate | What it holds |
 | --- | --- |
 | `crates/core` | The project, onion skin, motion path and timing maths, saving and loading |
-| `crates/camera` | Cameras (AVFoundation) and the simulated one |
+| `crates/camera` | Every kind of camera behind one interface: AVFoundation, network, simulated, and the two below |
+| `crates/dslr` | DSLR and mirrorless cameras over USB, with libgphoto2 |
+| `crates/phone` | Phones as cameras: the page they open, and the connection (WebRTC) |
 | `crates/media` | ffmpeg and yt-dlp: reading videos, exporting |
 | `crates/sound` | Playing sounds in step with the pictures |
 | `crates/speech` | Finding words in a sound, with transcribe.cpp |

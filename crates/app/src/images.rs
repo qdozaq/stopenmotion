@@ -73,7 +73,8 @@ pub struct Images {
     done: Receiver<(Key, Option<ColorImage>)>,
     now: u64,
     epoch: u64,
-    live: Option<(u64, usize, TextureHandle)>,
+    /// By angle: the number of the picture, where it is in memory, and the texture.
+    live: HashMap<u64, (u64, usize, TextureHandle)>,
 }
 
 impl Images {
@@ -85,7 +86,7 @@ impl Images {
             let (queue, tx, ctx) = (queue.clone(), tx.clone(), ctx.clone());
             std::thread::spawn(move || work(&queue, &tx, &ctx));
         }
-        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, live: None }
+        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, live: HashMap::new() }
     }
 
     /// Call once per UI frame, before asking for pictures.
@@ -94,6 +95,7 @@ impl Images {
         if epoch != self.epoch {
             self.epoch = epoch;
             self.entries.clear();
+            self.live.clear();
             self.queue.0.lock().unwrap().requests.clear();
         }
         // Forget what nobody asked for lately, such as thumbnails scrolled past.
@@ -203,22 +205,24 @@ impl Images {
         None
     }
 
-    /// The camera picture, uploaded only when it changed. `stream` tells one camera from another.
-    pub fn live(&mut self, frame: &Arc<Frame>) -> TextureHandle {
+    /// The camera picture of an angle, uploaded only when it changed.
+    pub fn live(&mut self, angle: u64, frame: &Arc<Frame>) -> TextureHandle {
         let id = Arc::as_ptr(frame) as usize;
-        match &mut self.live {
-            Some((seq, ptr, texture)) if (*seq, *ptr) == (frame.seq, id) => texture.clone(),
-            live => {
+        match self.live.remove(&angle) {
+            Some(same) if (same.0, same.1) == (frame.seq, id) => {
+                self.live.entry(angle).insert_entry(same).get().2.clone()
+            }
+            before => {
                 let size = [frame.width as usize, frame.height as usize];
                 let image = ColorImage::from_rgba_premultiplied(size, &frame.rgba);
-                let texture = match live.take() {
+                let texture = match before {
                     Some((.., mut texture)) => {
                         texture.set(image, TextureOptions::LINEAR);
                         texture
                     }
                     None => self.ctx.load_texture("live", image, TextureOptions::LINEAR),
                 };
-                *live = Some((frame.seq, id, texture.clone()));
+                self.live.insert(angle, (frame.seq, id, texture.clone()));
                 texture
             }
         }

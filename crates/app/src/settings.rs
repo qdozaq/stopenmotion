@@ -10,6 +10,8 @@ pub struct Settings {
     /// An egui key name such as "Space" or "F5".
     pub capture_key: String,
     pub camera: Option<String>,
+    /// Their addresses, with any passwords in them.
+    pub network_cameras: Vec<String>,
     /// Id of the model that finds the words in sounds; "none" to not look for them.
     pub speech_model: String,
     /// Projects opened lately, newest first.
@@ -23,6 +25,7 @@ impl Default for Settings {
         Settings {
             capture_key: "Space".into(),
             camera: None,
+            network_cameras: Vec::new(),
             speech_model: stopenmotion_speech::models()[0].id.into(),
             recent: Vec::new(),
             inspector: true,

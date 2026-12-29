@@ -5,6 +5,11 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+stopenmotion-dslr = { path = "../dslr" }
+stopenmotion-media = { path = "../media" }
+stopenmotion-phone = { path = "../phone" }
+zune-jpeg = "0.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

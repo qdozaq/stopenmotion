@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use crate::photos::Taken;
 use crate::{Frame, Status, Wake};
 
 /// What a camera thread waits for.
@@ -14,9 +15,10 @@ pub enum Event {
     /// The user answered the camera permission question.
     #[cfg(target_os = "macos")]
     Permission(bool),
-    /// The system reported that the camera can no longer deliver, for this reason.
-    #[cfg(target_os = "macos")]
+    /// The camera can no longer deliver, for this reason.
     Lost(String),
+    /// A photo is wanted. Only for cameras that take their own.
+    Take(Taken),
 }
 
 #[derive(Default)]
@@ -86,7 +88,6 @@ impl Shared {
     }
 
     /// Number of frames published so far.
-    #[cfg(target_os = "macos")]
     pub fn seq(&self) -> u64 {
         lock(&self.frames).seq
     }
