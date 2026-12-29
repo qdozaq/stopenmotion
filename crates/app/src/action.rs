@@ -1,0 +1,233 @@
+//! Everything the app can be asked to do. As JSON: `{"type": "set_fps", "fps": 24}`.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use stopenmotion_core::{Guide, Onion, Overlay};
+use stopenmotion_media::Format;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    // Camera
+    RefreshCameras,
+    /// `id: null` turns the camera off.
+    SelectCamera { id: Option<String> },
+    Capture,
+
+    // Playhead and playback. `pos` counts timeline slots including the live one; `frame` counts frames from 0.
+    Goto { pos: usize },
+    GotoFrame { frame: usize },
+    GotoLive,
+    Step { by: i64 },
+    Play,
+    Stop,
+    TogglePlay,
+    SetFps { fps: f64 },
+    SetLoop { on: bool },
+    /// First and last frame to play and export, both included; null = all.
+    SetRange { range: Option<[usize; 2]> },
+
+    // Frames
+    SelectFrames { range: Option<[usize; 2]> },
+    DeleteFrames { from: usize, to: usize },
+    DuplicateFrames { from: usize, to: usize },
+    /// Moves frames in front of what is at timeline slot `pos` now.
+    MoveFrames { from: usize, to: usize, pos: usize },
+    /// Removes a frame so that the next picture takes its place. The one after that goes where
+    /// pictures went before.
+    RetakeFrame { frame: usize },
+    /// Where the next pictures go: before frame `at`.
+    SetLivePosition { at: usize },
+    /// Image files or folders of them. They land where the next picture would.
+    ImportFrames { paths: Vec<PathBuf> },
+
+    // Drawing aids
+    SetOnion { onion: Onion },
+    ShowGuides { on: bool },
+    /// Adds the guide, or replaces the one with the same id. Id 0 = new.
+    PutGuide { guide: Guide },
+    DeleteGuide { id: u64 },
+    ShowOverlays { on: bool },
+    /// A video file, image, folder of images, or http(s) URL. Times are seconds into the video.
+    ImportOverlay {
+        source: String,
+        #[serde(default)]
+        start: f64,
+        #[serde(default)]
+        duration: Option<f64>,
+    },
+    /// Replaces the overlay with the same id.
+    PutOverlay { overlay: Overlay },
+    DeleteOverlay { id: u64 },
+    Select { item: Selected },
+    SetTool { tool: Tool },
+
+    // Project
+    NewProject {
+        #[serde(default)]
+        path: Option<PathBuf>,
+    },
+    OpenProject { path: PathBuf },
+    /// Copies the project to a new folder and goes on there.
+    SaveAs { path: PathBuf },
+    Rename { name: String },
+    Undo,
+    Redo,
+    /// Video: `out` is the file. Images: `out` is the folder. `range` null = the play range.
+    Export {
+        format: Format,
+        out: PathBuf,
+        #[serde(default)]
+        range: Option<[usize; 2]>,
+        /// Null = the project's size.
+        #[serde(default)]
+        size: Option<[u32; 2]>,
+    },
+
+    // Interface
+    SetCaptureKey { key: String },
+    Ui { ui: UiState },
+    CancelJob { id: u64 },
+    Dismiss { id: u64 },
+
+    // Simulation
+    /// Replaces the project with a scratch one in the given state. See [`Simulated`].
+    Simulate { state: Box<Simulated> },
+    /// Makes the camera look failed with this message; null = back to normal.
+    SimulateCameraError { message: Option<String> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Selected {
+    #[default]
+    None,
+    Guide(u64),
+    Overlay(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    #[default]
+    Select,
+    Pen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dialog {
+    Export,
+    ImportOverlay,
+    Settings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    pub dialog: Option<Dialog>,
+    pub dev_tools: bool,
+    pub inspector: bool,
+    /// Width of a frame in the timeline, in points.
+    pub timeline_zoom: f32,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        UiState { dialog: None, dev_tools: false, inspector: true, timeline_zoom: 88.0 }
+    }
+}
+
+/// A state to put the app in. Everything is optional; what is left out is as in a new project.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Simulated {
+    /// Fields of a project, as `/state` shows them. Frames whose file does not exist are left out.
+    pub project: serde_json::Value,
+    /// Draw this many test frames.
+    pub frames: usize,
+    /// Add a drawn overlay clip of this many frames at `overlay_fps`.
+    pub overlay_frames: usize,
+    pub overlay_fps: Option<f64>,
+    /// Timeline position; left out = live.
+    pub pos: Option<usize>,
+    pub playing: bool,
+    pub camera: Option<String>,
+    pub camera_error: Option<String>,
+    pub selected: Selected,
+    pub tool: Tool,
+    pub ui: Option<UiState>,
+}
+
+impl Action {
+    /// Its name as in JSON.
+    pub fn name(&self) -> String {
+        let value = serde_json::to_value(self).unwrap_or_default();
+        value["type"].as_str().unwrap_or("?").to_owned()
+    }
+}
+
+/// One of each, as documentation for the control API; a test keeps them parsing.
+pub const EXAMPLES: &str = r#"[
+{"type":"refresh_cameras"},
+{"type":"select_camera","id":"sim"},
+{"type":"capture"},
+{"type":"goto","pos":3},
+{"type":"goto_frame","frame":0},
+{"type":"goto_live"},
+{"type":"step","by":-1},
+{"type":"play"},
+{"type":"stop"},
+{"type":"toggle_play"},
+{"type":"set_fps","fps":12},
+{"type":"set_loop","on":true},
+{"type":"set_range","range":[2,8]},
+{"type":"select_frames","range":[1,2]},
+{"type":"delete_frames","from":1,"to":2},
+{"type":"duplicate_frames","from":0,"to":0},
+{"type":"move_frames","from":0,"to":1,"pos":4},
+{"type":"retake_frame","frame":3},
+{"type":"set_live_position","at":2},
+{"type":"import_frames","paths":["/path/to/folder","/path/to/a.jpg"]},
+{"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},
+{"type":"show_guides","on":true},
+{"type":"put_guide","guide":{"name":"Arc","anchors":[{"p":[0.2,0.8],"h_out":[0.2,-0.5]},{"p":[1.5,0.8],"h_in":[-0.2,-0.5]}],"ticks":12,"easing":"cubic_in_out"}},
+{"type":"put_guide","guide":{"anchors":[{"p":[0.2,0.5]},{"p":[1.5,0.5]}],"easing":{"custom":[0.4,0.0,0.2,1.0]}}},
+{"type":"delete_guide","id":5},
+{"type":"show_overlays","on":true},
+{"type":"import_overlay","source":"/path/to/video.mp4","start":1.5,"duration":10},
+{"type":"put_overlay","overlay":{"id":6,"center":[0.9,0.5],"scale":[0.5,0.5],"rotation":15,"opacity":0.4,"start":4,"timing":{"mode":"real_time","speed":1.0}}},
+{"type":"delete_overlay","id":6},
+{"type":"select","item":{"guide":5}},
+{"type":"set_tool","tool":"pen"},
+{"type":"new_project"},
+{"type":"open_project","path":"/path/to/project"},
+{"type":"save_as","path":"/path/to/copy"},
+{"type":"rename","name":"My film"},
+{"type":"undo"},
+{"type":"redo"},
+{"type":"export","format":"mp4","out":"/tmp/film.mp4","range":[0,23]},
+{"type":"set_capture_key","key":"Space"},
+{"type":"ui","ui":{"dialog":"export","dev_tools":true}},
+{"type":"cancel_job","id":1},
+{"type":"dismiss","id":1},
+{"type":"simulate","state":{"frames":24,"overlay_frames":48,"project":{"fps":12},"pos":5,"playing":false,"camera":"sim"}},
+{"type":"simulate_camera_error","message":"The camera was unplugged"}
+]"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn examples_parse_and_cover_every_action() {
+        let examples: Vec<Action> = serde_json::from_str(EXAMPLES).unwrap();
+        let names: std::collections::BTreeSet<_> = examples.iter().map(Action::name).collect();
+        // serde lists every variant when it meets one it does not know.
+        let err = serde_json::from_str::<Action>(r#"{"type":"?"}"#).unwrap_err().to_string();
+        let known: std::collections::BTreeSet<_> =
+            err.split('`').skip(3).step_by(2).map(str::to_owned).collect();
+        assert!(known.len() > 30, "{err}");
+        assert_eq!(names, known);
+    }
+}

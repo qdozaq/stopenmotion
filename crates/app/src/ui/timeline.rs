@@ -1,0 +1,427 @@
+//! The bottom of the window: transport, scrubber and the strip of frames.
+
+use super::Actions;
+use super::canvas::paint_fitted;
+use super::theme::{self, ACCENT, LIVE, TEXT, WEAK, icon_button};
+use crate::action::{Action, UiState};
+use crate::engine::Engine;
+use crate::images::{Images, Size};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, DragValue, FontId, Layout, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
+};
+use egui_phosphor::regular as icon;
+use stopenmotion_core::Slot;
+use stopenmotion_core::project::{MAX_FPS, MIN_FPS};
+
+pub const HEIGHT: f32 = 160.0;
+const BAR: f32 = 48.0;
+const RULER: f32 = 22.0;
+const CELL: f32 = 66.0;
+const GAP: f32 = 2.0;
+
+#[derive(Default)]
+pub struct Timeline {
+    /// Playhead and zoom last scrolled to.
+    shown: Option<(u64, usize, u32)>,
+    drag: Option<Drag>,
+    /// Frame a context menu was opened on.
+    menu: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Scrub,
+    /// With how far from the edge it was grabbed, so that a click alone moves nothing.
+    RangeStart(f32),
+    RangeEnd(f32),
+    /// By id: pictures may arrive while it is being dragged.
+    Frame(u64),
+}
+
+impl Timeline {
+    pub fn show(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
+        let area = ui.max_rect();
+        let bar = Rect::from_min_size(area.min, vec2(area.width(), BAR));
+        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 0.0))), |ui| transport(ui, engine, out));
+        let strip = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
+        ui.painter().rect_filled(strip, 0.0, theme::SUNKEN);
+        ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| self.strip(ui, engine, images, out));
+    }
+
+    fn strip(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
+        let project = &engine.project;
+        let slots = project.frames.len() + 1;
+        let cell = engine.ui.timeline_zoom;
+        const PAD: f32 = 12.0;
+        let width = slots as f32 * cell + 2.0 * PAD;
+        ScrollArea::horizontal().auto_shrink(false).id_salt(engine.epoch).show_viewport(ui, |ui, visible| {
+            let (rect, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), RULER + CELL), Sense::hover());
+            let left = rect.left() + PAD;
+            let x_of = |pos: usize| left + pos as f32 * cell;
+            let pos_at = |x: f32| (((x - left) / cell).floor().max(0.0) as usize).min(slots - 1);
+            let ruler = Rect::from_min_size(rect.min, vec2(rect.width(), RULER));
+            let cells = Rect::from_min_size(rect.min + vec2(0.0, RULER), vec2(rect.width(), CELL));
+
+            let first = ((visible.min.x - PAD) / cell).floor().max(0.0) as usize;
+            let last = (((visible.max.x - PAD) / cell).ceil().max(0.0) as usize).min(slots);
+            let painter = ui.painter().clone();
+
+            // Ruler: numbers where there is room, and the play range.
+            let every = [1, 2, 5, 10, 20, 50, 100, 200, 500].into_iter().find(|n| *n as f32 * cell >= 34.0).unwrap_or(1000);
+            if let Some([a, b]) = project.range {
+                let band = Rect::from_min_max(
+                    pos2(x_of(project.pos_of(Slot::Frame(a))), ruler.top()),
+                    pos2(x_of(project.pos_of(Slot::Frame(b)) + 1) - GAP, ruler.bottom()),
+                );
+                painter.rect_filled(band, 0.0, Color32::from_rgb(58, 44, 18));
+                for x in [band.left(), band.right()] {
+                    painter.vline(x, band.y_range(), Stroke::new(3.0, ACCENT));
+                }
+            }
+            for pos in first..last {
+                if let Slot::Frame(i) = project.slot(pos)
+                    && (i == 0 || (i + 1).is_multiple_of(every))
+                {
+                    let at = pos2(x_of(pos) + (cell - GAP) / 2.0, ruler.center().y - 3.0);
+                    let color = if pos == engine.pos { TEXT } else { WEAK };
+                    painter.text(at, Align2::CENTER_CENTER, i + 1, FontId::proportional(11.0), color);
+                }
+            }
+
+            for pos in first..last {
+                let cell_rect = Rect::from_min_size(pos2(x_of(pos), cells.top()), vec2((cell - GAP).max(1.0), CELL - 6.0));
+                let radius = CornerRadius::same(if cell > 20.0 { 4 } else { 0 });
+                match project.slot(pos) {
+                    Slot::Live => paint_live(ui, cell_rect, radius, engine),
+                    Slot::Frame(i) => {
+                        painter.rect_filled(cell_rect, radius, Color32::BLACK);
+                        if let Some(texture) =
+                            engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb).or_else(|| images.any(&p)))
+                        {
+                            paint_thumb(&painter, &texture, cell_rect);
+                        }
+                        let outside = project.range.is_some_and(|[a, b]| i < a || i > b);
+                        if outside {
+                            painter.rect_filled(cell_rect, radius, Color32::from_black_alpha(150));
+                        }
+                        if engine.picked.is_some_and(|(a, b)| a < b && (a..=b).contains(&i)) {
+                            painter.rect_filled(cell_rect, radius, ACCENT.gamma_multiply(0.3));
+                            painter.rect_stroke(cell_rect, radius, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                        }
+                    }
+                }
+                if pos == engine.pos {
+                    let color = match project.slot(pos) {
+                        Slot::Live => LIVE,
+                        Slot::Frame(i) if engine.picked.is_some_and(|(a, b)| (a..=b).contains(&i)) => ACCENT,
+                        Slot::Frame(_) => Color32::WHITE,
+                    };
+                    painter.rect_stroke(cell_rect, radius, Stroke::new(2.0, color), StrokeKind::Inside);
+                }
+            }
+            // Playhead
+            let x = x_of(engine.pos) + (cell - GAP) / 2.0;
+            painter.add(egui::Shape::convex_polygon(
+                vec![pos2(x - 5.0, cells.top() - 6.0), pos2(x + 5.0, cells.top() - 6.0), pos2(x, cells.top())],
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
+
+            let named = |r: Response, name: &str| {
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, name));
+                r
+            };
+            let on_ruler = named(ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag()), "Scrubber");
+            let on_cells = named(ui.interact(cells, ui.scope_id().with("cells"), Sense::click_and_drag()), "Frames");
+            self.scrub(ui, &on_ruler, engine, &x_of, &pos_at, out);
+            self.frames(ui, &on_cells, engine, cells, &x_of, &pos_at, out);
+
+            // Keep the playhead in sight when it moves, but let the user scroll away from it.
+            let now = Some((engine.epoch, engine.pos, cell.to_bits()));
+            if self.shown != now && self.drag.is_none() {
+                let zoomed = self.shown.is_some_and(|s| s.2 != cell.to_bits());
+                let margin = if engine.playing() { cell * 2.0 } else { cell * 0.6 };
+                let around = Rect::from_x_y_ranges(x_of(engine.pos) - margin..=x_of(engine.pos) + cell + margin, cells.y_range());
+                let align = zoomed.then_some(Align::Center);
+                ui.scroll_to_rect_animation(around, align, egui::style::ScrollAnimation::none());
+            }
+            // Dragging against an end of the strip goes on past it.
+            if self.drag.is_some()
+                && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+            {
+                let sight = ui.clip_rect();
+                let push = (sight.left() + 30.0 - p.x).max(0.0) - (p.x - sight.right() + 30.0).max(0.0);
+                if push != 0.0 {
+                    let by = vec2(push.clamp(-40.0, 40.0) * 0.5, 0.0);
+                    ui.scroll_with_delta_animation(by, egui::style::ScrollAnimation::none());
+                    ui.ctx().request_repaint();
+                }
+            }
+            self.shown = now;
+        });
+    }
+
+    fn scrub(
+        &mut self, ui: &Ui, r: &Response, engine: &Engine, x_of: &dyn Fn(usize) -> f32,
+        pos_at: &dyn Fn(f32) -> usize, out: &mut Actions,
+    ) {
+        let project = &engine.project;
+        // The edges of the range, where they can be grabbed.
+        let edges = project.range.map(|[a, b]| {
+            (x_of(project.pos_of(Slot::Frame(a))), x_of(project.pos_of(Slot::Frame(b)) + 1) - GAP)
+        });
+        let edge_at = |p: Pos2| {
+            let (a, b) = edges?;
+            let (near_a, near_b) = ((p.x - a).abs(), (p.x - b).abs());
+            if near_a.min(near_b) > 6.0 {
+                None
+            } else if near_a <= near_b {
+                Some(Drag::RangeStart(p.x - a))
+            } else {
+                Some(Drag::RangeEnd(p.x - b))
+            }
+        };
+        if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            self.drag = r.interact_pointer_pos().map(|p| edge_at(p).unwrap_or(Drag::Scrub));
+        }
+        if let (Some(drag), Some(p)) = (self.drag, r.interact_pointer_pos()) {
+            let pos = pos_at(p.x);
+            let half = engine.ui.timeline_zoom / 2.0;
+            let x = match drag {
+                Drag::RangeStart(grip) => p.x - grip + half,
+                Drag::RangeEnd(grip) => p.x - grip + GAP - half,
+                _ => p.x,
+            };
+            let frame = match project.slot(pos_at(x)) {
+                Slot::Frame(i) => i,
+                Slot::Live => project.live_at.saturating_sub(1),
+            };
+            match (drag, project.range) {
+                (Drag::Scrub, _) if pos != engine.pos => out.push(Action::Goto { pos }),
+                (Drag::RangeStart(_), Some([a, b])) if frame != a && frame <= b => {
+                    out.push(Action::SetRange { range: Some([frame, b]) });
+                }
+                (Drag::RangeEnd(_), Some([a, b])) if frame != b && frame >= a => {
+                    out.push(Action::SetRange { range: Some([a, frame]) });
+                }
+                _ => {}
+            }
+        }
+        // A tap so quick that it was over within one UI frame.
+        if r.clicked()
+            && self.drag.is_none()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            out.push(Action::Goto { pos: pos_at(p.x) });
+        }
+        if !matches!(self.drag, Some(Drag::Frame(_))) && !ui.input(|i| i.pointer.primary_down()) {
+            self.drag = None;
+        }
+        if r.hover_pos().is_some_and(|p| edge_at(p).is_some()) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frames(
+        &mut self, ui: &Ui, r: &Response, engine: &Engine, cells: Rect, x_of: &dyn Fn(usize) -> f32,
+        pos_at: &dyn Fn(f32) -> usize, out: &mut Actions,
+    ) {
+        let project = &engine.project;
+        let n = project.frames.len();
+        if r.clicked()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            let pos = pos_at(p.x);
+            let anchor = match engine.slot() {
+                Slot::Frame(i) => i,
+                Slot::Live => project.live_at.min(n.saturating_sub(1)),
+            };
+            match project.slot(pos) {
+                Slot::Frame(i) if ui.input(|i| i.modifiers.shift) => {
+                    out.push(Action::SelectFrames { range: Some([anchor, i]) });
+                }
+                _ => out.push(Action::Goto { pos }),
+            }
+        }
+        if r.drag_started_by(egui::PointerButton::Primary)
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            && let Slot::Frame(i) = project.slot(pos_at(p.x))
+        {
+            self.drag = Some(Drag::Frame(project.frames[i].id));
+        }
+        if let Some(Drag::Frame(id)) = self.drag {
+            let from = project.frames.iter().position(|f| f.id == id);
+            // Dragging one of several picked frames takes them all.
+            let block = from.map(|i| engine.picked.filter(|(a, b)| (*a..=*b).contains(&i)).unwrap_or((i, i)));
+            let pointer = r.interact_pointer_pos().or(ui.input(|i| i.pointer.latest_pos()));
+            if let (Some(p), Some((from, to))) = (pointer, block) {
+                // The gap between slots nearest the pointer.
+                let pos = ((p.x - x_of(0)) / engine.ui.timeline_zoom).round().max(0.0) as usize;
+                let pos = pos.min(n + 1);
+                ui.painter().vline(x_of(pos) - GAP / 2.0, cells.y_range(), Stroke::new(3.0, ACCENT));
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                // Escape ends a drag too, but without letting go of the button.
+                let dropped = r.drag_stopped() && ui.input(|i| i.pointer.primary_released());
+                let (first, last) = (project.pos_of(Slot::Frame(from)), project.pos_of(Slot::Frame(to)));
+                if dropped && !(first..=last + 1).contains(&pos) {
+                    out.push(Action::MoveFrames { from, to, pos });
+                }
+            }
+            if r.drag_stopped() {
+                self.drag = None;
+            }
+            if !ui.input(|i| i.pointer.primary_down()) {
+                self.drag = None;
+            }
+        }
+
+        if r.secondary_clicked()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            self.menu = pos_at(p.x);
+        }
+        let slot = project.slot(self.menu);
+        r.context_menu(|ui| {
+            ui.set_min_width(210.0);
+            let Slot::Frame(i) = slot else {
+                let end = project.live_at == n;
+                if ui.add_enabled(!end, egui::Button::new("Take pictures at the end again")).clicked() {
+                    out.push(Action::SetLivePosition { at: n });
+                }
+                return;
+            };
+            let (from, to) = engine.picked.filter(|(a, b)| (*a..=*b).contains(&i)).unwrap_or((i, i));
+            let many = to > from;
+            ui.weak(if many { format!("Frames {} to {}", from + 1, to + 1) } else { format!("Frame {}", i + 1) });
+            if ui.button("Duplicate").clicked() {
+                out.push(Action::DuplicateFrames { from, to });
+            }
+            if ui.button("Delete").clicked() {
+                out.push(Action::DeleteFrames { from, to });
+            }
+            if !many && ui.button("Take again").on_hover_text("Deletes this frame and takes the next picture in its place").clicked() {
+                out.push(Action::RetakeFrame { frame: i });
+            }
+            ui.separator();
+            if ui.button("Take pictures after this").clicked() {
+                out.push(Action::SetLivePosition { at: to + 1 });
+            }
+            if project.live_at != n && ui.button("Take pictures at the end").clicked() {
+                out.push(Action::SetLivePosition { at: n });
+            }
+            ui.separator();
+            let (a, b) = project.play_range().unwrap_or((0, 0));
+            if many {
+                if ui.button("Play and export only these").clicked() {
+                    out.push(Action::SetRange { range: Some([from, to]) });
+                }
+            } else {
+                if ui.add(egui::Button::new("Start the play range here").shortcut_text("I")).clicked() {
+                    out.push(Action::SetRange { range: Some([i, b.max(i)]) });
+                }
+                if ui.add(egui::Button::new("End the play range here").shortcut_text("O")).clicked() {
+                    out.push(Action::SetRange { range: Some([a.min(i), i]) });
+                }
+            }
+            if project.range.is_some() && ui.button("Clear the play range").clicked() {
+                out.push(Action::SetRange { range: None });
+            }
+        });
+    }
+}
+
+/// Shows the middle of the picture where the cell is too narrow for all of it.
+fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect) {
+    let part = rect.aspect_ratio() / texture.aspect_ratio();
+    if part >= 1.0 {
+        return paint_fitted(painter, texture, rect, Color32::WHITE);
+    }
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), vec2(part, 1.0));
+    painter.image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+fn paint_live(ui: &Ui, rect: Rect, radius: CornerRadius, engine: &Engine) {
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, Color32::from_rgb(44, 26, 26));
+    if engine.pos != engine.project.live_at {
+        painter.rect_stroke(rect, radius, Stroke::new(1.0, LIVE.gamma_multiply(0.5)), StrokeKind::Inside);
+    }
+    if rect.width() > 30.0 {
+        painter.text(rect.center() - vec2(0.0, 7.0), Align2::CENTER_CENTER, icon::CAMERA, FontId::proportional(20.0), LIVE);
+        painter.text(rect.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, "Live", FontId::proportional(11.0), LIVE);
+    }
+}
+
+fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let project = &engine.project;
+    let n = project.frames.len();
+    let area = ui.max_rect();
+    // Three groups: speed at the left, the playback buttons in the very middle, zoom at the right.
+    ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.label("Speed");
+        let mut fps = project.fps;
+        let field = DragValue::new(&mut fps).range(MIN_FPS..=MAX_FPS).speed(0.1).max_decimals(3).suffix(" fps").update_while_editing(false);
+        if ui.add(field).on_hover_text("Frames per second. Drag, or click to type.").accessible_name("Speed").changed() {
+            out.push(Action::SetFps { fps });
+        }
+        for preset in [8.0, 12.0, 15.0, 24.0] {
+            let button = egui::Button::selectable(project.fps == preset, format!("{preset}"));
+            if ui.add(button).accessible_name(format!("{preset} fps")).clicked() {
+                out.push(Action::SetFps { fps: preset });
+            }
+        }
+    });
+
+    let middle = Rect::from_center_size(area.center(), vec2(330.0, BAR));
+    ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let loops = if project.looped { "Loop is on" } else { "Loop is off" };
+        if icon_button(ui, icon::REPEAT, loops, project.looped, true).clicked() {
+            out.push(Action::SetLoop { on: !project.looped });
+        }
+        if icon_button(ui, icon::CARET_LEFT, "Previous frame (←)", false, engine.pos > 0).clicked() {
+            out.push(Action::Step { by: -1 });
+        }
+        let (symbol, name) = if engine.playing() { (icon::PAUSE, "Stop (P)") } else { (icon::PLAY, "Play (P)") };
+        let play = egui::Button::new(RichText::new(symbol).size(20.0)).min_size(vec2(44.0, 34.0));
+        if ui.add_enabled(n > 0, play).on_hover_text(name).accessible_name(name).clicked() {
+            out.push(Action::TogglePlay);
+        }
+        if icon_button(ui, icon::CARET_RIGHT, "Next frame (→)", false, engine.pos < n).clicked() {
+            out.push(Action::Step { by: 1 });
+        }
+        let live = engine.slot() == Slot::Live;
+        if icon_button(ui, icon::VIDEO_CAMERA, "Go to the live camera (L)", live, !live).clicked() {
+            out.push(Action::GotoLive);
+        }
+        ui.add_space(4.0);
+        let text = RichText::new(format!("{}  Take picture", icon::CAMERA)).color(Color32::WHITE).strong();
+        let button = egui::Button::new(text).fill(Color32::from_rgb(196, 48, 40)).min_size(vec2(112.0, 34.0));
+        if ui
+            .add_enabled(engine.live_frame().is_some(), button)
+            .on_hover_text(format!("{} key", engine.settings.capture_key))
+            .accessible_name("Take picture")
+            .clicked()
+        {
+            out.push(Action::Capture);
+        }
+    });
+
+    ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)), |ui| {
+        let mut zoom = engine.ui.timeline_zoom;
+        ui.spacing_mut().slider_width = 90.0;
+        let slider = egui::Slider::new(&mut zoom, 6.0..=240.0).logarithmic(true).show_value(false);
+        if ui.add(slider).on_hover_text("Size of the frames below").accessible_name("Timeline zoom").changed() {
+            out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
+        }
+        ui.separator();
+        let seconds = |frames: usize| {
+            let s = frames as f64 / project.fps;
+            format!("{}:{:05.2}", (s / 60.0) as u64, s % 60.0)
+        };
+        let text = format!("{} / {}", seconds(project.time_of(engine.slot())), seconds(n));
+        ui.label(RichText::new(text).color(WEAK)).on_hover_text("Time at this speed");
+    });
+}

@@ -1,0 +1,153 @@
+//! Everything that touches ffmpeg, ffprobe or yt-dlp, plus image-sequence writing.
+//! No UI and no project knowledge: callers pass paths and get paths back.
+
+mod download;
+mod export;
+mod extract;
+mod files;
+mod pictures;
+mod probe;
+mod process;
+mod tools;
+
+pub use tools::find_tool;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Message tells the user how to install it.
+    #[error("{0}")]
+    MissingTool(String),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Failed(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Shared between a running job and whoever shows its progress bar.
+#[derive(Clone, Default)]
+pub struct Progress {
+    permille: Arc<AtomicU32>,
+    cancelled: Arc<AtomicBool>,
+}
+impl Progress {
+    pub fn set(&self, fraction: f32) {
+        self.permille.store((fraction.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+    }
+    pub fn get(&self) -> f32 {
+        self.permille.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoInfo {
+    /// As displayed, i.e. after applying rotation metadata.
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub duration: f64,
+}
+
+pub fn probe(video: &Path) -> Result<VideoInfo> {
+    probe_with(video, &Progress::default())
+}
+
+/// [`probe`] that can be cancelled: a long file that does not state its length takes a while.
+pub fn probe_with(video: &Path, progress: &Progress) -> Result<VideoInfo> {
+    probe::inspect(video, progress).map(|source| source.info)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Trim {
+    /// Seconds into the video.
+    pub start: f64,
+    /// Seconds to keep; None = to the end.
+    pub duration: Option<f64>,
+}
+
+/// Decodes `video` at its native frame rate into `out_dir/000001.jpg`, ... (created if needed).
+/// Never upscales; the longest side is at most `max_side`. Returns the files in order.
+/// On error or cancel, files it wrote are removed.
+pub fn extract_frames(
+    video: &Path, out_dir: &Path, trim: Trim, max_side: u32, progress: &Progress,
+) -> Result<Vec<PathBuf>> {
+    extract::extract_frames(video, out_dir, trim, max_side, progress)
+}
+
+/// Downloads a video by URL (YouTube or anything yt-dlp supports) into `out_dir`, at most 720p,
+/// video only. Returns the file. Accepts only http(s) URLs.
+pub fn download(url: &str, out_dir: &Path, progress: &Progress) -> Result<PathBuf> {
+    download::download(url, out_dir, progress)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Jpg,
+    Png,
+    Tiff,
+    Bmp,
+    Webp,
+    /// H.264, yuv420p, faststart: plays everywhere.
+    Mp4,
+    /// ProRes 422 HQ: for editing.
+    Mov,
+}
+impl Format {
+    pub const ALL: [Format; 7] = [
+        Format::Jpg,
+        Format::Png,
+        Format::Tiff,
+        Format::Bmp,
+        Format::Webp,
+        Format::Mp4,
+        Format::Mov,
+    ];
+    pub fn is_video(self) -> bool {
+        matches!(self, Format::Mp4 | Format::Mov)
+    }
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Jpg => "jpg",
+            Format::Png => "png",
+            Format::Tiff => "tiff",
+            Format::Bmp => "bmp",
+            Format::Webp => "webp",
+            Format::Mp4 => "mp4",
+            Format::Mov => "mov",
+        }
+    }
+}
+
+pub struct ExportSpec {
+    /// Source image files in playback order. The same path may appear more than once.
+    pub frames: Vec<PathBuf>,
+    pub fps: f64,
+    /// Output size; sources of another shape are letterboxed on black, never stretched.
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    /// Video: the output file. Image sequence: a folder, which gets `<name>_0001.<ext>`, ...
+    pub out: PathBuf,
+    /// File-name stem for image sequences.
+    pub name: String,
+}
+
+/// Returns the path written (the file, or the folder for a sequence).
+/// Leaves no partial output behind on error or cancel, and never damages an existing file
+/// at `out` unless the export succeeded.
+pub fn export(spec: &ExportSpec, progress: &Progress) -> Result<PathBuf> {
+    export::export(spec, progress)
+}

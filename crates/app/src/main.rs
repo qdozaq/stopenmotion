@@ -1,0 +1,124 @@
+use eframe::egui;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use stopenmotion::control::Control;
+use stopenmotion::engine::Options;
+use stopenmotion::headless;
+use stopenmotion::settings::Places;
+use stopenmotion::ui::App;
+
+const HELP: &str = "\
+stopenmotion - stop motion animation
+
+Usage: stopenmotion [OPTIONS] [PROJECT FOLDER]
+
+  --camera ID        use this camera; \"sim\" = simulated, \"none\" = off
+  --data-dir DIR     keep settings, logs and new projects in DIR instead of the usual places
+  --control PORT     let scripts drive the app at http://127.0.0.1:PORT (0 = any free port)
+  --headless         run without a window (needs --control); uses the simulated camera and
+                     a temporary data folder unless told otherwise
+  --size WxH         window size in points (default 1440x900)
+  --scale N          pixels per point in --headless (default 1)
+  -h, --help
+  -V, --version
+";
+
+#[derive(Default)]
+struct Args {
+    project: Option<PathBuf>,
+    camera: Option<String>,
+    data_dir: Option<PathBuf>,
+    control: Option<u16>,
+    headless: bool,
+    config: headless::Config,
+}
+
+fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, String> {
+    let mut out = Args::default();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let name = arg.to_string_lossy().into_owned();
+        let mut value = || args.next().ok_or(format!("{name} needs a value"));
+        let mut text = || value().map(|v| v.to_string_lossy().into_owned());
+        match name.as_str() {
+            "--camera" => out.camera = Some(text()?),
+            "--data-dir" => out.data_dir = Some(std::path::absolute(value()?).map_err(|e| e.to_string())?),
+            "--control" => out.control = Some(text()?.parse().map_err(|_| "--control needs a port number")?),
+            "--headless" => out.headless = true,
+            "--size" => {
+                let text = text()?;
+                let (w, h) = text.split_once('x').ok_or("--size looks like 1440x900")?;
+                let side = |s: &str| s.parse::<f32>().ok().filter(|v| (200.0..=8000.0).contains(v));
+                out.config.size = side(w).zip(side(h)).map(<[f32; 2]>::from).ok_or("--size looks like 1440x900")?;
+            }
+            "--scale" => {
+                let scale = text()?.parse().ok().filter(|v| (0.5..=4.0).contains(v));
+                out.config.scale = scale.ok_or("--scale needs a number from 0.5 to 4")?;
+            }
+            _ if name.starts_with('-') => return Err(format!("Unknown option {name}. See --help.")),
+            _ => out.project = Some(std::path::absolute(&arg).map_err(|e| e.to_string())?),
+        }
+    }
+    if out.headless && out.control.is_none() {
+        return Err("--headless needs --control, or there is no way to reach the app".into());
+    }
+    Ok(out)
+}
+
+fn main() -> ExitCode {
+    for arg in std::env::args_os().skip(1) {
+        match arg.to_str() {
+            Some("-h" | "--help") => {
+                print!("{HELP}");
+                return ExitCode::SUCCESS;
+            }
+            Some("-V" | "--version") => {
+                println!("stopenmotion {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
+    }
+    match parse(std::env::args_os().skip(1)).and_then(run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: Args) -> Result<(), String> {
+    let temporary = (args.headless && args.data_dir.is_none())
+        .then(|| std::env::temp_dir().join(format!("stopenmotion-{}", std::process::id())));
+    let places = args.data_dir.as_ref().or(temporary.as_ref()).map_or_else(Places::standard, |d| Places::inside(d));
+    let camera = args.camera.or(args.headless.then(|| "sim".into()));
+    let options = Options { places, camera, open: args.project };
+    let (port, headless) = (args.control, args.headless);
+    let start = move |ctx: &egui::Context| -> Result<App, String> {
+        let control = port.map(|port| Control::start(port, ctx)).transpose()?.map(|(control, address)| {
+            println!("control API at http://{address}");
+            control
+        });
+        Ok(App::new(ctx, options, control, headless))
+    };
+
+    if headless {
+        let ctx = egui::Context::default();
+        let app = start(&ctx)?;
+        headless::run(args.config, ctx, app);
+        if let Some(dir) = temporary {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        return Ok(());
+    }
+
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size(args.config.size)
+        .with_min_inner_size([900.0, 560.0])
+        .with_title("stopenmotion")
+        .with_drag_and_drop(true);
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native("stopenmotion", options, Box::new(|cc| Ok(Box::new(start(&cc.egui_ctx)?))))
+        .map_err(|e| e.to_string())
+}

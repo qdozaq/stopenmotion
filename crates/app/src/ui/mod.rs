@@ -1,0 +1,490 @@
+//! The interface. Parts of it read the engine and push [`Action`]s; those run once drawing is done.
+
+mod canvas;
+mod dev;
+mod dialogs;
+mod inspector;
+mod theme;
+mod timeline;
+
+use crate::action::{Action, Dialog, Selected, Tool, UiState};
+use crate::control::Control;
+use crate::engine::{Engine, Options};
+use crate::files;
+use crate::images::Images;
+use crate::log::Level;
+use eframe::egui::{self, Align, Button, Event, Frame, Key, Layout, Margin, Modifiers, Panel, RichText, Ui, vec2};
+use egui_phosphor::regular as icon;
+use std::path::PathBuf;
+use std::sync::Arc;
+use stopenmotion_core::{Onion, Slot};
+use theme::{ACCENT, LIVE, WEAK, icon_button};
+
+/// What one UI frame wants done.
+type Actions = Vec<Action>;
+
+pub struct App {
+    // Dropped first: it saves the project.
+    pub engine: Engine,
+    images: Images,
+    control: Option<Control>,
+    headless: bool,
+    canvas: canvas::Canvas,
+    timeline: timeline::Timeline,
+    dialogs: dialogs::Dialogs,
+    dev: dev::DevTools,
+    title: String,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, options: Options, control: Option<Control>, headless: bool) -> App {
+        theme::apply(ctx);
+        if headless {
+            // Nobody watches the fades, and screenshots should not catch them half way.
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        }
+        let repaint = ctx.clone();
+        let wake = Arc::new(move || repaint.request_repaint());
+        App {
+            engine: Engine::new(options, wake),
+            images: Images::new(ctx),
+            control,
+            headless,
+            canvas: Default::default(),
+            timeline: Default::default(),
+            dialogs: Default::default(),
+            dev: Default::default(),
+            title: String::new(),
+        }
+    }
+
+    /// Before the pass: adds simulated input.
+    pub fn feed(&mut self, input: &mut egui::RawInput) {
+        if let Some(control) = &mut self.control {
+            control.feed(&mut input.events);
+        }
+    }
+
+    /// Everything that must go on even while the window is hidden.
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        self.engine.tick();
+        if let Some(control) = &mut self.control {
+            control.poll(&mut self.engine, !self.images.idle(), ctx);
+        }
+        if let Some(delay) = self.engine.next_frame_in() {
+            ctx.request_repaint_after(delay);
+        }
+        // For autosave, notices and capture timeouts, which go by the clock.
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    /// After the pass: keeps what the control API reports.
+    pub fn see(&mut self, output: &egui::FullOutput) {
+        if let Some(control) = &mut self.control {
+            control.see(output);
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.images.begin(self.engine.epoch);
+        let mut out = Actions::new();
+        self.keys(&ctx, &mut out);
+        self.dropped_files(&ctx, &mut out);
+
+        let panel = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6));
+        Panel::top("top").frame(panel).exact_size(42.0).show(ui, |ui| self.top_bar(ui, &mut out));
+        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::HEIGHT).show(ui, |ui| {
+            self.timeline.show(ui, &self.engine, &mut self.images, &mut out);
+        });
+        if self.engine.ui.dev_tools {
+            Panel::left("dev").frame(panel).default_size(330.0).size_range(260.0..=560.0).show(ui, |ui| {
+                self.dev.show(ui, &self.engine, &mut out);
+            });
+        }
+        if self.engine.ui.inspector {
+            Panel::right("inspector").frame(panel).exact_size(294.0).show(ui, |ui| {
+                inspector::show(ui, &self.engine, &mut out);
+            });
+        }
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BACKDROP)).show(ui, |ui| {
+            self.canvas.show(ui, &self.engine, &mut self.images, &mut out);
+            self.messages(ui, &mut out);
+        });
+        self.dialogs.show(&ctx, &self.engine, self.headless, &mut out);
+
+        for action in out {
+            // Failures are shown to the user by the engine.
+            let _ = self.engine.dispatch(action);
+            ctx.request_repaint();
+        }
+        let title = format!("{} — stopenmotion", self.engine.project.name);
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui, out: &mut Actions) {
+        let engine = &self.engine;
+        ui.horizontal_centered(|ui| {
+            let name = format!("{}  {}", icon::FILM_STRIP, shorten(&engine.project.name, 24));
+            ui.menu_button(RichText::new(name).strong(), |ui| project_menu(ui, engine, &mut self.dialogs, self.headless, out))
+                .response
+                .accessible_name("Project menu");
+            ui.separator();
+            if icon_button(ui, icon::ARROW_U_UP_LEFT, "Undo", false, engine.can_undo()).clicked() {
+                out.push(Action::Undo);
+            }
+            if icon_button(ui, icon::ARROW_U_UP_RIGHT, "Redo", false, engine.can_redo()).clicked() {
+                out.push(Action::Redo);
+            }
+            ui.separator();
+            for (tool, symbol, name) in [
+                (Tool::Select, icon::CURSOR, "Select and move (V)"),
+                (Tool::Pen, icon::BEZIER_CURVE, "Draw a motion path (B)"),
+            ] {
+                if icon_button(ui, symbol, name, engine.tool == tool, true).clicked() {
+                    out.push(Action::SetTool { tool });
+                }
+            }
+            ui.separator();
+            camera_menu(ui, engine, out);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let state = &engine.ui;
+                let toggle = |f: &dyn Fn(&mut UiState)| {
+                    let mut ui = state.clone();
+                    f(&mut ui);
+                    Action::Ui { ui }
+                };
+                if icon_button(ui, icon::SIDEBAR_SIMPLE, "Show or hide the side panel", state.inspector, true).clicked() {
+                    out.push(toggle(&|s| s.inspector = !s.inspector));
+                }
+                if icon_button(ui, icon::BUG, "Developer tools", state.dev_tools, true).clicked() {
+                    out.push(toggle(&|s| s.dev_tools = !s.dev_tools));
+                }
+                if icon_button(ui, icon::GEAR_SIX, "Settings", false, true).clicked() {
+                    out.push(toggle(&|s| s.dialog = Some(Dialog::Settings)));
+                }
+                ui.separator();
+                let export = Button::new(format!("{}  Export", icon::EXPORT));
+                if ui.add_enabled(!engine.project.frames.is_empty(), export).accessible_name("Export").clicked() {
+                    out.push(toggle(&|s| s.dialog = Some(Dialog::Export)));
+                }
+                if ui
+                    .button(format!("{}  Import pictures", icon::IMAGES))
+                    .accessible_name("Import pictures")
+                    .on_hover_text("Add image files as if you had taken them here")
+                    .clicked()
+                {
+                    self.dialogs.pick_pictures(self.headless, false, out);
+                }
+            });
+        });
+    }
+
+    /// Running jobs and notices, stacked in the corner of the picture.
+    fn messages(&self, ui: &mut Ui, out: &mut Actions) {
+        let engine = &self.engine;
+        if engine.jobs.is_empty() && engine.notices.is_empty() {
+            return;
+        }
+        // Above an open dialog, and clear of its buttons.
+        let (corner, at, order) = if engine.ui.dialog.is_some() {
+            (egui::Align2::CENTER_TOP, ui.ctx().content_rect().center_top() + vec2(0.0, 8.0), egui::Order::Tooltip)
+        } else {
+            let at = ui.max_rect().shrink(14.0).right_bottom();
+            (egui::Align2::RIGHT_BOTTOM, at, egui::Order::Foreground)
+        };
+        egui::Area::new(egui::Id::unique("messages"))
+            .pivot(corner)
+            .fixed_pos(at)
+            .order(order)
+            .show(ui.ctx(), |ui| {
+                ui.set_max_width(340.0);
+                let card = Frame::popup(ui.style()).inner_margin(Margin::symmetric(12, 9));
+                for notice in &engine.notices {
+                    card.show(ui, |ui| {
+                        ui.set_width(316.0);
+                        ui.horizontal_top(|ui| {
+                            let (symbol, color) = match notice.level {
+                                Level::Info => (icon::CHECK_CIRCLE, theme::TEXT),
+                                Level::Warn => (icon::WARNING_CIRCLE, ACCENT),
+                                Level::Error => (icon::WARNING_CIRCLE, LIVE),
+                            };
+                            ui.label(RichText::new(symbol).size(17.0).color(color));
+                            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                let close = Button::new(icon::X).frame(false);
+                                if ui.add(close).accessible_name("Dismiss").clicked() {
+                                    out.push(Action::Dismiss { id: notice.id });
+                                }
+                                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                                    ui.add(egui::Label::new(&notice.text).wrap());
+                                    if let Some(path) = &notice.path
+                                        && ui.link("Show the file").clicked()
+                                    {
+                                        reveal(path);
+                                    }
+                                });
+                            });
+                        });
+                    });
+                }
+                for job in &engine.jobs {
+                    card.show(ui, |ui| {
+                        ui.set_width(316.0);
+                        ui.horizontal(|ui| {
+                            ui.label(&job.label);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("Cancel").clicked() {
+                                    out.push(Action::CancelJob { id: job.id });
+                                }
+                                ui.weak(format!("{:.0}%", job.progress.get() * 100.0));
+                            });
+                        });
+                        ui.add(egui::ProgressBar::new(job.progress.get()).desired_height(5.0).fill(ACCENT));
+                    });
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            });
+    }
+
+    fn dropped_files(&mut self, ctx: &egui::Context, out: &mut Actions) {
+        let paths: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        let (videos, pictures): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| files::is_video(p));
+        if !pictures.is_empty() {
+            out.push(Action::ImportFrames { paths: pictures });
+        }
+        // Through the dialog, because nobody wants all of an hour long video.
+        if let Some(video) = videos.first() {
+            self.dialogs.offer(video.to_string_lossy().into_owned());
+            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..self.engine.ui.clone() } });
+        }
+    }
+
+    /// Keyboard shortcuts. Handled before any widget sees the keys, because a focused button
+    /// would take the space bar for itself.
+    fn keys(&mut self, ctx: &egui::Context, out: &mut Actions) {
+        if self.dialogs.assign_key(ctx, out) || self.engine.ui.dialog.is_some() || self.dialogs.renaming() {
+            return;
+        }
+        if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let capture = Key::from_name(&self.engine.settings.capture_key).unwrap_or(Key::Space);
+        let focused = ctx.memory(|m| m.focused().is_some());
+        let mut pressed = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                let &Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true };
+                let wanted = key == capture
+                    || !matches!(key, Key::Tab) && !(focused && matches!(key, Key::Enter | Key::Escape));
+                if wanted {
+                    pressed.push((key, repeat, modifiers));
+                }
+                !wanted
+            });
+        });
+        if !pressed.is_empty() {
+            // Or the arrows would also walk from button to button.
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        for (key, repeat, modifiers) in pressed {
+            if key == capture && !modifiers.command {
+                // Holding the key down must not fill the project with pictures.
+                if !repeat {
+                    out.push(if self.engine.playing() { Action::Stop } else { Action::Capture });
+                }
+            } else if !self.canvas.key(key, modifiers, &self.engine, out) {
+                self.shortcut(key, modifiers, repeat, out);
+            }
+        }
+    }
+
+    fn shortcut(&mut self, key: Key, modifiers: Modifiers, repeat: bool, out: &mut Actions) {
+        let engine = &self.engine;
+        let project = &engine.project;
+        let frame = match engine.slot() {
+            Slot::Frame(i) => Some(i),
+            Slot::Live => None,
+        };
+        let open = |dialog| Action::Ui { ui: UiState { dialog: Some(dialog), ..engine.ui.clone() } };
+        if modifiers.command {
+            match key {
+                Key::Z if modifiers.shift => out.push(Action::Redo),
+                Key::Z => out.push(Action::Undo),
+                Key::Y => out.push(Action::Redo),
+                Key::N if !repeat => out.push(Action::NewProject { path: None }),
+                Key::O if !repeat => self.dialogs.pick_project(self.headless, out),
+                Key::I if !repeat => self.dialogs.pick_pictures(self.headless, false, out),
+                Key::E if !repeat && !project.frames.is_empty() => out.push(open(Dialog::Export)),
+                Key::D => {
+                    if let Some((from, to)) = engine.picked.or(frame.map(|i| (i, i))) {
+                        out.push(Action::DuplicateFrames { from, to });
+                    }
+                }
+                Key::Comma => out.push(open(Dialog::Settings)),
+                _ => {}
+            }
+            return;
+        }
+        match key {
+            Key::ArrowLeft => out.push(Action::Step { by: if modifiers.shift { -10 } else { -1 } }),
+            Key::ArrowRight => out.push(Action::Step { by: if modifiers.shift { 10 } else { 1 } }),
+            Key::Home => out.push(Action::Goto { pos: 0 }),
+            Key::End => out.push(Action::Goto { pos: project.frames.len() }),
+            Key::P | Key::Enter if !repeat => out.push(Action::TogglePlay),
+            Key::L if !repeat => out.push(Action::GotoLive),
+            Key::S if !repeat => {
+                let onion = Onion { enabled: !project.onion.enabled, ..project.onion };
+                out.push(Action::SetOnion { onion });
+            }
+            Key::G if !repeat => out.push(Action::ShowGuides { on: !project.show_guides }),
+            Key::R if !repeat => out.push(Action::ShowOverlays { on: !project.show_overlays }),
+            Key::V => out.push(Action::SetTool { tool: Tool::Select }),
+            Key::B => out.push(Action::SetTool { tool: Tool::Pen }),
+            Key::I | Key::O => {
+                if let (Some(i), Some((a, b))) = (frame, project.play_range()) {
+                    let range = if key == Key::I { [i, b.max(i)] } else { [a.min(i), i] };
+                    out.push(Action::SetRange { range: Some(range) });
+                }
+            }
+            Key::Escape => {
+                out.push(Action::SelectFrames { range: None });
+                out.push(Action::Select { item: Selected::None });
+            }
+            Key::Delete | Key::Backspace if !repeat => match (engine.picked, engine.selected, frame) {
+                (Some((from, to)), ..) => out.push(Action::DeleteFrames { from, to }),
+                (_, Selected::Guide(id), _) => out.push(Action::DeleteGuide { id }),
+                (_, Selected::Overlay(id), _) => out.push(Action::DeleteOverlay { id }),
+                (_, _, Some(i)) => out.push(Action::DeleteFrames { from: i, to: i }),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        App::logic(self, ctx);
+    }
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.show(ui);
+    }
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        self.feed(input);
+    }
+    fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+        self.see(output);
+    }
+}
+
+fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, headless: bool, out: &mut Actions) {
+    ui.set_min_width(230.0);
+    let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+    let item = |ui: &mut Ui, text: &str, key: &str| {
+        let button = Button::new(text);
+        let button = if key.is_empty() { button } else { button.shortcut_text(format!("{command}{key}")) };
+        ui.add(button).clicked()
+    };
+    if item(ui, "New project", "N") {
+        out.push(Action::NewProject { path: None });
+    }
+    if item(ui, "Open project…", "O") {
+        dialogs.pick_project(headless, out);
+    }
+    let recent: Vec<_> = engine.settings.recent.iter().filter(|p| **p != engine.dir).collect();
+    if !recent.is_empty() {
+        ui.menu_button("Open recent", |ui| {
+            for path in recent {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if ui.button(name).on_hover_text(path.to_string_lossy()).clicked() {
+                    out.push(Action::OpenProject { path: path.clone() });
+                }
+            }
+        });
+    }
+    ui.separator();
+    if item(ui, "Rename…", "") {
+        dialogs.rename(&engine.project.name);
+    }
+    if item(ui, "Save a copy as…", "") {
+        dialogs.save_as(headless, &engine.project.name, out);
+    }
+    if engine.dir.exists() && item(ui, "Show the project folder", "") {
+        reveal(&engine.dir);
+    }
+    ui.separator();
+    if item(ui, "Import pictures…", "I") {
+        dialogs.pick_pictures(headless, false, out);
+    }
+    if item(ui, "Import a folder of pictures…", "") {
+        dialogs.pick_pictures(headless, true, out);
+    }
+    if ui.add_enabled_ui(!engine.project.frames.is_empty(), |ui| item(ui, "Export…", "E")).inner {
+        out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Export), ..engine.ui.clone() } });
+    }
+    ui.separator();
+    ui.weak("Changes are saved as you make them");
+}
+
+fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let on = engine.camera.is_some();
+    let symbol = if on { icon::VIDEO_CAMERA } else { icon::VIDEO_CAMERA_SLASH };
+    let menu = ui.menu_button(format!("{symbol}  {}", shorten(engine.camera_name(), 22)), |ui| {
+        ui.set_min_width(220.0);
+        for camera in &engine.cameras {
+            let chosen = engine.camera.as_ref() == Some(&camera.id);
+            if ui.add(Button::selectable(chosen, &camera.name)).clicked() {
+                out.push(Action::SelectCamera { id: Some(camera.id.clone()) });
+            }
+        }
+        if ui.add(Button::selectable(!on, "No camera")).clicked() {
+            out.push(Action::SelectCamera { id: None });
+        }
+        ui.separator();
+        if ui.button("Look for cameras again").clicked() {
+            out.push(Action::RefreshCameras);
+        }
+    });
+    // Look for newly plugged in ones whenever the menu opens.
+    if menu.response.clicked() {
+        out.push(Action::RefreshCameras);
+    }
+    menu.response.accessible_name("Camera menu");
+    if let Some(frame) = engine.live_frame() {
+        ui.label(RichText::new(format!("{} × {}", frame.width, frame.height)).color(WEAK).small());
+    }
+}
+
+fn shorten(text: &str, most: usize) -> String {
+    if text.chars().count() <= most { text.into() } else { text.chars().take(most - 1).chain(['…']).collect() }
+}
+
+/// Shows a file in the file manager.
+fn reveal(path: &std::path::Path) {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(path);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(if path.is_dir() { path } else { path.parent().unwrap_or(path) });
+        c
+    };
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+/// A section title with room for buttons at its right end.
+fn section(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
+    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.strong(title);
+        ui.with_layout(Layout::right_to_left(Align::Center), buttons);
+    });
+}

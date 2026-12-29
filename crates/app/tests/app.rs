@@ -1,0 +1,671 @@
+//! Drives the real app, headless, through its control API: the same way an agent would.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct App {
+    child: Child,
+    address: String,
+    dir: tempfile::TempDir,
+}
+
+impl App {
+    fn start() -> App {
+        App::start_in(tempfile::tempdir().unwrap())
+    }
+
+    fn start_in(dir: tempfile::TempDir) -> App {
+        let path = dir.path().to_owned();
+        App::start_at(&path, dir)
+    }
+
+    /// `dir` is only kept to be removed at the end.
+    fn start_at(path: &Path, dir: tempfile::TempDir) -> App {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_stopenmotion"))
+            .args(["--headless", "--control", "0", "--camera", "sim", "--data-dir"])
+            .arg(path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let address = line.trim().rsplit("http://").next().unwrap().to_owned();
+        let app = App { child, address, dir };
+        app.until("the camera runs", |s| s["camera"]["status"] == "running" && !s["camera"]["size"].is_null());
+        app
+    }
+
+    fn http(&self, method: &str, path: &str, body: &str, extra: &str) -> (u16, Vec<u8>) {
+        let mut s = TcpStream::connect(&self.address).unwrap();
+        let host = &self.address;
+        let length = body.len();
+        write!(s, "{method} {path} HTTP/1.0\r\nHost: {host}\r\n{extra}Content-Length: {length}\r\n\r\n{body}").unwrap();
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).unwrap();
+        let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let status = std::str::from_utf8(&answer[9..12]).unwrap().parse().unwrap();
+        (status, answer[split + 4..].to_vec())
+    }
+
+    fn get(&self, path: &str) -> Value {
+        serde_json::from_slice(&self.http("GET", path, "", "").1).unwrap()
+    }
+    fn state(&self) -> Value {
+        self.get("/state")
+    }
+
+    /// Posts, expects success, and returns the state afterwards.
+    #[track_caller]
+    fn post(&self, path: &str, body: Value) -> Value {
+        let (status, answer) = self.http("POST", path, &body.to_string(), "");
+        let mut answer: Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(status, 200, "{body} -> {}", answer["errors"]);
+        answer["state"].take()
+    }
+    #[track_caller]
+    fn act(&self, action: Value) -> Value {
+        self.post("/action", action)
+    }
+    #[track_caller]
+    fn input(&self, input: Value) -> Value {
+        self.post("/input", input)
+    }
+    #[track_caller]
+    fn fail(&self, action: Value) -> String {
+        let (status, answer) = self.http("POST", "/action", &action.to_string(), "");
+        assert_ne!(status, 200, "{action} should fail");
+        String::from_utf8(answer).unwrap()
+    }
+
+    #[track_caller]
+    fn until(&self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+        let give_up = Instant::now() + Duration::from_secs(20);
+        loop {
+            let state = self.state();
+            if done(&state) {
+                return state;
+            }
+            assert!(Instant::now() < give_up, "waited too long until {what}: {state:#}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    fn screenshot(&self) -> image::RgbImage {
+        let (status, png) = self.http("GET", "/screenshot", "", "");
+        assert_eq!(status, 200);
+        image::load_from_memory(&png).unwrap().to_rgb8()
+    }
+
+    /// Where the picture is on screen: at the middle of the canvas, as large as fits.
+    fn canvas(&self) -> impl Fn(f64, f64) -> [f64; 2] + use<> {
+        let ui = self.get("/ui");
+        let rect = ui.as_array().unwrap().iter().find(|e| e["label"] == "Picture").unwrap()["rect"].clone();
+        let r: Vec<f64> = serde_json::from_value(rect).unwrap();
+        let p = &self.state()["project"];
+        let aspect = p["width"].as_f64().unwrap() / p["height"].as_f64().unwrap();
+        let (w, h) = (r[2] - r[0] - 36.0, r[3] - r[1] - 36.0);
+        let height = if w / h > aspect { h } else { w / aspect };
+        let left = (r[0] + r[2]) / 2.0 - height * aspect / 2.0;
+        let top = (r[1] + r[3]) / 2.0 - height / 2.0;
+        move |x, y| [left + x * height, top + y * height]
+    }
+
+    fn quit(mut self) -> tempfile::TempDir {
+        self.http("POST", "/quit", "", "");
+        assert!(self.child.wait().unwrap().success());
+        std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap())
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn frames(state: &Value) -> usize {
+    state["project"]["frames"].as_array().unwrap().len()
+}
+fn files(state: &Value) -> Vec<String> {
+    state["project"]["frames"].as_array().unwrap().iter().map(|f| f["file"].as_str().unwrap().into()).collect()
+}
+fn frame_file(state: &Value, i: usize) -> PathBuf {
+    Path::new(state["dir"].as_str().unwrap()).join("frames").join(&files(state)[i])
+}
+fn close(a: &Value, b: f64, tolerance: f64) -> bool {
+    (a.as_f64().unwrap() - b).abs() < tolerance
+}
+fn ffmpeg(args: &[&str]) {
+    assert!(Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).status().unwrap().success());
+}
+fn ffprobe(file: &Path) -> String {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-of", "csv=p=0"])
+        .args(["-show_entries", "stream=codec_name,width,height,r_frame_rate,nb_read_frames"])
+        .arg(file)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn space_takes_distinct_pictures_that_survive_a_restart() {
+    let app = App::start();
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "Space" }]));
+    assert_eq!(frames(&state), 3);
+    assert_eq!(state["playhead"]["slot"], "live");
+    assert_eq!((&state["project"]["width"], &state["project"]["height"]), (&json!(1280), &json!(720)));
+    let pictures: Vec<_> = (0..3).map(|i| image::open(frame_file(&state, i)).unwrap().to_rgb8()).collect();
+    assert_eq!(pictures[0].dimensions(), (1280, 720));
+    assert!(pictures[0] != pictures[1] && pictures[1] != pictures[2], "each picture is a new one");
+
+    let dir = app.quit();
+    let app = App::start_in(dir);
+    let again = app.state();
+    assert_eq!(files(&again), files(&state));
+    assert_eq!(again["dir"], state["dir"]);
+}
+
+#[test]
+fn the_capture_key_can_be_changed() {
+    let app = App::start();
+    app.input(json!([{ "click": "Settings" }, { "click": "Capture key" }, { "key": "F5" }, { "click": "Done" }]));
+    let state = app.input(json!([{ "key": "Space" }, { "key": "F5" }]));
+    assert_eq!(state["settings"]["capture_key"], "F5");
+    assert!(app.fail(json!({ "type": "set_capture_key", "key": "P" })).contains("already does something"));
+    assert_eq!(frames(&state), 1, "only F5 takes pictures now");
+}
+
+#[test]
+fn typing_never_takes_pictures() {
+    let app = App::start();
+    app.input(json!({ "key": "Space" }));
+    app.input(json!([{ "click": "Project menu" }, { "click": "Rename…" }]));
+    let state = app.input(json!([
+        { "key": "A", "modifiers": ["command"] }, { "text": "My" }, { "key": "Space" }, { "text": " film" }, { "key": "Enter" }
+    ]));
+    assert_eq!(state["project"]["name"], "My film");
+    assert!(state["dir"].as_str().unwrap().ends_with("/My film"));
+    assert_eq!(frames(&state), 1);
+    assert!(frame_file(&state, 0).exists());
+}
+
+#[test]
+fn arrows_scrubber_and_buttons_move_the_playhead() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 10 }));
+    let pos = |s: &Value| s["playhead"]["pos"].as_u64().unwrap();
+    assert_eq!(pos(&app.input(json!([{ "key": "ArrowLeft" }, { "key": "ArrowLeft" }]))), 8);
+    assert_eq!(pos(&app.input(json!({ "key": "ArrowRight" }))), 9);
+    assert_eq!(pos(&app.input(json!({ "key": "Home" }))), 0);
+    assert_eq!(pos(&app.input(json!({ "click": "Next frame (→)" }))), 1);
+    let cell = app.state()["ui"]["timeline_zoom"].as_f64().unwrap();
+    let ui = app.get("/ui");
+    let rect = |name: &str| ui.as_array().unwrap().iter().find(|e| e["label"] == name).unwrap()["rect"].clone();
+    let y = rect("Scrubber")[1].as_f64().unwrap() + 8.0;
+    let x = |slot: f64| 12.0 + (slot + 0.5) * cell;
+    assert_eq!(pos(&app.input(json!({ "drag": { "from": [x(1.0), y], "to": [x(6.0), y] } }))), 6);
+    let y = rect("Frames")[1].as_f64().unwrap() + 30.0;
+    assert_eq!(pos(&app.input(json!({ "click": [x(3.0), y] }))), 3);
+
+    // Dragging a frame along the strip moves it; so does undo, back.
+    let before = files(&app.state());
+    let after = files(&app.input(json!({ "drag": { "from": [x(1.0), y], "to": [x(4.0) + cell * 0.4, y] } })));
+    let mut wanted = before.clone();
+    let moved = wanted.remove(1);
+    wanted.insert(4, moved);
+    assert_eq!(after, wanted);
+    assert_eq!(files(&app.input(json!({ "key": "Z", "modifiers": ["command"] }))), before);
+}
+
+#[test]
+fn playback_keeps_time_loops_and_stops() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6, "project": { "fps": 10, "looped": true } }));
+    app.input(json!({ "key": "P" }));
+    let mut seen = std::collections::BTreeSet::new();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1400) {
+        let state = app.state();
+        assert_eq!(state["playing"], true);
+        seen.insert(state["playhead"]["pos"].as_u64().unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(seen, (0..6).collect(), "every frame, and never the live slot");
+    let state = app.input(json!({ "key": "P" }));
+    assert_eq!((&state["playing"], &state["playhead"]["slot"]), (&json!(false), &json!("live")));
+
+    app.act(json!([{ "type": "set_loop", "on": false }, { "type": "goto_frame", "frame": 0 }, { "type": "play" }]));
+    let state = app.until("playback ends", |s| s["playing"] == false);
+    assert_eq!(state["playhead"]["pos"], 5);
+
+    // With a range, only that plays. 3 frames at 60 fps are over at once.
+    app.act(json!([{ "type": "set_range", "range": [1, 3] }, { "type": "set_fps", "fps": 60 }, { "type": "goto_frame", "frame": 5 }, { "type": "play" }]));
+    let state = app.until("playback ends", |s| s["playing"] == false);
+    assert_eq!(state["playhead"]["pos"], 3);
+
+    // The capture key while playing stops, rather than taking a picture nobody lined up.
+    app.act(json!([{ "type": "set_loop", "on": true }, { "type": "play" }]));
+    let state = app.input(json!({ "key": "Space" }));
+    assert_eq!((&state["playing"], frames(&state)), (&json!(false), 6));
+}
+
+#[test]
+fn editing_frames_and_undo() {
+    let app = App::start();
+    let start = files(&app.post("/simulate", json!({ "frames": 5 })));
+    let state = app.act(json!({ "type": "delete_frames", "from": 1, "to": 2 }));
+    assert_eq!(files(&state), [&start[0], &start[3], &start[4]].map(String::clone));
+    let state = app.act(json!({ "type": "duplicate_frames", "from": 0, "to": 0 }));
+    assert_eq!(files(&state)[..2], [start[0].clone(), start[0].clone()]);
+    app.act(json!([{ "type": "undo" }, { "type": "undo" }]));
+    assert_eq!(files(&app.state()), start);
+    assert_eq!(frames(&app.act(json!({ "type": "redo" }))), 3);
+    app.act(json!({ "type": "undo" }));
+
+    // Taking pictures in the middle.
+    app.act(json!({ "type": "set_live_position", "at": 2 }));
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    let now = files(&state);
+    assert_eq!((now.len(), &now[..2], &now[4..]), (7, &start[..2], &start[2..]));
+    assert_eq!(state["playhead"], json!({ "pos": 4, "slot": "live" }));
+}
+
+#[test]
+fn imported_pictures_become_frames() {
+    let app = App::start();
+    let from = tempfile::tempdir().unwrap();
+    for (n, shade) in [(1, 40), (2, 80), (10, 120)] {
+        image::RgbImage::from_pixel(640, 480, image::Rgb([shade; 3])).save(from.path().join(format!("p{n}.png"))).unwrap();
+    }
+    let state = app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    assert_eq!(frames(&state), 3);
+    assert_eq!((&state["project"]["width"], &state["project"]["height"]), (&json!(640), &json!(480)));
+    let shades: Vec<u8> = (0..3).map(|i| image::open(frame_file(&state, i)).unwrap().to_rgb8()[(5, 5)].0[0]).collect();
+    assert_eq!(shades, [40, 80, 120]);
+    let state = app.input(json!({ "key": "Space" }));
+    assert_eq!((frames(&state), state["playhead"]["pos"].as_u64()), (4, Some(4)));
+
+    app.act(json!({ "type": "import_frames", "paths": ["/nowhere/x.png"] }));
+    let state = app.state();
+    assert_eq!(frames(&state), 4);
+    assert!(state["notices"].to_string().contains("/nowhere/x.png"), "{}", state["notices"]);
+}
+
+#[test]
+fn exports_every_format_and_a_range() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 10, "project": { "fps": 12, "name": "Ball" } }));
+    let out = tempfile::tempdir().unwrap();
+    let film = out.path().join("my film.mp4");
+    app.act(json!({ "type": "export", "format": "mp4", "out": film }));
+    assert_eq!(ffprobe(&film), "h264,960,540,12/1,10");
+    let film = out.path().join("part.mov");
+    app.act(json!({ "type": "export", "format": "mov", "out": film, "range": [2, 5], "size": [480, 270] }));
+    assert_eq!(ffprobe(&film), "prores,480,270,12/1,4");
+    for format in ["jpg", "png", "tiff", "bmp", "webp"] {
+        let folder = out.path().join(format);
+        app.act(json!({ "type": "export", "format": format, "out": folder, "range": [1, 3] }));
+        let mut names: Vec<_> =
+            std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, [1, 2, 3].map(|n| format!("Ball_{n:04}.{format}")));
+        assert_eq!(image::image_dimensions(folder.join(&names[0])).unwrap(), (960, 540));
+    }
+    // The play range is the default.
+    app.act(json!({ "type": "set_range", "range": [0, 6] }));
+    let film = out.path().join("range.mp4");
+    app.act(json!({ "type": "export", "format": "mp4", "out": film }));
+    assert_eq!(ffprobe(&film), "h264,960,540,12/1,7");
+
+    assert!(app.fail(json!({ "type": "export", "format": "mp4", "out": film, "range": [4, 40] })).contains("no such frames"));
+}
+
+#[test]
+fn export_through_the_dialog() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 3 }));
+    app.input(json!({ "key": "E", "modifiers": ["command"] }));
+    let labels = app.get("/ui").to_string();
+    for wanted in ["First frame", "Last frame", "Format", "File name"] {
+        assert!(labels.contains(wanted), "no {wanted}");
+    }
+    let state = app.input(json!({ "click": "Cancel" }));
+    assert_eq!(state["ui"]["dialog"], Value::Null);
+}
+
+/// Mean brightness of a square of the screenshot around a canvas point.
+fn look(image: &image::RgbImage, at: [f64; 2]) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    for dy in 0..7 {
+        for dx in 0..7 {
+            let p = image[(at[0] as u32 + dx - 3, at[1] as u32 + dy - 3)].0;
+            (0..3).for_each(|c| sum[c] += p[c] as f64 / 49.0);
+        }
+    }
+    sum
+}
+
+#[test]
+fn onion_skins_blend_by_opacity_and_falloff() {
+    let app = App::start();
+    let from = tempfile::tempdir().unwrap();
+    for (i, colour) in [[200, 0, 0], [0, 200, 0], [0, 0, 200], [0, 0, 0]].into_iter().enumerate() {
+        image::RgbImage::from_pixel(320, 180, image::Rgb(colour)).save(from.path().join(format!("{i}.png"))).unwrap();
+    }
+    app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    let onion = |before: u32, after: u32, opacity: f64, falloff: f64| {
+        json!({ "type": "set_onion", "onion": { "enabled": true, "before": before, "after": after, "opacity": opacity, "falloff": falloff, "tint": false } })
+    };
+    let see = |action: Value| {
+        app.act(action);
+        let at = app.canvas()(0.6, 0.6);
+        look(&app.screenshot(), at)
+    };
+    app.act(json!({ "type": "goto_frame", "frame": 3 }));
+    let near = |got: [f64; 3], want: [f64; 3]| {
+        assert!((0..3).all(|c| (got[c] - want[c]).abs() < 6.0), "{got:?}, wanted {want:?}");
+    };
+    // Black, then blue at 50%.
+    near(see(onion(1, 0, 0.5, 0.5)), [0.0, 0.0, 100.0]);
+    // Green at 25% first, then blue at 50% over it.
+    near(see(onion(2, 0, 0.5, 0.5)), [0.0, 25.0, 100.0]);
+    // No falloff: green as strong as blue before blue covers half of it.
+    near(see(onion(2, 0, 0.5, 0.0)), [0.0, 50.0, 100.0]);
+    // Frames after.
+    app.act(json!({ "type": "goto_frame", "frame": 0 }));
+    near(see(onion(0, 1, 0.5, 0.5)), [100.0, 100.0, 0.0]);
+    near(see(json!({ "type": "set_onion", "onion": { "enabled": false } })), [200.0, 0.0, 0.0]);
+}
+
+#[test]
+fn a_path_is_drawn_with_the_pen_and_edited() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 4 }));
+    let at = app.canvas();
+    app.input(json!([
+        { "key": "B" },
+        { "drag": { "from": at(0.3, 0.7), "to": at(0.5, 0.3) } },
+        { "drag": { "from": at(1.3, 0.7), "to": at(1.5, 0.9) } },
+        { "key": "Enter" }
+    ]));
+    let state = app.state();
+    let guide = &state["project"]["guides"][0];
+    let anchors = &guide["anchors"];
+    assert_eq!(anchors.as_array().unwrap().len(), 2, "{guide:#}");
+    for (value, wanted) in [(&anchors[0]["p"][0], 0.3), (&anchors[0]["h_out"][1], -0.4), (&anchors[1]["h_in"][0], -0.2)] {
+        assert!(close(value, wanted, 0.01), "{value} {wanted}");
+    }
+    assert_eq!(state["tool"], "select");
+    assert_eq!(guide["start"], 4, "starts at the frame about to be taken");
+
+    // Move its end, then a handle.
+    let state = app.input(json!({ "drag": { "from": at(1.3, 0.7), "to": at(1.4, 0.5) } }));
+    assert!(close(&state["project"]["guides"][0]["anchors"][1]["p"][1], 0.5, 0.01));
+    let state = app.input(json!({ "drag": { "from": at(0.5, 0.3), "to": at(0.3, 0.2) } }));
+    assert!(close(&state["project"]["guides"][0]["anchors"][0]["h_out"][0], 0.0, 0.01), "{}", state["project"]["guides"][0]);
+
+    let id = state["project"]["guides"][0]["id"].clone();
+    let state = app.act(json!({ "type": "put_guide", "guide": { "id": id, "name": "Arc", "ticks": 20, "easing": "cubic_in", "anchors": state["project"]["guides"][0]["anchors"] } }));
+    assert_eq!(state["project"]["guides"][0]["easing"], "cubic_in");
+    let state = app.input(json!({ "key": "Delete" }));
+    assert_eq!((state["project"]["guides"].as_array().unwrap().len(), frames(&state)), (0, 4), "the path, not a frame");
+}
+
+#[test]
+fn a_video_overlay_is_placed_timed_and_shown() {
+    let app = App::start();
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("ref clip.mp4");
+    ffmpeg(&["-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2", "-pix_fmt", "yuv420p", clip.to_str().unwrap()]);
+    app.post("/simulate", json!({ "frames": 12, "project": { "fps": 12 } }));
+    app.act(json!({ "type": "goto_frame", "frame": 2 }));
+    let state = app.act(json!({ "type": "import_overlay", "source": clip, "start": 0.5, "duration": 1.0 }));
+    let overlay = &state["project"]["overlays"][0];
+    assert_eq!((&overlay["count"], &overlay["fps"], &overlay["start"]), (&json!(24), &json!(24.0), &json!(2)));
+    assert_eq!(overlay["timing"], json!({ "mode": "real_time", "speed": 1.0 }));
+    assert_eq!(state["selected"], json!({ "overlay": overlay["id"] }));
+
+    // Drag the middle to move, a corner to scale evenly, and with Alt each way on its own.
+    let at = app.canvas();
+    let middle = 960.0 / 540.0 / 2.0;
+    let mut put = overlay.clone();
+    put["scale"] = json!([0.5, 0.5]);
+    app.act(json!({ "type": "put_overlay", "overlay": put }));
+    let state = app.input(json!({ "drag": { "from": at(middle, 0.5), "to": at(middle + 0.1, 0.4) } }));
+    let center = &state["project"]["overlays"][0]["center"];
+    assert!(close(&center[0], middle + 0.1, 0.01) && close(&center[1], 0.4, 0.01), "{center}");
+    let (cx, cy, half) = (middle + 0.1, 0.4, (middle / 2.0, 0.25));
+    let corner = at(cx + half.0, cy + half.1);
+    let state = app.input(json!({ "drag": { "from": corner, "to": at(cx + half.0 * 1.2, cy + half.1 * 1.2) } }));
+    let scale = &state["project"]["overlays"][0]["scale"];
+    assert!(close(&scale[0], 0.6, 0.01) && close(&scale[1], 0.6, 0.01), "{scale}");
+    let corner = at(cx + half.0 * 1.2, cy + half.1 * 1.2);
+    let to = at(cx + half.0 * 0.8, cy + half.1 * 1.2);
+    let state = app.input(json!({ "drag": { "from": corner, "to": to, "modifiers": ["alt"] } }));
+    let scale = &state["project"]["overlays"][0]["scale"];
+    assert!(close(&scale[0], 0.4, 0.01) && close(&scale[1], 0.6, 0.01), "{scale}");
+
+    // It shows on frames from 2 on, and not before.
+    let with = |frame: u32, on: bool| {
+        app.act(json!([{ "type": "goto_frame", "frame": frame }, { "type": "show_overlays", "on": on }]));
+        app.screenshot()
+    };
+    let differ = |frame| {
+        let (a, b) = (with(frame, true), with(frame, false));
+        let [x, y] = at(cx, cy);
+        (0..40).any(|d| look(&a, [x + d as f64, y]) != look(&b, [x + d as f64, y]))
+    };
+    assert!(differ(3));
+    assert!(!differ(1));
+}
+
+#[test]
+fn camera_trouble_is_explained_and_does_not_lose_pictures() {
+    let app = App::start();
+    app.input(json!({ "key": "Space" }));
+    app.act(json!({ "type": "simulate_camera_error", "message": "The camera was unplugged" }));
+    assert!(app.fail(json!({ "type": "capture" })).contains("unplugged"));
+    assert!(app.get("/ui").to_string().contains("The camera is not working"));
+    app.act(json!({ "type": "simulate_camera_error", "message": null }));
+    assert_eq!(frames(&app.input(json!({ "key": "Space" }))), 2);
+    let events = app.get("/events?since=0").to_string();
+    assert!(events.contains("camera failed") && events.contains("picture taken"), "{events}");
+    app.act(json!({ "type": "select_camera", "id": null }));
+    assert!(app.fail(json!({ "type": "capture" })).contains("Choose a camera"));
+}
+
+#[test]
+fn projects_are_kept_apart_and_never_overwritten() {
+    let app = App::start();
+    let first = app.input(json!({ "key": "Space" }));
+    let second = app.input(json!([{ "key": "N", "modifiers": ["command"] }, { "key": "Space" }, { "key": "Space" }]));
+    assert_ne!(first["dir"], second["dir"]);
+    assert_eq!(frames(&second), 2);
+    let copy = app.dir.path().join("copy");
+    let state = app.act(json!({ "type": "save_as", "path": copy }));
+    assert_eq!((frames(&state), state["dir"].as_str()), (2, copy.to_str()));
+    assert!(app.fail(json!({ "type": "save_as", "path": first["dir"] })).contains("already exists"));
+    let state = app.act(json!({ "type": "open_project", "path": first["dir"] }));
+    assert_eq!(files(&state), files(&first));
+    // A simulated state is a scratch project; the user's stays as it was.
+    app.post("/simulate", json!({ "frames": 3 }));
+    assert_eq!(files(&app.act(json!({ "type": "open_project", "path": first["dir"] }))), files(&first));
+}
+
+#[test]
+fn two_windows_cannot_overwrite_each_other() {
+    let first = App::start();
+    let taken = first.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    // The second one starts on the same settings, whose last project is in use.
+    let second = App::start_at(first.dir.path(), tempfile::tempdir().unwrap());
+    let state = second.state();
+    assert_ne!(state["dir"], taken["dir"]);
+    assert!(state["notices"].to_string().contains("already open"), "{}", state["notices"]);
+    assert!(second.fail(json!({ "type": "open_project", "path": taken["dir"] })).contains("already open"));
+    first.input(json!({ "key": "Space" }));
+    second.quit();
+    let dir = first.quit();
+    let again = App::start_in(dir);
+    assert_eq!(frames(&again.state()), 3);
+}
+
+#[test]
+fn missing_pictures_keep_their_place() {
+    let app = App::start();
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "Space" }]));
+    let (file, aside) = (frame_file(&state, 1), app.dir.path().join("aside.png"));
+    app.act(json!({ "type": "new_project" }));
+    std::fs::rename(&file, &aside).unwrap();
+    let opened = app.act(json!({ "type": "open_project", "path": state["dir"] }));
+    assert_eq!(files(&opened), files(&state));
+    assert!(opened["notices"].to_string().contains("missing"));
+    app.act(json!([{ "type": "set_fps", "fps": 20 }, { "type": "new_project" }]));
+    std::fs::rename(&aside, &file).unwrap();
+    let opened = app.act(json!({ "type": "open_project", "path": state["dir"] }));
+    assert_eq!(files(&opened), files(&state));
+}
+
+#[test]
+fn a_project_folder_that_moves_away_is_not_recreated() {
+    let app = App::start();
+    let state = app.input(json!({ "key": "Space" }));
+    let (dir, moved) = (PathBuf::from(state["dir"].as_str().unwrap()), app.dir.path().join("moved"));
+    std::fs::rename(&dir, &moved).unwrap();
+    assert!(app.fail(json!({ "type": "capture" })).contains("moved or deleted"));
+    assert!(!dir.exists());
+    let state = app.act(json!({ "type": "open_project", "path": moved }));
+    assert_eq!(frames(&state), 1);
+}
+
+#[test]
+fn a_new_project_never_takes_over_the_last_one() {
+    let app = App::start();
+    let line = json!({ "anchors": [{ "p": [0.2, 0.5] }, { "p": [1.0, 0.5] }] });
+    let first = app.state()["dir"].clone();
+    let second = app.act(json!([{ "type": "put_guide", "guide": line }, { "type": "new_project" }, { "type": "put_guide", "guide": line }, { "type": "put_guide", "guide": line }]));
+    assert_ne!(second["dir"], first);
+    let state = app.act(json!({ "type": "open_project", "path": first }));
+    assert_eq!(state["project"]["guides"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn undo_brings_back_the_picture_size() {
+    let app = App::start();
+    let from = tempfile::tempdir().unwrap();
+    image::RgbImage::new(400, 300).save(from.path().join("a.png")).unwrap();
+    app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    app.act(json!({ "type": "delete_frames", "from": 0, "to": 0 }));
+    app.until("the project takes the camera's shape", |s| s["project"]["width"] == 1280);
+    assert_eq!(app.act(json!({ "type": "undo" }))["project"]["width"], 400);
+}
+
+#[test]
+fn delete_means_what_was_clicked_last() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 10, "overlay_frames": 24, "pos": 2 }));
+    let at = app.canvas();
+    let ui = app.get("/ui");
+    let strip = ui.as_array().unwrap().iter().find(|e| e["label"] == "Frames").unwrap()["rect"].clone();
+    let cell = app.state()["ui"]["timeline_zoom"].as_f64().unwrap();
+    let frame = |i: f64| [12.0 + (i + 0.5) * cell, strip[1].as_f64().unwrap() + 30.0];
+    let count = |s: &Value| (frames(s), s["project"]["overlays"].as_array().unwrap().len());
+    let state = app.input(json!([{ "click": at(0.8, 0.5) }, { "click": frame(4.0) }, { "key": "Delete" }]));
+    assert_eq!(count(&state), (9, 1));
+    let state = app.input(json!([{ "click": frame(4.0) }, { "click": at(0.8, 0.5) }, { "key": "Delete" }]));
+    assert_eq!(count(&state), (9, 0));
+
+    // Shift-click measures from the frame clicked first, both ways.
+    let shift = |i| json!({ "click": frame(i), "modifiers": ["shift"] });
+    let state = app.input(json!([{ "click": frame(7.0) }, shift(5.0), shift(3.0)]));
+    assert_eq!(state["picked"], json!([3, 7]));
+    let state = app.input(shift(8.0));
+    assert_eq!(state["picked"], json!([7, 8]));
+}
+
+#[test]
+fn stepping_to_a_frame_makes_delete_mean_it() {
+    let app = App::start();
+    app.act(json!({ "type": "put_guide", "guide": { "anchors": [{ "p": [0.2, 0.5] }, { "p": [1.0, 0.5] }] } }));
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "ArrowLeft" }, { "key": "Delete" }]));
+    assert_eq!((frames(&state), state["project"]["guides"].as_array().unwrap().len()), (1, 1));
+}
+
+#[test]
+fn taking_a_frame_again_replaces_just_that_one() {
+    let app = App::start();
+    let before = files(&app.post("/simulate", json!({ "frames": 5 })));
+    let state = app.act(json!({ "type": "retake_frame", "frame": 2 }));
+    assert_eq!((frames(&state), &state["playhead"]), (4, &json!({ "pos": 2, "slot": "live" })));
+    assert_eq!(files(&app.input(json!({ "key": "Z", "modifiers": ["command"] }))), before, "one undo is enough");
+    app.act(json!({ "type": "retake_frame", "frame": 2 }));
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    let after = files(&state);
+    assert_eq!((after.len(), &after[..2], &after[3..5]), (6, &before[..2], &before[3..5]));
+    assert_ne!(after[2], before[2]);
+    assert_eq!(state["playhead"], json!({ "pos": 6, "slot": "live" }));
+}
+
+#[test]
+fn saving_a_copy_goes_on_in_the_copy() {
+    let app = App::start();
+    let old = app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    let copy = app.dir.path().join("Second cut");
+    app.act(json!({ "type": "save_as", "path": copy }));
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Z", "modifiers": ["command"] }, { "key": "Z", "modifiers": ["command"] }]));
+    assert_eq!((state["dir"].as_str(), frames(&state)), (copy.to_str(), 1), "history comes along");
+    assert_eq!(frames(&app.act(json!({ "type": "open_project", "path": old["dir"] }))), 2, "the old one is as it was");
+}
+
+#[test]
+fn passing_over_a_point_does_not_pick_it() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 2 }));
+    let at = app.canvas();
+    let state = app.input(json!([
+        { "key": "B" }, { "click": at(0.3, 0.6) }, { "click": at(0.8, 0.3) }, { "key": "Backspace" }, { "click": at(0.8, 0.4) },
+        { "click": at(1.3, 0.6) }, { "key": "Enter" }, { "move": at(0.8, 0.4) }, { "key": "Delete" }
+    ]));
+    assert_eq!((state["project"]["guides"].as_array().unwrap().len(), frames(&state)), (0, 2));
+    // Half drawn, nothing else hears the keys.
+    let state = app.input(json!([
+        { "key": "B" }, { "key": "Backspace" }, { "click": at(0.3, 0.6) }, { "key": "Enter" }, { "key": "Z", "modifiers": ["command"] }
+    ]));
+    assert_eq!((frames(&state), &state["playing"], &state["tool"]), (2, &json!(false), &json!("pen")));
+}
+
+#[test]
+fn typing_a_length_stretches_the_clip_to_it() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 4, "overlay_frames": 240, "project": { "fps": 12 } }));
+    let id = &state["project"]["overlays"][0]["id"];
+    app.act(json!({ "type": "select", "item": { "overlay": id } }));
+    let state = app.input(json!([{ "click": "Lasts" }, { "text": "3" }, { "text": "0" }, { "text": "0" }, { "key": "Enter" }]));
+    let speed = &state["project"]["overlays"][0]["timing"]["speed"];
+    // 240 frames of a 24 fps clip over 300 frames at 12 fps.
+    assert!(close(speed, 0.4, 0.001), "{speed}");
+}
+
+#[test]
+fn web_pages_cannot_use_the_control_api() {
+    let app = App::start();
+    assert_eq!(app.http("GET", "/state", "", "Origin: http://evil.example\r\n").0, 403);
+    assert_eq!(app.http("POST", "/action", "{\"type\":\"nope\"}", "").0, 400);
+    assert_eq!(app.http("GET", "/nope", "", "").0, 404);
+}
+
+/// Needs the network and yt-dlp: `cargo test -- --ignored youtube`.
+#[test]
+#[ignore]
+fn youtube_link_becomes_an_overlay() {
+    let app = App::start();
+    let state = app.act(json!({ "type": "import_overlay", "source": "https://www.youtube.com/watch?v=jNQXAC9IVRw", "start": 2, "duration": 3 }));
+    let overlay = &state["project"]["overlays"][0];
+    assert_eq!(overlay["count"], 45, "{}", state["notices"]);
+    assert!(overlay["name"].as_str().unwrap().contains("zoo"));
+}

@@ -1,0 +1,68 @@
+# stopenmotion
+
+An open source stop motion app, written in Rust. Take pictures with a camera, see the last ones ghosted over the live view, and play or export the result.
+
+## Run it
+
+You need [Rust](https://rustup.rs) and, for video, ffmpeg. yt-dlp is only needed for YouTube links.
+
+```sh
+brew install ffmpeg yt-dlp
+cargo run --release
+```
+
+On macOS, build an app bundle so that the app can ask for the camera under its own name:
+
+```sh
+./scripts/bundle-macos.sh && open dist/stopenmotion.app
+```
+
+Real cameras work on macOS 14 or newer. On Linux and Windows only the simulated camera is available so far; nothing there has been tested.
+
+## Use it
+
+- Space takes a picture. Choose another key in Settings.
+- The red Live slot in the timeline is where the next picture goes. Right-click a frame to take pictures after it, or to take just that one again.
+- Arrow keys step, P plays, L returns to the camera. Settings lists the other keys.
+- Drag along the numbers to scrub. Drag a frame to move it. Shift-click to pick several. I and O set the range to play and export.
+- Onion skin: how many frames before and after, their opacity, and how fast it falls off.
+- Motion paths (B): click to add points, drag to bend. Each mark is where the object should be in one picture; the spacing curve decides how it speeds up and slows down. The mark for the current frame is highlighted.
+- References: a video, pictures or a YouTube link over the picture. Drag to move, corners to scale, the knob to turn. Hold Alt to scale x and y separately. They are never exported.
+- You can also drop files on the window: pictures become frames, videos become references.
+
+Projects save themselves as you work, in `~/Movies/stopenmotion`. A project is a folder with `project.json`, `frames/` and `overlays/`. Deleted frames stay on disk in `frames/`, so nothing you photographed is ever erased by the app.
+
+## Test it, or let an agent drive it
+
+The app can run without a window, with a simulated camera, controlled over HTTP on your own computer:
+
+```sh
+cargo run -- --headless --control 7777
+curl localhost:7777/                 # explains the API
+curl localhost:7777/simulate -d '{"frames": 24, "pos": 5, "project": {"fps": 12}}'
+curl localhost:7777/input -d '[{"key": "Space"}, {"click": "Play (P)"}]'
+curl localhost:7777/state
+curl localhost:7777/screenshot -o shot.png
+curl localhost:7777/events
+```
+
+`/input` sends real mouse and keyboard events, `/action` calls the same actions the interface does, and `/simulate` puts the app in any state in a scratch project. Without `--headless`, `--control` works on the normal window. It is off by default: whoever can reach it can read and write files as you.
+
+The bug icon opens the same things in the app: the event log, the state, and simulated states. Logs are kept in `~/Library/Application Support/stopenmotion/logs`.
+
+```sh
+cargo test --workspace                              # unit tests, and the app end to end
+cargo test -p stopenmotion -- --ignored youtube     # needs the network and yt-dlp
+cargo run -p stopenmotion-camera --example probe    # checks a real camera
+```
+
+## How it is built
+
+| Crate | What it holds |
+| --- | --- |
+| `crates/core` | The project, onion skin, motion path and timing maths, saving and loading |
+| `crates/camera` | Cameras (AVFoundation) and the simulated one |
+| `crates/media` | ffmpeg and yt-dlp: reading videos, exporting |
+| `crates/app` | The engine, the interface (egui) and the control API |
+
+Every change goes through one list of actions (`crates/app/src/action.rs`), whether it comes from the interface, the control API or a test. The engine logs each one.

@@ -1,0 +1,14 @@
+//! The project model and its maths. No UI, camera or video code lives here.
+
+pub mod guide;
+pub mod onion;
+pub mod overlay;
+pub mod pt;
+pub mod project;
+pub mod store;
+
+pub use guide::{Anchor, Easing, Guide};
+pub use onion::Onion;
+pub use overlay::{Overlay, Timing};
+pub use project::{Frame, Project, Slot};
+pub use pt::Pt;

@@ -1,0 +1,15 @@
+//! stopenmotion: everything but `main`.
+//!
+//! The UI, the control API and tests all change the app the same way: by sending an
+//! [`action::Action`] to the [`engine::Engine`], which logs it. See README.md.
+
+pub mod action;
+pub mod control;
+pub mod engine;
+pub mod files;
+pub mod headless;
+pub mod images;
+pub mod log;
+pub mod settings;
+pub mod sim;
+pub mod ui;

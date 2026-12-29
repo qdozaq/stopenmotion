@@ -1,0 +1,666 @@
+//! The picture, with onion skins, overlays and guides on it, and the tools to edit those.
+
+use super::theme::{self, ACCENT, LIVE, WEAK};
+use super::Actions;
+use crate::action::{Action, Selected, Tool};
+use crate::engine::Engine;
+use crate::images::{Images, Size};
+use eframe::egui::epaint::{Mesh, Vertex};
+use eframe::egui::{
+    Align2, Color32, CursorIcon, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Shape,
+    Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
+};
+use std::time::Duration;
+use stopenmotion_camera::Status;
+use stopenmotion_core::pt::pt;
+use stopenmotion_core::{Anchor, Guide, Overlay, Pt, Slot};
+
+/// How near the pointer must be to grab something, in points.
+const GRAB: f32 = 9.0;
+const FLASH: Duration = Duration::from_millis(160);
+
+#[derive(Default)]
+pub struct Canvas {
+    drag: Option<Drag>,
+    /// The path being drawn with the pen.
+    draft: Vec<Anchor>,
+    /// Anchor last clicked: (guide id, index).
+    anchor: Option<(u64, usize)>,
+    /// The last picture shown, to hold on to while the next one loads.
+    held: Option<TextureHandle>,
+    epoch: u64,
+}
+
+/// What is being dragged, with how it was when the drag began.
+enum Drag {
+    Anchor { guide: Guide, index: usize },
+    Handle { guide: Guide, index: usize, out: bool },
+    Guide { guide: Guide, from: Pt },
+    Move { overlay: Overlay, from: Pt },
+    Scale { overlay: Overlay, from: Pt },
+    Rotate { overlay: Overlay, from: Pt },
+}
+
+/// Between canvas units and the screen.
+#[derive(Clone, Copy)]
+struct View {
+    /// The picture.
+    rect: Rect,
+    /// All there is to draw on.
+    area: Rect,
+}
+
+impl View {
+    fn to_screen(self, p: Pt) -> Pos2 {
+        self.rect.min + vec2(p.x, p.y) * self.rect.height()
+    }
+    fn to_canvas(self, p: Pos2) -> Pt {
+        let v = (p - self.rect.min) / self.rect.height();
+        pt(v.x, v.y)
+    }
+    fn near(self, a: Pt, b: Pos2) -> bool {
+        self.to_screen(a).distance(b) <= GRAB
+    }
+}
+
+impl Canvas {
+    pub fn show(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
+        if self.epoch != engine.epoch {
+            *self = Canvas { epoch: engine.epoch, ..Default::default() };
+        }
+        if engine.tool != Tool::Pen {
+            self.draft.clear();
+        }
+        if engine.playing() {
+            self.drag = None;
+        }
+        let area = ui.max_rect();
+        let response = ui.allocate_rect(area, Sense::click_and_drag());
+        response.widget_info(|| {
+            eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Canvas, true, "Picture")
+        });
+        let aspect = engine.project.aspect();
+        let room = area.shrink2(vec2(18.0, 18.0));
+        let size = if room.width() / room.height() > aspect {
+            vec2(room.height() * aspect, room.height())
+        } else {
+            vec2(room.width(), room.width() / aspect)
+        };
+        let view = View { rect: Rect::from_center_size(area.center(), size), area };
+        let painter = ui.painter_at(area);
+
+        painter.rect_filled(view.rect, 0.0, Color32::BLACK);
+        let picture = painter.with_clip_rect(view.rect.intersect(area));
+        let empty = !self.paint_base(&picture, view.rect, engine, images);
+        if !engine.playing() {
+            paint_skins(&picture, view.rect, engine, images);
+        }
+        if engine.project.show_overlays {
+            for overlay in engine.project.overlays.iter().filter(|o| o.visible) {
+                paint_overlay(&picture, view, engine, images, overlay);
+            }
+        }
+        if let Some(gone) = engine.shutter_at.map(|at| at.elapsed()).filter(|g| *g < FLASH) {
+            let strength = 1.0 - gone.as_secs_f32() / FLASH.as_secs_f32();
+            picture.rect_filled(view.rect, 0.0, Color32::from_white_alpha((strength * 130.0) as u8));
+            ui.ctx().request_repaint();
+        }
+
+        let playing = engine.playing();
+        let time = engine.project.time_of(engine.slot());
+        if engine.project.show_guides {
+            for guide in engine.project.guides.iter().filter(|g| g.visible) {
+                paint_guide(&painter, view, guide, time);
+            }
+        }
+        badge(&painter, area, engine);
+        if !playing {
+            self.paint_selection(&painter, view, engine);
+            match engine.tool {
+                Tool::Pen => self.pen(ui, &painter, view, &response, engine, out),
+                Tool::Select => self.select(ui, view, &response, engine, out),
+            }
+        }
+        if empty {
+            self.explain(ui, view, engine, out);
+        }
+    }
+
+    /// The camera or the current frame. False when there is nothing to show.
+    fn paint_base(&mut self, painter: &Painter, rect: Rect, engine: &Engine, images: &mut Images) -> bool {
+        let texture = match engine.slot() {
+            Slot::Live => engine.live_frame().map(|f| images.live(&f)),
+            Slot::Frame(i) => {
+                let Some(path) = engine.frame_path(i) else { return false };
+                let view = images.get(&path, Size::View);
+                let best = if engine.playing() {
+                    // Have the next few ready in time.
+                    if let Some((first, last)) = engine.project.play_range() {
+                        for ahead in 1..=12.min(last - first) {
+                            let next = first + (i.saturating_sub(first) + ahead) % (last - first + 1);
+                            if let Some(path) = engine.frame_path(next) {
+                                images.prefetch(&path, Size::View);
+                            }
+                        }
+                    }
+                    view.or_else(|| images.any(&path))
+                } else {
+                    images.get(&path, Size::Full).or(view).or_else(|| images.any(&path))
+                };
+                if best.is_none() && images.failed(&path, Size::View) {
+                    painter.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "This picture's file could not be read",
+                        FontId::proportional(15.0),
+                        LIVE,
+                    );
+                    return true;
+                }
+                best.or_else(|| self.held.clone())
+            }
+        };
+        let Some(texture) = texture else { return false };
+        paint_fitted(painter, &texture, rect, Color32::WHITE);
+        self.held = (engine.slot() != Slot::Live).then_some(texture);
+        true
+    }
+
+    /// What to say when there is no picture.
+    fn explain(&self, ui: &mut Ui, view: View, engine: &Engine, out: &mut Actions) {
+        if engine.slot() != Slot::Live {
+            return;
+        }
+        let (title, detail, retry) = match engine.camera_status() {
+            None => ("No camera", "Choose one above, or import pictures you already have.".to_owned(), false),
+            Some(Status::Failed(e)) => ("The camera is not working", e, true),
+            Some(_) => (
+                "Starting the camera…",
+                "If your computer asks whether stopenmotion may use the camera, allow it.".to_owned(),
+                false,
+            ),
+        };
+        let rect = Rect::from_center_size(view.rect.center(), vec2(420.0_f32.min(view.rect.width() - 20.0), 130.0));
+        ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.heading(title);
+                ui.label(RichText::new(detail).color(WEAK));
+                if retry && ui.button("Try again").clicked() {
+                    out.push(Action::RefreshCameras);
+                    out.push(Action::SelectCamera { id: engine.camera.clone() });
+                }
+            });
+        });
+    }
+
+    fn paint_selection(&self, painter: &Painter, view: View, engine: &Engine) {
+        match engine.selected {
+            Selected::Guide(id) if engine.project.show_guides => {
+                let Some(guide) = engine.project.guide(id).filter(|g| g.visible && !g.locked) else { return };
+                let current = self.anchor.filter(|(g, _)| *g == id).map(|(_, i)| i);
+                paint_anchors(painter, view, &guide.anchors, current, false);
+            }
+            Selected::Overlay(id) if engine.project.show_overlays => {
+                let Some(overlay) = engine.project.overlay(id).filter(|o| o.visible) else { return };
+                let corners = overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c));
+                let color = if overlay.locked { WEAK } else { ACCENT };
+                painter.add(Shape::closed_line(corners.to_vec(), Stroke::new(1.5, color)));
+                if !overlay.locked {
+                    let knob = rotate_knob(view, overlay, engine.project.aspect());
+                    painter.line_segment([corners[0].lerp(corners[1], 0.5), knob], Stroke::new(1.5, color));
+                    painter.circle(knob, 5.0, Color32::WHITE, Stroke::new(1.5, color));
+                    for corner in corners {
+                        let square = Rect::from_center_size(corner, Vec2::splat(9.0));
+                        painter.rect(square, 1.0, Color32::WHITE, Stroke::new(1.5, color), StrokeKind::Middle);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Pen ----
+
+    fn pen(
+        &mut self, ui: &mut Ui, painter: &Painter, view: View, response: &Response, engine: &Engine,
+        out: &mut Actions,
+    ) {
+        response.clone().on_hover_cursor(CursorIcon::Crosshair);
+        let pointer = response.hover_pos().or(response.interact_pointer_pos());
+        // Not inside `input`: both take the same lock.
+        let double = response.double_clicked();
+        let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+        if let Some(at) = pointer.map(|p| view.to_canvas(p)) {
+            let last = self.draft.last().map(|a| view.to_screen(a.p));
+            let again = last.is_some_and(|l| l.distance(view.to_screen(at)) < GRAB);
+            // The second press of a double click ends the path instead of adding to it.
+            if pressed && (response.is_pointer_button_down_on() || response.clicked()) && !again {
+                self.draft.push(Anchor::corner(at));
+            } else if down
+                && response.is_pointer_button_down_on()
+                && let Some(anchor) = self.draft.last_mut()
+            {
+                let pull = at - anchor.p;
+                if pull.len() * view.rect.height() > 8.0 {
+                    *anchor = Anchor::smooth(anchor.p, pull);
+                }
+            }
+        }
+        if double {
+            return self.finish_path(engine, out);
+        }
+        if !self.draft.is_empty() {
+            let mut anchors = self.draft.clone();
+            if let Some(p) = pointer.filter(|_| !down) {
+                anchors.push(Anchor::corner(view.to_canvas(p)));
+            }
+            let guide = Guide { anchors, ..Default::default() };
+            paint_path(painter, view, &guide);
+            paint_anchors(painter, view, &self.draft, self.draft.len().checked_sub(1), true);
+        }
+        let hint = match self.draft.len() {
+            0 => "Click where the movement starts. Drag as you click to bend the path.",
+            1 => "Click where it ends, or add more points on the way.",
+            _ => "Enter or double-click to finish. Esc to start over.",
+        };
+        caption(painter, view.rect.center_bottom() - vec2(0.0, 22.0), hint);
+    }
+
+    fn finish_path(&mut self, engine: &Engine, out: &mut Actions) {
+        let anchors = std::mem::take(&mut self.draft);
+        if anchors.len() < 2 {
+            return;
+        }
+        let start = engine.project.time_of(engine.slot()) as i64;
+        out.push(Action::PutGuide { guide: Guide { anchors, start, ..Default::default() } });
+        out.push(Action::SetTool { tool: Tool::Select });
+    }
+
+    /// Keys that mean something here. True when used.
+    pub fn key(&mut self, key: Key, modifiers: Modifiers, engine: &Engine, out: &mut Actions) -> bool {
+        if modifiers.command {
+            // Undo takes back the last point, not something from before the path was begun.
+            return key == Key::Z && !modifiers.shift && self.draft.pop().is_some();
+        }
+        if engine.tool == Tool::Pen {
+            match key {
+                Key::Enter if self.draft.len() < 2 => {}
+                Key::Enter => self.finish_path(engine, out),
+                Key::Escape if self.draft.is_empty() => out.push(Action::SetTool { tool: Tool::Select }),
+                Key::Escape => self.draft.clear(),
+                Key::Delete | Key::Backspace => drop(self.draft.pop()),
+                _ => return false,
+            }
+            return true;
+        }
+        // With one point of a path picked, Delete removes that point.
+        if let (Key::Delete | Key::Backspace, Selected::Guide(id), Some((of, index))) =
+            (key, engine.selected, self.anchor)
+            && of == id
+            && engine.picked.is_none()
+            && let Some(guide) = engine.project.guide(id).filter(|g| g.visible && !g.locked)
+            && guide.anchors.len() > 2
+            && index < guide.anchors.len()
+        {
+            let mut guide = guide.clone();
+            guide.anchors.remove(index);
+            self.anchor = None;
+            out.push(Action::PutGuide { guide });
+            return true;
+        }
+        false
+    }
+
+    // ---- Select ----
+
+    fn select(&mut self, ui: &mut Ui, view: View, response: &Response, engine: &Engine, out: &mut Actions) {
+        let primary = PointerButton::Primary;
+        let modifiers = ui.input(|i| i.modifiers);
+        if response.drag_started_by(primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.drag = grab(view, origin, engine);
+            if let Some(drag) = &self.drag {
+                self.take(drag.item(), drag.anchor(), engine, out);
+            }
+        }
+        if response.dragged_by(primary)
+            && let (Some(drag), Some(pointer)) = (&self.drag, response.interact_pointer_pos())
+        {
+            out.push(drag.moved_to(view.to_canvas(pointer), modifiers));
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+        }
+        let Some(pointer) = response.hover_pos() else { return };
+        let under = grab(view, pointer, engine);
+        if self.drag.is_none() {
+            let cursor = match &under {
+                Some(Drag::Anchor { .. } | Drag::Handle { .. }) => CursorIcon::Crosshair,
+                Some(Drag::Guide { .. } | Drag::Move { .. }) => CursorIcon::Move,
+                Some(Drag::Scale { overlay, .. }) => {
+                    let d = pointer - view.to_screen(overlay.center);
+                    if d.x * d.y > 0.0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw }
+                }
+                Some(Drag::Rotate { .. }) => CursorIcon::Grab,
+                None => CursorIcon::Default,
+            };
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        if !response.clicked() {
+            return;
+        }
+        match under {
+            // On the line itself; on a point there is one already.
+            Some(Drag::Guide { mut guide, .. }) if response.double_clicked() => {
+                if let Some((_, segment, t)) = path_at(view, pointer, engine) {
+                    guide.insert_anchor(segment, t);
+                    self.anchor = Some((guide.id, segment + 1));
+                    out.push(Action::PutGuide { guide });
+                }
+            }
+            // Alt-click switches a point between a corner and a curve.
+            Some(Drag::Anchor { mut guide, index }) if modifiers.alt => {
+                toggle_corner(&mut guide, index);
+                out.push(Action::PutGuide { guide });
+            }
+            Some(drag) => self.take(drag.item(), drag.anchor(), engine, out),
+            None => {
+                self.anchor = None;
+                out.push(Action::Select { item: Selected::None });
+            }
+        }
+    }
+
+    /// Selects what was clicked or grabbed.
+    fn take(&mut self, item: Selected, anchor: Option<(u64, usize)>, engine: &Engine, out: &mut Actions) {
+        self.anchor = anchor;
+        if engine.selected != item || engine.picked.is_some() {
+            out.push(Action::Select { item });
+        }
+    }
+}
+
+/// What a press at `at` would take hold of.
+fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
+    let p = &engine.project;
+    let here = view.to_canvas(at);
+    let editable = |g: &&Guide| p.show_guides && g.visible && !g.locked;
+    if let Selected::Guide(id) = engine.selected
+        && let Some(guide) = p.guide(id).filter(editable)
+    {
+        // The nearest of its points and handles, a point winning a tie: a handle may be very short.
+        let mut near: Vec<(f32, Drag)> = Vec::new();
+        for (index, a) in guide.anchors.iter().enumerate() {
+            near.push((view.to_screen(a.p).distance(at), Drag::Anchor { guide: guide.clone(), index }));
+            for (out, handle, used) in [(true, a.h_out, index + 1 < guide.anchors.len()), (false, a.h_in, index > 0)] {
+                if used && handle != Pt::default() {
+                    let distance = view.to_screen(a.p + handle).distance(at);
+                    near.push((distance, Drag::Handle { guide: guide.clone(), index, out }));
+                }
+            }
+        }
+        let nearest = near.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, drag)) = nearest.filter(|(distance, _)| *distance <= GRAB) {
+            return Some(drag);
+        }
+    }
+    let usable = |o: &&Overlay| p.show_overlays && o.visible && !o.locked;
+    if let Selected::Overlay(id) = engine.selected
+        && let Some(o) = p.overlay(id).filter(usable)
+    {
+        if rotate_knob(view, o, p.aspect()).distance(at) <= GRAB {
+            return Some(Drag::Rotate { overlay: o.clone(), from: here });
+        }
+        if o.corners(p.aspect()).iter().any(|c| view.near(*c, at)) {
+            return Some(Drag::Scale { overlay: o.clone(), from: here });
+        }
+    }
+    for guide in p.guides.iter().rev().filter(editable) {
+        if let Some(index) = guide.anchors.iter().position(|a| view.near(a.p, at)) {
+            return Some(Drag::Anchor { guide: guide.clone(), index });
+        }
+    }
+    if let Some((guide, ..)) = path_at(view, at, engine) {
+        return Some(Drag::Guide { guide: guide.clone(), from: here });
+    }
+    let time = p.time_of(engine.slot());
+    let shows = |o: &&Overlay| {
+        engine.selected == Selected::Overlay(o.id) || o.source_index(time, p.fps).is_some()
+    };
+    let overlay = p.overlays.iter().rev().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()))?;
+    Some(Drag::Move { overlay: overlay.clone(), from: here })
+}
+
+impl Drag {
+    fn item(&self) -> Selected {
+        match self {
+            Drag::Anchor { guide, .. } | Drag::Handle { guide, .. } | Drag::Guide { guide, .. } => {
+                Selected::Guide(guide.id)
+            }
+            Drag::Move { overlay, .. } | Drag::Scale { overlay, .. } | Drag::Rotate { overlay, .. } => {
+                Selected::Overlay(overlay.id)
+            }
+        }
+    }
+
+    /// The point of a path it is about, if any.
+    fn anchor(&self) -> Option<(u64, usize)> {
+        match self {
+            Drag::Anchor { guide, index } | Drag::Handle { guide, index, .. } => Some((guide.id, *index)),
+            _ => None,
+        }
+    }
+
+    fn moved_to(&self, to: Pt, modifiers: Modifiers) -> Action {
+        match self {
+            Drag::Anchor { guide, index } => {
+                let mut guide = guide.clone();
+                guide.anchors[*index].p = to;
+                Action::PutGuide { guide }
+            }
+            Drag::Handle { guide, index, out } => {
+                let mut guide = guide.clone();
+                let a = &mut guide.anchors[*index];
+                let handle = to - a.p;
+                let (this, other) = if *out { (&mut a.h_out, &mut a.h_in) } else { (&mut a.h_in, &mut a.h_out) };
+                *this = handle;
+                // Keep the path smooth here, unless Alt asks for a corner.
+                if !modifiers.alt
+                    && let Some(direction) = handle.unit()
+                {
+                    *other = -direction * other.len();
+                }
+                Action::PutGuide { guide }
+            }
+            Drag::Guide { guide, from } => {
+                let mut guide = guide.clone();
+                for a in &mut guide.anchors {
+                    a.p = a.p + (to - *from);
+                }
+                Action::PutGuide { guide }
+            }
+            Drag::Move { overlay, from } => {
+                Action::PutOverlay { overlay: Overlay { center: overlay.center + (to - *from), ..overlay.clone() } }
+            }
+            Drag::Scale { overlay, from } => Action::PutOverlay {
+                overlay: Overlay { scale: overlay.scale_by_drag(*from, to, modifiers.alt), ..overlay.clone() },
+            },
+            Drag::Rotate { overlay, from } => {
+                let angle = |p: Pt| {
+                    let d = p - overlay.center;
+                    d.y.atan2(d.x).to_degrees()
+                };
+                let mut rotation = overlay.rotation + angle(to) - angle(*from);
+                if modifiers.shift {
+                    rotation = (rotation / 15.0).round() * 15.0;
+                }
+                // Into -180..=180, which reads better than 350.
+                rotation = (rotation + 180.0).rem_euclid(360.0) - 180.0;
+                Action::PutOverlay { overlay: Overlay { rotation, ..overlay.clone() } }
+            }
+        }
+    }
+}
+
+fn toggle_corner(guide: &mut Guide, index: usize) {
+    let anchors = &guide.anchors;
+    let here = anchors[index];
+    let flat = here.h_in == Pt::default() && here.h_out == Pt::default();
+    guide.anchors[index] = if flat {
+        let before = anchors[index.saturating_sub(1)].p;
+        let after = anchors[(index + 1).min(anchors.len() - 1)].p;
+        Anchor::smooth(here.p, (after - before) * 0.25)
+    } else {
+        Anchor::corner(here.p)
+    };
+}
+
+fn path_at(view: View, at: Pos2, engine: &Engine) -> Option<(&Guide, usize, f32)> {
+    let p = &engine.project;
+    p.guides.iter().rev().filter(|g| p.show_guides && g.visible && !g.locked).find_map(|g| {
+        let (segment, t, distance) = g.path().nearest(view.to_canvas(at))?;
+        (distance * view.rect.height() <= GRAB * 0.8).then_some((g, segment, t))
+    })
+}
+
+fn rotate_knob(view: View, overlay: &Overlay, aspect: f32) -> Pos2 {
+    let c = overlay.corners(aspect).map(|c| view.to_screen(c));
+    let top = c[0].lerp(c[1], 0.5);
+    let up = eframe::egui::emath::Rot2::from_angle(overlay.rotation.to_radians()) * vec2(0.0, -26.0);
+    // Inside the clip where there is no room outside it.
+    if view.area.shrink(8.0).contains(top + up) { top + up } else { top - up }
+}
+
+// ---- Painting ----
+
+/// Paints a picture as large as fits in `rect`, keeping its shape.
+pub fn paint_fitted(painter: &Painter, texture: &TextureHandle, rect: Rect, tint: Color32) {
+    let aspect = texture.aspect_ratio();
+    let size = if rect.width() / rect.height() > aspect {
+        vec2(rect.height() * aspect, rect.height())
+    } else {
+        vec2(rect.width(), rect.width() / aspect)
+    };
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    painter.image(texture.id(), Rect::from_center_size(rect.center(), size), uv, tint);
+}
+
+fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Images) {
+    let p = &engine.project;
+    for skin in p.onion.skins(engine.slot(), p.live_at, p.frames.len()) {
+        let Some(path) = engine.frame_path(skin.frame) else { continue };
+        let Some(texture) = images.get(&path, Size::View).or_else(|| images.any(&path)) else { continue };
+        let color = match (p.onion.tint, skin.earlier) {
+            (false, _) => Color32::WHITE,
+            (true, true) => theme::EARLIER,
+            (true, false) => theme::LATER,
+        };
+        paint_fitted(painter, &texture, rect, color.gamma_multiply(skin.opacity));
+    }
+}
+
+fn paint_overlay(painter: &Painter, view: View, engine: &Engine, images: &mut Images, overlay: &Overlay) {
+    let time = engine.project.time_of(engine.slot());
+    let Some(index) = overlay.source_index(time, engine.project.fps) else { return };
+    let path = engine.overlay_path(overlay, index);
+    if engine.playing() {
+        for ahead in 1..=8 {
+            if let Some(next) = overlay.source_index(time + ahead, engine.project.fps) {
+                images.prefetch(&engine.overlay_path(overlay, next), Size::View);
+            }
+        }
+    }
+    let Some(texture) = images.get(&path, Size::View) else { return };
+    let color = Color32::WHITE.gamma_multiply(overlay.opacity);
+    let corners = overlay.corners(engine.project.aspect());
+    let mut mesh = Mesh::with_texture(texture.id());
+    for (corner, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
+        mesh.vertices.push(Vertex { pos: view.to_screen(corner), uv, color });
+    }
+    mesh.indices = vec![0, 1, 2, 0, 2, 3];
+    painter.add(mesh);
+}
+
+/// A line that shows on light and dark pictures alike.
+fn outlined(painter: &Painter, points: Vec<Pos2>, width: f32, color: Color32) {
+    painter.line(points.clone(), Stroke::new(width + 2.0, Color32::from_black_alpha(130)));
+    painter.line(points, Stroke::new(width, color));
+}
+
+fn paint_path(painter: &Painter, view: View, guide: &Guide) {
+    let [r, g, b] = guide.color;
+    let points: Vec<Pos2> = guide.path().points().map(|p| view.to_screen(p)).collect();
+    if points.len() > 1 {
+        outlined(painter, points, 1.5, Color32::from_rgb(r, g, b));
+    }
+}
+
+fn paint_guide(painter: &Painter, view: View, guide: &Guide, time: usize) {
+    let [r, g, b] = guide.color;
+    let color = Color32::from_rgb(r, g, b);
+    paint_path(painter, view, guide);
+    let marks = guide.tick_marks();
+    let current = guide.tick_for(time);
+    for (i, mark) in marks.iter().enumerate() {
+        let now = current == Some(i);
+        let half = mark.normal * (guide.tick_length / 2.0 * if now { 1.5 } else { 1.0 });
+        let ends = vec![view.to_screen(mark.p - half), view.to_screen(mark.p + half)];
+        outlined(painter, ends, if now { 3.0 } else { 1.5 }, if now { Color32::WHITE } else { color });
+    }
+    if let Some(mark) = current.and_then(|i| marks.get(i)) {
+        let at = view.to_screen(mark.p);
+        painter.circle(at, 5.0, color, Stroke::new(2.0, Color32::WHITE));
+        let label = format!("{}", current.unwrap_or(0) + 1);
+        let side = mark.normal * (guide.tick_length * 0.75) * if mark.normal.y > 0.0 { -1.0 } else { 1.0 };
+        let text_at = view.to_screen(mark.p + side) + vec2(0.0, -9.0);
+        let font = FontId::proportional(12.0);
+        painter.text(text_at + vec2(1.0, 1.0), Align2::CENTER_CENTER, &label, font.clone(), Color32::BLACK);
+        painter.text(text_at, Align2::CENTER_CENTER, &label, font, Color32::WHITE);
+    }
+}
+
+/// `growing`: more points will follow, so the last one's outer handle matters too.
+fn paint_anchors(painter: &Painter, view: View, anchors: &[Anchor], current: Option<usize>, growing: bool) {
+    let line = Stroke::new(1.0, Color32::from_white_alpha(170));
+    for (i, a) in anchors.iter().enumerate() {
+        let at = view.to_screen(a.p);
+        for (handle, used) in [(a.h_in, i > 0), (a.h_out, i + 1 < anchors.len() || growing)] {
+            if used && handle != Pt::default() {
+                let end = view.to_screen(a.p + handle);
+                painter.line_segment([at, end], line);
+                painter.circle(end, 4.0, Color32::WHITE, Stroke::new(1.0, Color32::BLACK));
+            }
+        }
+        let fill = if current == Some(i) { ACCENT } else { Color32::WHITE };
+        let square = Rect::from_center_size(at, Vec2::splat(9.0));
+        painter.rect(square, 1.0, fill, Stroke::new(1.0, Color32::BLACK), StrokeKind::Middle);
+    }
+}
+
+fn caption(painter: &Painter, at: Pos2, text: &str) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), theme::TEXT);
+    let rect = Rect::from_center_size(at, galley.size() + vec2(20.0, 10.0));
+    painter.rect_filled(rect, 7.0, Color32::from_black_alpha(190));
+    painter.galley(rect.min + vec2(10.0, 5.0), galley, theme::TEXT);
+    rect
+}
+
+/// Which slot is showing, top right.
+fn badge(painter: &Painter, area: Rect, engine: &Engine) {
+    let n = engine.project.frames.len();
+    let (text, dot) = match engine.slot() {
+        Slot::Live if engine.live_frame().is_some() => (format!("Live, frame {}", engine.project.live_at + 1), Some(LIVE)),
+        Slot::Live => (format!("Frame {}", engine.project.live_at + 1), None),
+        Slot::Frame(i) => (format!("Frame {} of {n}", i + 1), None),
+    };
+    let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), theme::TEXT);
+    let room = if dot.is_some() { 14.0 } else { 0.0 };
+    let size = galley.size() + vec2(20.0 + room, 10.0);
+    let rect = Rect::from_min_size(area.right_top() + vec2(-12.0 - size.x, 12.0), size);
+    painter.rect_filled(rect, 7.0, Color32::from_black_alpha(170));
+    if let Some(color) = dot {
+        painter.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 4.0, color);
+    }
+    painter.galley(rect.min + vec2(10.0 + room, 5.0), galley, theme::TEXT);
+}

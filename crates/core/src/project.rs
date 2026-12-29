@@ -1,0 +1,416 @@
+//! The project: its frames in playing order, and everything drawn around them.
+
+use crate::{Guide, Onion, Overlay};
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u32 = 1;
+pub const MIN_FPS: f64 = 1.0;
+pub const MAX_FPS: f64 = 60.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub id: u64,
+    /// File name in the project's `frames/`. Several frames may share one.
+    pub file: String,
+}
+
+/// What the playhead is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Slot {
+    /// The camera, at the place the next picture will take.
+    Live,
+    Frame(usize),
+}
+
+/// The timeline is the frames with one live slot among them, at `live_at` (normally the end).
+/// A `pos` counts slots, 0..=frames.len(); an `index` counts frames only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub version: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub looped: bool,
+    pub frames: Vec<Frame>,
+    /// Where the next picture goes, 0..=frames.len().
+    pub live_at: usize,
+    /// First and last frame to play and export; None = all.
+    pub range: Option<[usize; 2]>,
+    pub onion: Onion,
+    pub show_guides: bool,
+    pub guides: Vec<Guide>,
+    pub show_overlays: bool,
+    pub overlays: Vec<Overlay>,
+    pub next_id: u64,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Project {
+            version: VERSION,
+            name: "Untitled".into(),
+            width: 1920,
+            height: 1080,
+            fps: 12.0,
+            looped: true,
+            frames: Vec::new(),
+            live_at: 0,
+            range: None,
+            onion: Onion::default(),
+            show_guides: true,
+            guides: Vec::new(),
+            show_overlays: true,
+            overlays: Vec::new(),
+            next_id: 1,
+        }
+    }
+}
+
+impl Project {
+    pub fn aspect(&self) -> f32 {
+        self.width.max(1) as f32 / self.height.max(1) as f32
+    }
+
+    pub fn new_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn slot(&self, pos: usize) -> Slot {
+        use std::cmp::Ordering::*;
+        match pos.min(self.frames.len()).cmp(&self.live_at) {
+            Less => Slot::Frame(pos),
+            Equal => Slot::Live,
+            Greater => Slot::Frame(pos.min(self.frames.len()) - 1),
+        }
+    }
+
+    pub fn pos_of(&self, slot: Slot) -> usize {
+        match slot {
+            Slot::Live => self.live_at,
+            Slot::Frame(i) if i < self.live_at => i,
+            Slot::Frame(i) => (i + 1).min(self.frames.len()),
+        }
+    }
+
+    /// The frame number guides and overlays go by. Live counts as the frame about to be taken.
+    pub fn time_of(&self, slot: Slot) -> usize {
+        match slot {
+            Slot::Live => self.live_at,
+            Slot::Frame(i) => i,
+        }
+    }
+
+    /// First and last frame to play; None when there are no frames.
+    pub fn play_range(&self) -> Option<(usize, usize)> {
+        let last = self.frames.len().checked_sub(1)?;
+        let [a, b] = self.range.unwrap_or([0, last]);
+        Some((a.min(last), b.clamp(a.min(last), last)))
+    }
+
+    /// Adds frames before frame `at`. The live slot and range keep pointing at the same frames,
+    /// except that frames added at the live slot go before it. A range that reached the last frame
+    /// still does.
+    pub fn insert(&mut self, at: usize, files: impl IntoIterator<Item = String>) -> usize {
+        let at = at.min(self.frames.len());
+        let new: Vec<Frame> = files.into_iter().map(|file| Frame { id: self.new_id(), file }).collect();
+        let n = new.len();
+        let at_end = at == self.frames.len();
+        self.frames.splice(at..at, new);
+        if at <= self.live_at {
+            self.live_at += n;
+        }
+        if let Some([a, b]) = &mut self.range {
+            if at <= *a {
+                *a += n;
+            }
+            if at <= *b || at_end && at == *b + 1 {
+                *b += n;
+            }
+        }
+        n
+    }
+
+    /// Removes frames `from..=to`. Their files stay on disk, so this can be undone.
+    pub fn remove(&mut self, from: usize, to: usize) -> usize {
+        let to = to.min(self.frames.len().saturating_sub(1));
+        if from > to || from >= self.frames.len() {
+            return 0;
+        }
+        let n = to - from + 1;
+        self.frames.drain(from..=to);
+        // Where a boundary between frames ends up once from..=to is gone.
+        let shift = |edge: usize| if edge > to { edge - n } else { edge.min(from) };
+        self.live_at = shift(self.live_at);
+        if let Some([a, b]) = self.range {
+            let (start, end) = (shift(a), shift(b + 1));
+            self.range = (start < end).then(|| [start, end - 1]);
+        }
+        n
+    }
+
+    /// Moves frames `from..=to` in front of what is now at timeline position `pos`, which may be
+    /// the live slot or the end. The live slot stays between the same other frames.
+    /// Returns where the first of them is now, or None if there are no such frames.
+    pub fn move_frames(&mut self, from: usize, to: usize, pos: usize) -> Option<usize> {
+        if from > to || to >= self.frames.len() {
+            return None;
+        }
+        // The timeline as a list, None being the live slot.
+        let mut slots: Vec<Option<Frame>> = self.frames.drain(..).map(Some).collect();
+        slots.insert(self.live_at, None);
+        let slot_of = |i: usize| if i < self.live_at { i } else { i + 1 };
+        let (first, last) = (slot_of(from), slot_of(to));
+        let picked = |slot: usize, live: usize| (first..=last).contains(&slot) && slot != live;
+        let pos = pos.min(slots.len());
+        let before = (0..pos).filter(|s| !picked(*s, self.live_at)).count();
+        let (mut moved, mut rest) = (Vec::new(), Vec::new());
+        for (slot, item) in slots.into_iter().enumerate() {
+            if picked(slot, self.live_at) { moved.push(item) } else { rest.push(item) }
+        }
+        rest.splice(before..before, moved);
+        let live = rest.iter().position(Option::is_none).unwrap_or(0);
+        self.frames = rest.into_iter().flatten().collect();
+        self.live_at = live;
+        Some(if before > live { before - 1 } else { before })
+    }
+
+    pub fn guide(&self, id: u64) -> Option<&Guide> {
+        self.guides.iter().find(|g| g.id == id)
+    }
+    pub fn overlay(&self, id: u64) -> Option<&Overlay> {
+        self.overlays.iter().find(|o| o.id == id)
+    }
+
+    /// Makes values from a file or a script safe to use: finite, in range, ids unique.
+    pub fn sanitize(&mut self) {
+        self.width = self.width.clamp(16, 16_384);
+        self.height = self.height.clamp(16, 16_384);
+        self.fps = if self.fps.is_finite() { self.fps.clamp(MIN_FPS, MAX_FPS) } else { 12.0 };
+        self.live_at = self.live_at.min(self.frames.len());
+        self.range = self.range.filter(|[a, b]| a <= b && *b < self.frames.len());
+        let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { or };
+        self.onion.opacity = unit(self.onion.opacity, 0.45);
+        self.onion.falloff = unit(self.onion.falloff, 0.5);
+        self.onion.before = self.onion.before.min(20);
+        self.onion.after = self.onion.after.min(20);
+        for g in &mut self.guides {
+            sanitize_guide(g);
+        }
+        for o in &mut self.overlays {
+            sanitize_overlay(o);
+        }
+        // Far beyond any real one, and well short of overflowing.
+        const TOO_BIG: u64 = 1 << 53;
+        let ids = || {
+            let frames = self.frames.iter().map(|f| f.id);
+            frames.chain(self.guides.iter().map(|g| g.id)).chain(self.overlays.iter().map(|o| o.id))
+        };
+        let used = ids().filter(|id| *id < TOO_BIG).max().unwrap_or(0);
+        let mut next = if self.next_id < TOO_BIG { self.next_id.max(used + 1) } else { used + 1 };
+        let mut seen = std::collections::HashSet::new();
+        let all = self
+            .frames
+            .iter_mut()
+            .map(|f| &mut f.id)
+            .chain(self.guides.iter_mut().map(|g| &mut g.id))
+            .chain(self.overlays.iter_mut().map(|o| &mut o.id));
+        for id in all {
+            if *id == 0 || *id >= TOO_BIG || !seen.insert(*id) {
+                *id = next;
+                seen.insert(next);
+                next += 1;
+            }
+        }
+        self.next_id = next;
+    }
+}
+
+/// Keeps sums of frame numbers from overflowing.
+const FAR: i64 = 1_000_000;
+
+pub fn sanitize_guide(g: &mut Guide) {
+    g.start = g.start.clamp(-FAR, FAR);
+    if let crate::Easing::Custom(c) = &mut g.easing {
+        for v in c {
+            *v = if v.is_finite() { v.clamp(-10.0, 10.0) } else { 0.5 };
+        }
+    }
+    g.ticks = g.ticks.clamp(2, crate::guide::MAX_TICKS);
+    g.tick_length = if g.tick_length.is_finite() { g.tick_length.clamp(0.0, 2.0) } else { 0.05 };
+    g.anchors.retain(|a| [a.p, a.h_in, a.h_out].iter().all(|p| p.x.abs() < 100.0 && p.y.abs() < 100.0));
+}
+
+pub fn sanitize_overlay(o: &mut Overlay) {
+    use crate::Timing;
+    o.start = o.start.clamp(-FAR, FAR);
+    o.count = o.count.min(10_000_000);
+    let or = |v: f32, or: f32| if v.is_finite() { v } else { or };
+    o.opacity = or(o.opacity, 0.5).clamp(0.0, 1.0);
+    o.rotation = or(o.rotation, 0.0) % 360.0;
+    o.scale = crate::pt::pt(or(o.scale.x, 1.0).clamp(0.02, 50.0), or(o.scale.y, 1.0).clamp(0.02, 50.0));
+    o.center = crate::pt::pt(or(o.center.x, 0.5).clamp(-20.0, 20.0), or(o.center.y, 0.5).clamp(-20.0, 20.0));
+    o.fps = if o.fps.is_finite() { o.fps.clamp(0.1, 1000.0) } else { 24.0 };
+    let rate = |v: f64| if v.is_finite() { v.clamp(0.001, 1000.0) } else { 1.0 };
+    o.timing = match o.timing {
+        Timing::RealTime { speed } => Timing::RealTime { speed: rate(speed) },
+        Timing::PerFrame { step } => Timing::PerFrame { step: rate(step) },
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(n: usize) -> Project {
+        let mut p = Project::default();
+        p.insert(0, (0..n).map(|i| i.to_string()));
+        p
+    }
+    fn files(p: &Project) -> String {
+        p.frames.iter().map(|f| f.file.as_str()).collect()
+    }
+
+    #[test]
+    fn slots_and_positions_agree() {
+        let mut p = project(4);
+        for live_at in 0..=4 {
+            p.live_at = live_at;
+            for pos in 0..=4 {
+                assert_eq!(p.pos_of(p.slot(pos)), pos, "live {live_at} pos {pos}");
+            }
+            assert_eq!(p.slot(live_at), Slot::Live);
+        }
+        p.live_at = 1;
+        assert_eq!([0, 1, 2, 3, 4, 99].map(|i| p.slot(i)), {
+            use Slot::*;
+            [Frame(0), Live, Frame(1), Frame(2), Frame(3), Frame(3)]
+        });
+    }
+
+    #[test]
+    fn taking_pictures_in_the_middle_keeps_going_there() {
+        let mut p = project(4);
+        p.live_at = 2;
+        p.insert(p.live_at, ["a".into()]);
+        p.insert(p.live_at, ["b".into()]);
+        assert_eq!(files(&p), "01ab23");
+        assert_eq!(p.live_at, 4);
+    }
+
+    #[test]
+    fn range_follows_its_frames() {
+        let mut p = project(6);
+        p.range = Some([2, 4]);
+        p.insert(0, ["x".into()]);
+        assert_eq!(p.range, Some([3, 5]));
+        p.insert(4, ["y".into()]);
+        assert_eq!(p.range, Some([3, 6]));
+        p.remove(0, 3);
+        assert_eq!(p.range, Some([0, 2]));
+        p.remove(0, 2);
+        assert_eq!(p.range, None);
+    }
+
+    #[test]
+    fn remove_moves_the_live_slot() {
+        let mut p = project(6);
+        assert_eq!(p.remove(1, 2), 2);
+        assert_eq!((files(&p).as_str(), p.live_at), ("0345", 4));
+        p.live_at = 1;
+        p.remove(0, 99);
+        assert_eq!((p.frames.len(), p.live_at), (0, 0));
+        assert_eq!(p.remove(0, 0), 0);
+    }
+
+    #[test]
+    fn frames_move_where_asked_and_live_keeps_its_place() {
+        // The timeline with the live slot as "-".
+        fn moved(live_at: usize, from: usize, to: usize, pos: usize) -> (String, Option<usize>) {
+            let mut p = project(5);
+            p.live_at = live_at;
+            let first = p.move_frames(from, to, pos);
+            let mut s = files(&p);
+            s.insert(p.live_at, '-');
+            (s, first)
+        }
+        let ok = |s: &str, first| (s.to_owned(), Some(first));
+        assert_eq!(moved(5, 0, 0, 4), ok("12304-", 3));
+        assert_eq!(moved(5, 4, 4, 0), ok("40123-", 0));
+        assert_eq!(moved(5, 0, 1, 5), ok("23401-", 3));
+        // Around a live slot in the middle: 01-234.
+        assert_eq!(moved(2, 3, 3, 1), ok("031-24", 1));
+        assert_eq!(moved(2, 2, 2, 2), ok("012-34", 2));
+        assert_eq!(moved(2, 1, 1, 3), ok("0-1234", 1));
+        assert_eq!(moved(2, 0, 0, 6), ok("1-2340", 4));
+        // A block with the live slot inside it.
+        assert_eq!(moved(2, 1, 2, 6), ok("0-3412", 3));
+        // Onto itself changes nothing.
+        assert_eq!(moved(5, 1, 3, 2), ok("01234-", 1));
+        assert_eq!(moved(5, 3, 9, 0), ("01234-".into(), None));
+    }
+
+    #[test]
+    fn a_range_to_the_end_takes_in_new_pictures() {
+        let mut p = project(4);
+        p.range = Some([1, 3]);
+        p.insert(4, ["a".into()]);
+        assert_eq!(p.range, Some([1, 4]));
+        p.range = Some([1, 2]);
+        p.insert(5, ["b".into()]);
+        assert_eq!(p.range, Some([1, 2]));
+    }
+
+    #[test]
+    fn extreme_numbers_are_tamed() {
+        let mut p = project(1);
+        p.next_id = u64::MAX;
+        p.frames[0].id = u64::MAX;
+        p.range = Some([0, usize::MAX]);
+        p.guides.push(Guide {
+            start: i64::MIN,
+            easing: crate::Easing::Custom([f32::INFINITY, 0.0, 1.0, 1.0]),
+            ..Default::default()
+        });
+        p.overlays.push(Overlay { start: i64::MAX, count: usize::MAX, ..Default::default() });
+        p.sanitize();
+        assert!(p.next_id < 10 && p.range.is_none());
+        assert_eq!(p.guides[0].tick_for(3), None);
+        assert_eq!(p.overlays[0].source_index(3, 12.0), None);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn play_range_is_always_valid() {
+        assert_eq!(project(0).play_range(), None);
+        let mut p = project(3);
+        assert_eq!(p.play_range(), Some((0, 2)));
+        p.range = Some([5, 9]);
+        assert_eq!(p.play_range(), Some((2, 2)));
+    }
+
+    #[test]
+    fn sanitize_repairs_bad_input() {
+        let mut p = project(2);
+        p.fps = f64::NAN;
+        p.live_at = 40;
+        p.range = Some([1, 9]);
+        p.frames[1].id = p.frames[0].id;
+        p.guides.push(Guide { ticks: 0, ..Default::default() });
+        p.overlays.push(Overlay { opacity: f32::INFINITY, ..Default::default() });
+        p.next_id = 0;
+        p.sanitize();
+        assert_eq!((p.fps, p.live_at, p.range), (12.0, 2, None));
+        let mut ids =
+            [p.frames[0].id, p.frames[1].id, p.guides[0].id, p.overlays[0].id, p.next_id].to_vec();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 5);
+        assert_eq!(p.overlays[0].opacity, 0.5);
+    }
+}

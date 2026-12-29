@@ -1,0 +1,211 @@
+//! A project on disk is a folder: `project.json`, `frames/` and `overlays/`.
+
+use crate::Project;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+
+pub const FILE: &str = "project.json";
+const LOCK: &str = ".lock";
+
+/// Held while a project is open, so that a second window cannot overwrite it.
+/// The system releases it when the process ends, however that happens.
+pub struct Lock(#[expect(dead_code)] File);
+
+/// None if the folder cannot be written to; there is nothing to protect then.
+pub fn lock(dir: &Path) -> Result<Option<Lock>, String> {
+    let Ok(file) = File::options().create(true).truncate(false).write(true).open(dir.join(LOCK)) else {
+        return Ok(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Lock(file))),
+        Err(TryLockError::WouldBlock) => {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            Err(format!("{name} is already open in another stopenmotion window"))
+        }
+        // Some network drives have no locks.
+        Err(TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+pub fn frames_dir(dir: &Path) -> PathBuf {
+    dir.join("frames")
+}
+pub fn overlays_dir(dir: &Path) -> PathBuf {
+    dir.join("overlays")
+}
+
+/// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
+pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
+    fs::create_dir_all(frames_dir(dir))?;
+    let json = serde_json::to_vec_pretty(project).map_err(io::Error::other)?;
+    write_atomic(&dir.join(FILE), &json)
+}
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let written = fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    written.and_then(|()| fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+pub struct Loaded {
+    pub project: Project,
+    /// Files of frames that are not there. The frames stay: the files may yet come back,
+    /// for instance when a synced folder catches up.
+    pub missing: Vec<String>,
+}
+
+pub fn load(dir: &Path) -> Result<Loaded, String> {
+    let path = dir.join(FILE);
+    let text = fs::read_to_string(&path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => format!("{} is not a stopenmotion project (no {FILE} in it)", dir.display()),
+        _ => format!("Could not read {}: {e}", path.display()),
+    })?;
+    let mut project: Project =
+        serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))?;
+    if project.version > crate::project::VERSION {
+        return Err("This project was made with a newer version of stopenmotion".into());
+    }
+    project.overlays.retain(|o| is_plain(&o.dir) && is_plain(&o.ext));
+    project.sanitize();
+    for i in (0..project.frames.len()).rev() {
+        if !is_plain(&project.frames[i].file) {
+            project.remove(i, i);
+        }
+    }
+    let frames = frames_dir(dir);
+    let missing =
+        project.frames.iter().map(|f| &f.file).filter(|f| !frames.join(f).is_file()).cloned().collect();
+    Ok(Loaded { project, missing })
+}
+
+/// A single file name: project files may come from anyone and must not reach outside their folder.
+pub fn is_plain(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None)) && !name.contains(['/', '\\'])
+}
+
+/// Copies the pictures of a project to another folder, leaving out those that are there already.
+/// `project.json` is up to the caller. `step` is called with the number of files done and in all,
+/// and returns false to stop.
+pub fn copy_pictures(from: &Path, to: &Path, step: &mut dyn FnMut(usize, usize) -> bool) -> io::Result<()> {
+    let mut files = Vec::new();
+    for dir in [frames_dir(from), overlays_dir(from)] {
+        if dir.is_dir() {
+            list(&dir, &mut files)?;
+        }
+    }
+    fs::create_dir_all(frames_dir(to))?;
+    for (i, file) in files.iter().enumerate() {
+        if !step(i, files.len()) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let target = to.join(file.strip_prefix(from).map_err(io::Error::other)?);
+        // Pictures never change once written, so the same size means the same picture.
+        if fs::metadata(&target).is_ok_and(|t| fs::metadata(file).is_ok_and(|f| f.len() == t.len())) {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(file, target)?;
+    }
+    Ok(())
+}
+
+fn list(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            list(&entry.path(), files)?;
+        } else if fs::metadata(entry.path())?.is_file() {
+            files.push(entry.path());
+        } else {
+            return Err(io::Error::other(format!("{} is not a file or folder", entry.path().display())));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Guide, Overlay};
+
+    #[test]
+    fn round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Project { name: "Løve \"1\"".into(), ..Default::default() };
+        p.insert(0, ["000001.png".into()]);
+        p.guides.push(Guide { id: 7, ..Default::default() });
+        p.overlays.push(Overlay { id: 8, dir: "8".into(), ..Default::default() });
+        p.sanitize();
+        save(dir.path(), &p).unwrap();
+        fs::write(frames_dir(dir.path()).join("000001.png"), b"x").unwrap();
+        let back = load(dir.path()).unwrap();
+        assert_eq!(back.project, p);
+        assert!(back.missing.is_empty());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary files left");
+    }
+
+    #[test]
+    fn hostile_files_are_dropped_and_missing_ones_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Project::default();
+        p.insert(0, ["../../etc/passwd".into(), "gone.png".into(), "ok.png".into(), "/etc/hosts".into()]);
+        p.overlays.push(Overlay { dir: "..".into(), ..Default::default() });
+        save(dir.path(), &p).unwrap();
+        fs::write(frames_dir(dir.path()).join("ok.png"), b"x").unwrap();
+        let back = load(dir.path()).unwrap();
+        let files: Vec<_> = back.project.frames.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(files, ["gone.png", "ok.png"]);
+        assert_eq!(back.project.live_at, 2);
+        assert_eq!(back.missing, ["gone.png"]);
+        assert!(back.project.overlays.is_empty());
+    }
+
+    #[test]
+    fn a_project_opens_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock(dir.path()).unwrap();
+        assert!(held.is_some());
+        assert!(lock(dir.path()).err().unwrap().contains("already open"));
+        drop(held);
+        assert!(lock(dir.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn copying_takes_pictures_and_can_be_repeated_or_stopped() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        save(from.path(), &Project::default()).unwrap();
+        fs::create_dir_all(overlays_dir(from.path()).join("3")).unwrap();
+        fs::write(overlays_dir(from.path()).join("3/000001.png"), "o").unwrap();
+        fs::write(frames_dir(from.path()).join("a.png"), "a").unwrap();
+        copy_pictures(from.path(), to.path(), &mut |_, _| true).unwrap();
+        fs::write(frames_dir(from.path()).join("b.png"), "b").unwrap();
+        let mut steps = 0;
+        copy_pictures(from.path(), to.path(), &mut |_, all| { steps += 1; all == 3 }).unwrap();
+        assert_eq!(steps, 3);
+        assert_eq!(fs::read_to_string(frames_dir(to.path()).join("b.png")).unwrap(), "b");
+        assert_eq!(fs::read_to_string(overlays_dir(to.path()).join("3/000001.png")).unwrap(), "o");
+        assert!(!to.path().join(FILE).exists());
+        assert!(copy_pictures(from.path(), to.path(), &mut |_, _| false).is_err());
+    }
+
+    #[test]
+    fn errors_say_what_is_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load(dir.path()).err().unwrap().contains("not a stopenmotion project"));
+        fs::write(dir.path().join(FILE), "{ nope").unwrap();
+        assert!(load(dir.path()).err().unwrap().contains("damaged"));
+        fs::write(dir.path().join(FILE), r#"{"version": 99}"#).unwrap();
+        assert!(load(dir.path()).err().unwrap().contains("newer"));
+    }
+}

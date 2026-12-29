@@ -1,0 +1,384 @@
+//! The side panel: onion skin, motion paths and references.
+
+use super::theme::{self, ACCENT, WEAK, icon_button};
+use super::{Actions, section};
+use crate::action::{Action, Dialog, Selected, Tool, UiState};
+use crate::engine::Engine;
+use eframe::egui::{
+    self, Color32, CursorIcon, DragValue, Rect, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
+    vec2,
+};
+use egui_phosphor::regular as icon;
+use stopenmotion_core::guide::MAX_TICKS;
+use stopenmotion_core::pt::pt;
+use stopenmotion_core::{Easing, Guide, Overlay, Timing};
+
+const LABEL: f32 = 78.0;
+
+pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        // Room for the scroll bar.
+        ui.set_width(ui.available_width() - 8.0);
+        onion(ui, engine, out);
+        ui.separator();
+        guides(ui, engine, out);
+        ui.separator();
+        overlays(ui, engine, out);
+    });
+}
+
+/// A labelled row. The label also names the control for screen readers.
+fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(LABEL, 22.0), Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::TextStyle::Body.resolve(ui.style()),
+            WEAK,
+        );
+        add(ui);
+    });
+}
+
+fn percent<'a>(value: &'a mut f32) -> Slider<'a> {
+    Slider::new(value, 0.0..=1.0)
+        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+        .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0))
+}
+
+fn eye(ui: &mut Ui, on: bool, what: &str) -> bool {
+    let (symbol, verb) = if on { (icon::EYE, "Hide") } else { (icon::EYE_SLASH, "Show") };
+    icon_button(ui, symbol, &format!("{verb} {what}"), false, true).clicked()
+}
+
+fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let mut o = engine.project.onion;
+    section(ui, "Onion skin", |ui| {
+        if eye(ui, o.enabled, "onion skin") {
+            o.enabled = !o.enabled;
+        }
+    });
+    ui.add_enabled_ui(o.enabled, |ui| {
+        row(ui, "Before", |ui| {
+            ui.add(Slider::new(&mut o.before, 0..=10)).accessible_name("Frames before");
+        });
+        row(ui, "After", |ui| {
+            ui.add(Slider::new(&mut o.after, 0..=10)).accessible_name("Frames after");
+        });
+        row(ui, "Opacity", |ui| {
+            ui.add(percent(&mut o.opacity)).accessible_name("Onion opacity");
+        });
+        row(ui, "Falloff", |ui| {
+            ui.add(percent(&mut o.falloff))
+                .on_hover_text("How much fainter each further frame is than the one before it")
+                .accessible_name("Onion falloff");
+        });
+        row(ui, "Colour", |ui| {
+            ui.checkbox(&mut o.tint, "Red before, blue after");
+        });
+    });
+    if o != engine.project.onion {
+        out.push(Action::SetOnion { onion: o });
+    }
+}
+
+fn guides(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let project = &engine.project;
+    section(ui, "Motion paths", |ui| {
+        if eye(ui, project.show_guides, "motion paths") {
+            out.push(Action::ShowGuides { on: !project.show_guides });
+        }
+        if icon_button(ui, icon::PLUS, "Draw a new path", engine.tool == Tool::Pen, true).clicked() {
+            out.push(Action::SetTool { tool: Tool::Pen });
+        }
+    });
+    if project.guides.is_empty() {
+        ui.weak("Draw a path, and marks along it show how far to move your object for each picture.");
+        return;
+    }
+    for guide in &project.guides {
+        let chosen = engine.selected == Selected::Guide(guide.id);
+        let mut edited = guide.clone();
+        ui.push_id(guide.id, |ui| {
+            item(ui, chosen, &guide.name, &mut edited.visible, &mut edited.locked, |clicked, delete| {
+                if clicked {
+                    out.push(Action::Select { item: toggled(chosen, Selected::Guide(guide.id)) });
+                }
+                if delete {
+                    out.push(Action::DeleteGuide { id: guide.id });
+                }
+            });
+            if chosen {
+                guide_fields(ui, engine, &mut edited);
+            }
+        });
+        if edited != *guide {
+            out.push(Action::PutGuide { guide: edited });
+        }
+    }
+}
+
+fn toggled(chosen: bool, item: Selected) -> Selected {
+    if chosen { Selected::None } else { item }
+}
+
+/// One line in a list of paths or references.
+fn item(
+    ui: &mut Ui, chosen: bool, name: &str, visible: &mut bool, locked: &mut bool, mut act: impl FnMut(bool, bool),
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let button = egui::Button::selectable(chosen, name).truncate().min_size(vec2(142.0, 26.0));
+        let clicked = ui.add_sized([142.0, 26.0], button).clicked();
+        if eye(ui, *visible, name) {
+            *visible = !*visible;
+        }
+        let (symbol, verb) = if *locked { (icon::LOCK_SIMPLE, "Unlock") } else { (icon::LOCK_SIMPLE_OPEN, "Lock") };
+        if icon_button(ui, symbol, &format!("{verb} {name}"), *locked, true).clicked() {
+            *locked = !*locked;
+        }
+        let delete = icon_button(ui, icon::TRASH, &format!("Delete {name}"), false, true).clicked();
+        act(clicked, delete);
+    });
+}
+
+fn name_field(ui: &mut Ui, name: &mut String) {
+    row(ui, "Name", |ui| {
+        // Typed into a copy, because on the way to a new name it may be empty for a moment.
+        let id = ui.scope_id().with("name");
+        let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.clone());
+        let field = egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY).char_limit(60);
+        let r = ui.add(field).accessible_name("Name");
+        if r.changed() && !text.trim().is_empty() {
+            *name = text.trim().to_owned();
+        }
+        // Asked first: it needs the lock that `data_mut` holds.
+        let focused = r.has_focus();
+        ui.data_mut(|d| {
+            if focused {
+                d.insert_temp(id, text);
+            } else {
+                d.remove::<String>(id);
+            }
+        });
+    });
+}
+
+fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
+    name_field(ui, &mut g.name);
+    row(ui, "Marks", |ui| {
+        ui.add(DragValue::new(&mut g.ticks).range(2..=MAX_TICKS).speed(0.2))
+            .on_hover_text("One mark for each picture, both ends included")
+            .accessible_name("Marks");
+        let seconds = g.ticks as f64 / engine.project.fps;
+        ui.weak(format!("{seconds:.2} s"));
+    });
+    row(ui, "Spacing", |ui| {
+        egui::ComboBox::from_id_salt("easing").width(158.0).selected_text(g.easing.name()).show_ui(ui, |ui| {
+            for preset in Easing::PRESETS {
+                ui.selectable_value(&mut g.easing, preset, preset.name());
+            }
+            let custom = matches!(g.easing, Easing::Custom(_));
+            if ui.selectable_label(custom, "Custom curve").clicked() && !custom {
+                g.easing = Easing::Custom(g.easing.as_custom());
+            }
+        });
+    });
+    curve_editor(ui, &mut g.easing);
+    row(ui, "First mark", |ui| {
+        let mut frame = g.start + 1;
+        if ui
+            .add(DragValue::new(&mut frame).speed(0.2).prefix("frame "))
+            .on_hover_text("The frame the movement starts at. The mark for the current frame is highlighted.")
+            .accessible_name("First mark")
+            .changed()
+        {
+            g.start = frame - 1;
+        }
+        if ui.small_button("Now").on_hover_text("Start at the current frame").clicked() {
+            g.start = engine.project.time_of(engine.slot()) as i64;
+        }
+    });
+    row(ui, "Mark size", |ui| {
+        ui.add(Slider::new(&mut g.tick_length, 0.01..=0.3).show_value(false)).accessible_name("Mark size");
+    });
+    row(ui, "Colour", |ui| {
+        ui.color_edit_button_srgb(&mut g.color);
+        if ui.button("Reverse path").on_hover_text("Start from the other end").clicked() {
+            g.anchors.reverse();
+            for a in &mut g.anchors {
+                std::mem::swap(&mut a.h_in, &mut a.h_out);
+            }
+        }
+    });
+    ui.weak("Double-click the path to add a point. Alt-click a point for a corner or a curve.");
+    ui.add_space(6.0);
+}
+
+/// Distance against time, with two handles to shape it.
+fn curve_editor(ui: &mut Ui, easing: &mut Easing) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 128.0), Sense::hover());
+    let plot = rect.shrink2(vec2(26.0, 14.0));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, theme::SUNKEN);
+    painter.rect_stroke(plot, 0.0, Stroke::new(1.0, theme::LINE), StrokeKind::Middle);
+    let at = |x: f32, y: f32| pos2(plot.left() + x * plot.width(), plot.bottom() - y * plot.height());
+    let curve: Vec<_> = (0..=48).map(|i| i as f32 / 48.0).map(|t| at(t, easing.at(t))).collect();
+    let mut points = easing.as_custom();
+    let custom = matches!(easing, Easing::Custom(_));
+    let color = if custom { Color32::WHITE } else { WEAK };
+    for (i, end) in [at(0.0, 0.0), at(1.0, 1.0)].into_iter().enumerate() {
+        let handle = at(points[2 * i], points[2 * i + 1]);
+        painter.line_segment([end, handle], Stroke::new(1.0, WEAK));
+        let r = ui
+            .interact(Rect::from_center_size(handle, vec2(20.0, 20.0)), ui.scope_id().with(("curve", i)), Sense::drag())
+            .on_hover_cursor(CursorIcon::Grab);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Curve handle {}", i + 1)));
+        painter.circle(handle, 5.0, if r.hovered() || r.dragged() { ACCENT } else { color }, Stroke::new(1.0, Color32::BLACK));
+        if r.dragged()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            points[2 * i] = ((p.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+            points[2 * i + 1] = ((plot.bottom() - p.y) / plot.height()).clamp(0.0, 1.0);
+            *easing = Easing::Custom(points);
+        }
+    }
+    painter.line(curve, Stroke::new(2.0, ACCENT));
+    let font = egui::FontId::proportional(10.0);
+    painter.text(plot.center_bottom() + vec2(0.0, 2.0), egui::Align2::CENTER_TOP, "time", font.clone(), WEAK);
+    painter.text(plot.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "distance", font, WEAK);
+}
+
+fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let project = &engine.project;
+    section(ui, "References", |ui| {
+        if eye(ui, project.show_overlays, "references") {
+            out.push(Action::ShowOverlays { on: !project.show_overlays });
+        }
+        if icon_button(ui, icon::PLUS, "Add a reference video", false, true).clicked() {
+            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
+        }
+    });
+    if project.overlays.is_empty() {
+        ui.weak("Lay a video over the picture and animate along with it. It is never part of an export.");
+        return;
+    }
+    for overlay in &project.overlays {
+        let chosen = engine.selected == Selected::Overlay(overlay.id);
+        let mut edited = overlay.clone();
+        ui.push_id(overlay.id, |ui| {
+            item(ui, chosen, &overlay.name, &mut edited.visible, &mut edited.locked, |clicked, delete| {
+                if clicked {
+                    out.push(Action::Select { item: toggled(chosen, Selected::Overlay(overlay.id)) });
+                }
+                if delete {
+                    out.push(Action::DeleteOverlay { id: overlay.id });
+                }
+            });
+            if chosen {
+                overlay_fields(ui, engine, &mut edited);
+            }
+        });
+        if edited != *overlay {
+            out.push(Action::PutOverlay { overlay: edited });
+        }
+    }
+}
+
+fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+    let fps = engine.project.fps;
+    name_field(ui, &mut o.name);
+    row(ui, "Opacity", |ui| {
+        ui.add(percent(&mut o.opacity)).accessible_name("Reference opacity");
+    });
+    row(ui, "Position", |ui| {
+        ui.add(DragValue::new(&mut o.center.x).speed(0.002).max_decimals(3).prefix("x ")).accessible_name("Position x");
+        ui.add(DragValue::new(&mut o.center.y).speed(0.002).max_decimals(3).prefix("y ")).accessible_name("Position y");
+    });
+    row(ui, "Scale", |ui| {
+        for (value, prefix, name) in [(&mut o.scale.x, "x ", "Scale x"), (&mut o.scale.y, "y ", "Scale y")] {
+            let field = DragValue::new(value)
+                .range(0.02..=50.0)
+                .speed(0.005)
+                .prefix(prefix)
+                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
+            ui.add(field)
+                .on_hover_text("Or drag a corner in the picture. Hold Alt to scale x and y separately.")
+                .accessible_name(name);
+        }
+    });
+    row(ui, "Rotation", |ui| {
+        ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°")).accessible_name("Rotation");
+        if ui.small_button("Reset placement").clicked() {
+            (o.center, o.scale, o.rotation) = (pt(engine.project.aspect() / 2.0, 0.5), pt(1.0, 1.0), 0.0);
+        }
+    });
+    row(ui, "Starts at", |ui| {
+        let mut frame = o.start + 1;
+        if ui.add(DragValue::new(&mut frame).speed(0.2).prefix("frame ")).accessible_name("Starts at").changed() {
+            o.start = frame - 1;
+        }
+        if ui.small_button("Now").on_hover_text("Start at the current frame").clicked() {
+            o.start = engine.project.time_of(engine.slot()) as i64;
+        }
+    });
+    if o.count > 1 {
+        row(ui, "Timing", |ui| {
+            let real = matches!(o.timing, Timing::RealTime { .. });
+            if ui
+                .selectable_label(real, "Real time")
+                .on_hover_text("Plays at its own speed, skipping or repeating its frames to match your frame rate")
+                .clicked()
+                && !real
+            {
+                o.timing = Timing::RealTime { speed: 1.0 };
+            }
+            if ui
+                .selectable_label(!real, "By frame")
+                .on_hover_text("Moves on by a fixed number of its frames for each of yours")
+                .clicked()
+                && real
+            {
+                o.timing = Timing::PerFrame { step: 1.0 };
+            }
+        });
+        row(ui, "Rate", |ui| match &mut o.timing {
+            Timing::RealTime { speed } => {
+                let field = DragValue::new(speed)
+                    .range(0.001..=1000.0)
+                    .speed(0.005)
+                    .update_while_editing(false)
+                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                    .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
+                ui.add(field).on_hover_text("100% is the clip's own speed").accessible_name("Playback rate");
+                ui.weak("of its speed");
+            }
+            Timing::PerFrame { step } => {
+                ui.add(DragValue::new(step).range(0.001..=1000.0).speed(0.02).max_decimals(2).update_while_editing(false)).accessible_name("Playback rate");
+                ui.weak("of its frames each");
+            }
+        });
+        row(ui, "Lasts", |ui| {
+            let mut frames = o.duration(fps);
+            if ui
+                .add(DragValue::new(&mut frames).range(1..=100_000).speed(0.3).suffix(" frames").update_while_editing(false))
+                .on_hover_text("Set this to stretch or squeeze the clip")
+                .accessible_name("Lasts")
+                .changed()
+            {
+                o.fit_duration(frames, fps);
+            }
+        });
+        row(ui, "Loop", |ui| {
+            ui.checkbox(&mut o.looped, "Start over at the end");
+        });
+        row(ui, "Clip fps", |ui| {
+            ui.add(DragValue::new(&mut o.fps).range(0.1..=240.0).speed(0.1).max_decimals(3)).accessible_name("Clip fps");
+            ui.weak(format!("{} frames", o.count));
+        });
+    }
+    ui.add_space(6.0);
+}
