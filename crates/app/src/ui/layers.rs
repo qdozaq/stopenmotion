@@ -603,7 +603,8 @@ fn paint_pictures(
     }
 }
 
-/// How far along the path one is at each frame: the easing, with a dot for each tick.
+/// How far along the path one is at each frame: the easing, with a dot for each tick, where its
+/// frame begins.
 fn paint_easing(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, path: &MotionPath) {
     let [r, g, b] = path.color;
     let color = Color32::from_rgb(r, g, b);
@@ -613,11 +614,11 @@ fn paint_easing(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, 
     let points: Vec<Pos2> = (0..path.ticks)
         .map(|i| {
             let along = path.easing.at(i as f32 / (path.ticks - 1).max(1) as f32).clamp(0.0, 1.0);
-            pos2(layout.start_x(clip.start + i as i64) + (layout.cell - GAP) / 2.0, room.bottom() - along * room.height())
+            pos2(layout.start_x(clip.start + i as i64), room.bottom() - along * room.height())
         })
         .collect();
     if layout.cell > 7.0 {
-        points.iter().for_each(|p| _ = inside.circle_filled(*p, 2.5, color));
+        points.iter().for_each(|p| _ = painter.circle_filled(*p, 2.5, color));
     }
     inside.line(points, Stroke::new(1.5, color.gamma_multiply(0.7)));
 }
