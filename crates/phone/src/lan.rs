@@ -1,0 +1,100 @@
+//! Which addresses this computer has in the local network.
+
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+
+use if_addrs::{IfAddr, Interface};
+
+/// Most addresses to use at once.
+const MAX: usize = 12;
+
+/// Addresses that a phone in the same network may reach.
+pub fn addresses() -> Vec<IpAddr> {
+    let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
+    let mut found: Vec<IpAddr> = interfaces.iter().filter_map(usable).collect();
+    // IPv4 first: the browser tries addresses in this order, and there may be many of IPv6.
+    found.sort_by_key(|ip| (ip.is_ipv6(), *ip));
+    found.dedup();
+    found.truncate(MAX);
+    found
+}
+
+fn usable(interface: &Interface) -> Option<IpAddr> {
+    // Point to point is how a VPN looks. A phone is not at its other end.
+    if !interface.is_oper_up() || interface.is_p2p() || interface.is_loopback() {
+        return None;
+    }
+    match &interface.addr {
+        IfAddr::V4(v4) => {
+            let ip = v4.ip;
+            // A network of one address has no room for a phone; some VPNs look like this.
+            let usable = !ip.is_link_local() && !ip.is_unspecified() && v4.prefixlen < 32;
+            usable.then_some(ip.into())
+        }
+        IfAddr::V6(v6) => {
+            // Link-local ones do not work without naming the interface, which the phone cannot.
+            let usable = !v6.ip.is_unicast_link_local() && !v6.ip.is_unspecified();
+            usable.then_some(v6.ip.into())
+        }
+    }
+}
+
+/// The one to be opened in the browser of the phone.
+pub fn page_address(addresses: &[IpAddr]) -> Option<Ipv4Addr> {
+    let v4 = addresses.iter().filter_map(|ip| match ip {
+        IpAddr::V4(ip) => Some(*ip),
+        IpAddr::V6(_) => None,
+    });
+    let to_internet = way_out();
+    v4.min_by_key(|ip| (Some(*ip) != to_internet, !ip.is_private(), rank(*ip)))
+}
+
+/// Home networks before those that virtual machines and containers like to use.
+fn rank(ip: Ipv4Addr) -> u8 {
+    match ip.octets() {
+        [192, 168, 64 | 65 | 99 | 122, _] => 3,
+        [192, 168, ..] => 0,
+        [10, ..] => 1,
+        _ => 2,
+    }
+}
+
+/// The address that this computer uses for the internet. Sends nothing.
+fn way_out() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    // An address that belongs to nobody (RFC 5737).
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choose(addresses: &[&str]) -> Option<String> {
+        let addresses: Vec<IpAddr> = addresses.iter().map(|a| a.parse().unwrap()).collect();
+        page_address(&addresses).map(|ip| ip.to_string())
+    }
+
+    #[test]
+    fn prefers_the_home_network() {
+        // None of these is the address of this computer in the test network.
+        assert_eq!(
+            choose(&["198.51.100.7", "10.211.55.2", "192.168.64.1", "192.168.255.77"]),
+            Some("192.168.255.77".into())
+        );
+        assert_eq!(choose(&["fd00::1"]), None);
+        assert_eq!(choose(&[]), None);
+    }
+
+    #[test]
+    fn lists_no_loopback_and_no_link_local_addresses() {
+        for ip in addresses() {
+            assert!(!ip.is_loopback() && !ip.is_unspecified(), "{ip}");
+            assert!(!ip.to_string().starts_with("169.254."), "{ip}");
+            assert!(!ip.to_string().starts_with("fe80"), "{ip}");
+        }
+    }
+}

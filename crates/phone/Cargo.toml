@@ -1,0 +1,18 @@
+[package]
+name = "stopenmotion-phone"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+if-addrs = "0.15"
+mio = { version = "1", features = ["net", "os-poll"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde_json = "1"
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+
+[dev-dependencies]
+qrcode = { version = "0.15", default-features = false }
+zune-jpeg = "0.5"
