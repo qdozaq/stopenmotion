@@ -32,6 +32,7 @@ Three more test users, the design critic again and a third code review.
 ### Fixed
 
 - A recording was lost when another film was opened before it was stopped.
+- An MP4 export could stay at 99 % for ever when the first sound began a second or more into the film, as after a title. The cause is in ffmpeg 9.1; the app now goes around it.
 - A recording that could not be saved when changing to the simple view was lost without a word.
 - Moving a picture up to a title took the voice along.
 - Letters typed as a pin's note could take pictures or delete them.

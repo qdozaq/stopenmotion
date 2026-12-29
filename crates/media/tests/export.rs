@@ -328,3 +328,8 @@ fn gains_brighten_and_darken_each_frame() {
     let short = ExportSpec { gains: vec![1.0], ..even };
     assert!(export(&short, &Progress::default()).is_err());
 }
+
+#[test]
+fn a_sound_may_begin_after_silence() {
+    common::sound_after_silence(tempdir().unwrap().path());
+}

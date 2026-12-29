@@ -29,6 +29,8 @@ fn mp4_falls_back_to_the_apple_encoder() {
     let mut spec = spec(vec![source; 20], Format::Mp4, out.clone());
     (spec.width, spec.height) = (640, 480);
     export(&spec, &Progress::default()).unwrap();
+    // Without Apple's encoder for sound too.
+    common::sound_after_silence(dir.path());
     unsafe { std::env::remove_var("STOPENMOTION_FFMPEG") };
 
     assert_eq!(stream(&out, "codec_name"), "h264");

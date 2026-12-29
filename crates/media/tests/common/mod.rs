@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use image::{Rgb, RgbImage};
-use stopenmotion_media::{ExportSpec, Format, find_tool};
+use stopenmotion_media::{ExportSpec, Format, Progress, find_tool};
 
 /// Runs ffmpeg with space-separated `args`, then `out`.
 pub fn ffmpeg(args: &str, out: &Path) {
@@ -62,4 +62,33 @@ pub fn decode(video: &Path, dir: &Path) -> Vec<RgbImage> {
         &dir.join("%04d.png"),
     );
     names(dir).iter().map(|name| image::open(dir.join(name)).unwrap().into_rgb8()).collect()
+}
+
+/// Exports a film with a sound that begins after silence, which ffmpeg's own way to encode AAC may
+/// never get to the end of. Checks that it ends, and that the sound is heard when it should be.
+pub fn sound_after_silence(dir: &Path) {
+    let picture = solid(&dir.join("sound.png"), 64, 48, [9, 90, 200]);
+    for (name, tone) in [("tone", "sine=440:r=48000:d=2,volume=2"), ("noise", "anoisesrc=d=2:r=48000:a=0.5")] {
+        let sound = dir.join(format!("{name}.wav"));
+        ffmpeg(&format!("-f lavfi -i {tone},adelay=2000 -ac 1 -c:a pcm_s16le"), &sound);
+        let out = dir.join(format!("{name}.mp4"));
+        let spec = ExportSpec { sound: Some(sound), ..spec(vec![picture.clone(); 48], Format::Mp4, out.clone()) };
+        let progress = Progress::default();
+        std::thread::scope(|scope| {
+            let export = scope.spawn(|| stopenmotion_media::export(&spec, &progress));
+            let began = std::time::Instant::now();
+            while !export.is_finished() && began.elapsed().as_secs() < 30 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            progress.cancel();
+            export.join().unwrap().unwrap_or_else(|e| panic!("{name} did not end: {e}"));
+        });
+        let heard = dir.join(format!("{name}-heard.wav"));
+        ffmpeg(&format!("-i {} -ac 1 -ar 48000 -c:a pcm_s16le", out.display()), &heard);
+        let bytes = std::fs::read(&heard).unwrap();
+        let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+        let first = bytes[data..].as_chunks::<2>().0.iter().position(|s| i16::from_le_bytes(*s).abs() > 1500).unwrap();
+        let at = first as f64 / 48_000.0;
+        assert!((at - 2.0).abs() < 0.03, "{name} is heard at {at} instead of 2 seconds");
+    }
 }

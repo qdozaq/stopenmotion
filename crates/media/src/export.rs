@@ -134,7 +134,7 @@ fn export_video(
     let codec = match spec.format {
         Format::Mov => prores_args(),
         Format::Gif => Vec::new(),
-        _ => h264_args(spec, has_libx264(&ffmpeg, progress)?),
+        _ => h264_args(spec, has_encoder(&ffmpeg, "libx264", progress)?),
     };
     let scratch = scratch_dir(parent)?;
     let file = scratch.path().join("video");
@@ -162,7 +162,15 @@ fn export_video(
         if let Some(sound) = &spec.sound {
             command.arg("-i").arg(ffmpeg_url(sound)?);
             command.args(["-map", "0:v", "-map", "1:a", "-c:a"]);
-            command.args(if spec.format == Format::Mov { &["pcm_s16le"][..] } else { &["aac", "-b:a", "192k"] });
+            command.args(if spec.format == Format::Mov {
+                &["pcm_s16le"][..]
+            } else if has_encoder(&ffmpeg, "aac_at", progress)? {
+                &["aac_at", "-b:a", "192k"][..]
+            } else {
+                // Not the default way: that of ffmpeg 9.1 never ends when a sound begins after silence,
+                // and "twoloop" does not always.
+                &["aac", "-aac_coder", "fast", "-b:a", "192k"][..]
+            });
         }
         command.args([
             "-vf",
@@ -274,10 +282,10 @@ fn rate(fps: f64) -> String {
     }
 }
 
-fn has_libx264(ffmpeg: &Path, progress: &Progress) -> Result<bool> {
+fn has_encoder(ffmpeg: &Path, name: &str, progress: &Progress) -> Result<bool> {
     let mut found = false;
     run("ffmpeg", Command::new(ffmpeg).args(["-v", "error", "-encoders"]), progress, |line| {
-        found |= line.split_whitespace().nth(1) == Some("libx264");
+        found |= line.split_whitespace().nth(1) == Some(name);
     })?;
     Ok(found)
 }
