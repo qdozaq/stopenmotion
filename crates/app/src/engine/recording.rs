@@ -129,6 +129,15 @@ impl Engine {
         self.save_now()
     }
 
+    /// Ends it because something else begins. If it cannot be kept, that is said.
+    pub(super) fn keep_recording(&mut self) {
+        if self.take.is_some()
+            && let Err(e) = self.stop_recording(true)
+        {
+            self.notify(Level::Error, "sound", "recording not kept", e, None);
+        }
+    }
+
     /// How long until the film begins, for one who is about to speak.
     pub(super) fn count_in(&self) -> Duration {
         if self.silent { Duration::from_millis(300) } else { Duration::from_secs(3) }

@@ -101,6 +101,18 @@ pub struct TakenOut {
     pub frames: usize,
     /// The picture before it; empty = it was the first.
     pub after: String,
+    /// The picture after it; empty = it was the last.
+    pub before: String,
+    /// The title right in front of it; 0 = none.
+    pub title: u64,
+    /// The picture that was taken instead; empty = it was deleted.
+    pub now: String,
+}
+
+impl TakenOut {
+    fn has(&self, file: &str) -> bool {
+        self.pictures.values().any(|f| f == file)
+    }
 }
 
 impl Default for Project {
@@ -180,15 +192,24 @@ impl Project {
 
     /// Remembers where pictures are that are about to go.
     pub fn note_taken_out(&mut self, from: usize, to: usize) {
+        let file = |f: &Frame| f.pictures().into_values().next().unwrap_or_default();
+        let filmed = |f: &&Frame| f.words.is_none();
         let mut at = from;
         while at <= to && at < self.frames.len() {
             let (first, last) = self.held(at);
             if self.frames[at].words.is_none() {
-                let file = |f: &Frame| f.pictures().into_values().next().unwrap_or_default();
-                let before = self.frames[..first].iter().rfind(|f| f.words.is_none()).map_or(String::new(), file);
                 let pictures = self.frames[at].pictures();
-                self.taken_out.retain(|t| t.pictures != pictures);
-                self.taken_out.push(TakenOut { pictures, frames: last - first + 1, after: before });
+                let title = first.checked_sub(1).and_then(|i| self.frames[i].words.as_ref()).map_or(0, |w| w.id);
+                let out = TakenOut {
+                    frames: last - first + 1,
+                    after: self.frames[..first].iter().rfind(filmed).map_or(String::new(), file),
+                    before: self.frames[last + 1..].iter().find(filmed).map_or(String::new(), file),
+                    title,
+                    now: String::new(),
+                    pictures,
+                };
+                self.taken_out.retain(|t| t.pictures != out.pictures);
+                self.taken_out.push(out);
             }
             at = last + 1;
         }
@@ -196,35 +217,81 @@ impl Project {
         self.taken_out.drain(..much);
     }
 
+    /// Puts other pictures at a frame, and remembers those that were there and what took their place.
+    pub fn retaken(&mut self, at: usize, pictures: Pictures) {
+        let last = self.held(at).1;
+        self.note_taken_out(at, last);
+        if let Some(old) = self.taken_out.last_mut() {
+            old.now = pictures.values().next().cloned().unwrap_or_default();
+        }
+        self.replace(at, pictures);
+    }
+
     /// Puts a picture back where it was, or if nobody knows, at `else_at`. Returns its first frame.
     pub fn put_back(&mut self, file: &str, else_at: usize) -> usize {
-        let known = self.taken_out.iter().position(|t| t.pictures.values().any(|f| f == file));
-        let Some(known) = known.map(|i| self.taken_out.remove(i)) else {
+        // It stays in the list: this may be undone, and done again.
+        let known = self.taken_out.iter().find(|t| t.has(file)).cloned();
+        let known = known.and_then(|mut t| {
+            t.pictures.retain(|angle, _| self.has_angle(*angle));
+            (!t.pictures.is_empty()).then_some(t)
+        });
+        let Some(known) = known else {
             let at = else_at.min(self.frames.len());
             self.insert_shots(at, vec![Pictures::from([(self.view, file.to_owned())]); self.per_picture]);
             return at;
         };
-        // If the one before it is gone too, then after the one before that, and so on.
-        let mut after = known.after.clone();
-        let mut at = else_at.min(self.frames.len());
+        let at = self.place_of(&known).unwrap_or(else_at.min(self.frames.len()));
+        self.insert_shots(at, vec![known.pictures; known.frames.clamp(1, crate::holds::MAX_HOLD)]);
+        at
+    }
+
+    /// The frame before which a picture that was taken out belongs.
+    fn place_of(&self, out: &TakenOut) -> Option<usize> {
+        let end_of = |file: &str| {
+            let found = self.frames.iter().rposition(|f| f.words.is_none() && f.pictures().values().any(|f| f == file));
+            found.filter(|_| !file.is_empty()).map(|i| self.held(i).1 + 1)
+        };
+        let title = self.frames.iter().rposition(|f| f.words.as_ref().is_some_and(|w| w.id == out.title));
+        let mut at = title.filter(|_| out.title != 0).map(|i| i + 1);
+        // After the one before it. If that is gone too: after what was taken instead, or after the one
+        // before that, and so on.
+        let mut after = out.after.as_str();
         for _ in 0..=self.taken_out.len() {
+            if at.is_some() {
+                break;
+            }
             if after.is_empty() {
-                at = self.frames.iter().take_while(|f| f.words.is_some()).count();
+                at = Some(self.frames.iter().take_while(|f| f.words.is_some()).count());
                 break;
             }
-            if let Some(i) = self.frames.iter().rposition(|f| f.pictures().values().any(|f| *f == after)) {
-                at = self.held(i).1 + 1;
-                break;
-            }
-            match self.taken_out.iter().find(|t| t.pictures.values().any(|f| *f == after)) {
-                Some(before) => after = before.after.clone(),
+            let gone = self.taken_out.iter().find(|t| t.has(after));
+            at = end_of(after).or_else(|| gone.and_then(|t| end_of(&t.now)));
+            match gone {
+                Some(gone) => after = &gone.after,
                 None => break,
             }
         }
-        let mut pictures = known.pictures;
-        pictures.retain(|angle, _| self.has_angle(*angle));
-        self.insert_shots(at, vec![pictures; known.frames.clamp(1, crate::holds::MAX_HOLD)]);
-        at
+        let mut at = at?;
+        // Behind those that were in front of it, but went before it did, and are back already.
+        while let Some(frame) = self.frames.get(at).filter(|f| f.words.is_none())
+            && frame.pictures().values().any(|file| self.led_to(file, out))
+        {
+            at = self.held(at).1 + 1;
+        }
+        Some(at)
+    }
+
+    /// Whether this picture was once in front of that one, with only pictures between that are gone.
+    fn led_to(&self, file: &str, out: &TakenOut) -> bool {
+        let mut file = file;
+        for _ in 0..=self.taken_out.len() {
+            let Some(next) = self.taken_out.iter().find(|t| t.has(file)).map(|t| t.before.as_str()) else { return false };
+            if out.has(next) {
+                return true;
+            }
+            file = next;
+        }
+        false
     }
 
     /// Chooses the part that is shown at a picture; None = no longer there, but on the way.
@@ -749,7 +816,50 @@ mod tests {
         assert_eq!((files(&p).as_str(), p.put_back("0", 9)), ("345", 0));
         assert_eq!((p.put_back("2", 9), files(&p).as_str()), (1, "0222345"), "1 is not there, but 0 is");
         assert_eq!((p.put_back("1", 9), files(&p).as_str()), (1, "01222345"));
-        assert_eq!((p.put_back("x", 99), p.taken_out.len(), p.live_at), (8, 0, 9));
+        assert_eq!((p.put_back("x", 99), p.live_at), (8, 9));
+    }
+
+    #[test]
+    fn neighbours_go_back_in_their_order() {
+        // One after the other, as Delete pressed again and again does.
+        for order in [[1, 2, 3], [3, 2, 1], [2, 1, 3], [3, 1, 2], [1, 3, 2], [2, 3, 1]] {
+            for gone in [[1, 1, 1], [3, 2, 1], [2, 1, 1]] {
+                let mut p = project(5);
+                for i in gone {
+                    p.note_taken_out(i, i);
+                    p.remove(i, i);
+                }
+                assert_eq!(files(&p), "04");
+                for file in order {
+                    p.put_back(&file.to_string(), 0);
+                }
+                assert_eq!(files(&p), "01234", "{gone:?} {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_goes_back_after_what_was_taken_instead_and_after_undo() {
+        let mut p = project(3);
+        p.note_taken_out(2, 2);
+        p.remove(2, 2);
+        p.retaken(1, Pictures::from([(p.view, "x".to_owned())]));
+        let before = p.clone();
+        assert_eq!((p.put_back("2", 0), files(&p).as_str()), (2, "0x2"));
+        p.frames = before.frames;
+        assert_eq!((p.put_back("2", 0), files(&p).as_str()), (2, "0x2"), "again after an undo");
+    }
+
+    #[test]
+    fn the_first_picture_of_a_scene_goes_back_behind_its_title() {
+        let mut p = project(4);
+        let words = crate::Words { text: "Two".into(), card: Some([0; 3]), ..Default::default() };
+        p.add_card(2, words, "card.png", 3, false);
+        for _ in 0..2 {
+            p.note_taken_out(5, 5);
+            p.remove(5, 5);
+        }
+        assert_eq!((p.put_back("2", 0), p.put_back("3", 0)), (5, 6));
     }
 
     #[test]

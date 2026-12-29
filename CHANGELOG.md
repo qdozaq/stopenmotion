@@ -17,6 +17,8 @@ Three more test users, the design critic again and a third code review.
 ### Changed
 
 - **A title takes nothing apart.** Sound, paths, references and words stay with their pictures when a title is added, moved, held or deleted, also in the middle of the film. Under a title nothing runs on: paths and references wait, and a voice is cut in the next pause and goes on after it. Music just plays.
+- What you record bit by bit shares one row of the timeline, while there is room.
+- In small windows, messages take one line and no longer hide the picture.
 - The timeline keeps its height from the first picture on, however many sounds and references there are, so the picture and "Take picture" stay where they are. While it is empty, it says what can be dropped there.
 - Going to a picture lets go of whatever was selected, so pressing Delete twice deletes two pictures and never a sound.
 - Pinning a picture puts the cursor in its note.
@@ -30,6 +32,8 @@ Three more test users, the design critic again and a third code review.
 ### Fixed
 
 - A recording was lost when another film was opened before it was stopped.
+- A recording that could not be saved when changing to the simple view was lost without a word.
+- Moving a picture up to a title took the voice along.
 - Letters typed as a pin's note could take pictures or delete them.
 - After choosing a shape in Export, there was no way back to the whole picture.
 - "Delete" in the bar could name one thing and delete another.

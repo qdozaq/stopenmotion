@@ -206,7 +206,7 @@ impl App {
 
     fn panels(&mut self, ui: &mut Ui, panel: Frame, out: &mut Actions) {
         Panel::top("top").frame(panel).exact_size(42.0).show(ui, |ui| self.top_bar(ui, out));
-        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height(&self.engine)).show(ui, |ui| {
+        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height()).show(ui, |ui| {
             self.timeline.show(ui, &self.engine, &mut self.images, out);
         });
         if self.engine.ui.dev_tools {
@@ -319,6 +319,8 @@ impl App {
             let at = ui.max_rect().shrink(14.0).right_bottom();
             (egui::Align2::RIGHT_BOTTOM, at, egui::Order::Foreground)
         };
+        let small = engine.ui.dialog.is_none() && ui.max_rect().height() < 260.0;
+        let width = (ui.max_rect().width() - 28.0).min(340.0);
         egui::Area::new(egui::Id::unique("messages"))
             .pivot(corner)
             .fixed_pos(at)
@@ -327,6 +329,26 @@ impl App {
                 ui.set_max_width(340.0);
                 let card = Frame::popup(ui.style()).inner_margin(Margin::symmetric(12, 9));
                 for notice in &engine.notices {
+                    if small && notice.path.is_none() {
+                        // In one line if it can be, or it would hide the picture.
+                        Frame::popup(ui.style()).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let undo = engine.can_take_back(notice);
+                                let room = (width - if undo { 100.0 } else { 50.0 }).max(80.0);
+                                ui.scope(|ui| {
+                                    ui.set_max_width(room);
+                                    ui.add(egui::Label::new(&notice.text).wrap());
+                                });
+                                if undo && ui.link("Undo").clicked() {
+                                    out.push(Action::Undo);
+                                }
+                                if ui.add(Button::new(icon::X).frame(false)).accessible_name("Dismiss").clicked() {
+                                    out.push(Action::Dismiss { id: notice.id });
+                                }
+                            });
+                        });
+                        continue;
+                    }
                     card.show(ui, |ui| {
                         ui.set_width(316.0);
                         ui.horizontal_top(|ui| {

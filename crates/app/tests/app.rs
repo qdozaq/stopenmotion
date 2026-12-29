@@ -1163,6 +1163,46 @@ fn deleting_twice_deletes_two_pictures() {
     assert_eq!((frames(&state), state["project"]["overlays"].as_array().unwrap().len()), (4, 1));
 }
 
+#[test]
+fn a_picture_passes_a_title_and_the_voice_stays() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 10, "words": ["one"], "ui": { "timeline_zoom": 60 } }));
+    let start = state["project"]["overlays"][0]["start"].clone();
+    app.act(json!({ "type": "add_card", "words": { "text": "End" }, "frames": 5 }));
+    // In front of the credits, and behind them.
+    for pos in [10, 15] {
+        let state = app.act(json!({ "type": "move_frames", "from": 0, "to": 0, "pos": pos }));
+        assert_eq!(state["project"]["overlays"][0]["start"], start, "moved to {pos}");
+    }
+}
+
+#[test]
+fn recordings_share_a_row_and_the_shutter_stays() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 40, "project": { "fps": 10 }, "camera": "sim" }));
+    let shutter = |app: &App| app.get("/ui").to_string().split("Take picture").nth(1).unwrap().split(']').next().unwrap().to_owned();
+    let mut rows = Vec::new();
+    let before = shutter(&app);
+    for from in [0, 20, 0] {
+        app.act(json!([{ "type": "goto_frame", "frame": from }, { "type": "start_recording" }]));
+        app.until("something is said", |s| s["recording"]["seconds"].as_f64() > Some(1.0));
+        let state = app.act(json!({ "type": "stop_recording", "keep": true }));
+        rows.push(state["project"]["overlays"].as_array().unwrap().last().unwrap()["row"].clone());
+    }
+    assert_eq!(rows, [0, 0, 1], "the third is said over the first");
+    app.act(json!({ "type": "goto_live" }));
+    assert_eq!(shutter(&app), before);
+}
+
+#[test]
+fn a_title_ends_the_drawing_of_a_path() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 4 }));
+    app.act(json!({ "type": "set_tool", "tool": "pen" }));
+    let state = app.act(json!({ "type": "add_card", "at": 2, "words": { "text": "Two" } }));
+    assert_eq!(state["tool"], "select");
+}
+
 /// Mean brightness of a square of the screenshot around a canvas point.
 fn look(image: &image::RgbImage, at: [f64; 2]) -> [f64; 3] {
     let mut sum = [0.0; 3];

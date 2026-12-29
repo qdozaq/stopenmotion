@@ -44,20 +44,30 @@ enum Part {
     End,
 }
 
-fn row_heights(project: &Project) -> Vec<f32> {
-    let sound = |row| project.overlays.iter().any(|o| o.row == row && o.is_sound());
-    let rows: Vec<bool> = (0..project.rows()).map(sound).collect();
-    let sounds = rows.iter().filter(|s| **s).count() as f32;
-    let others = rows.len() as f32 - sounds;
-    // The words are what one animates to, so sounds keep room for them, and the others fold.
-    let folded = (MOST - others * 12.0).max(sounds * 42.0) / sounds.max(1.0);
-    let sound_row = folded.min(if others > 0.0 { SOUND_ROW } else { MOST });
-    let other_row = ((MOST - sounds * sound_row) / others.max(1.0)).max(12.0);
-    rows.into_iter().map(|sound| if sound { sound_row } else { other_row }).collect()
+/// They always fit in `MOST`. The words are what one animates to, so sounds with words get their room
+/// first, then other sounds, and the rest is for references and subtitles.
+fn row_heights(project: &Project, spoken: impl Fn(&Overlay) -> bool) -> Vec<f32> {
+    let rows = project.rows();
+    let any = |row: usize, is: &dyn Fn(&Overlay) -> bool| project.overlays.iter().any(|o| o.row == row && is(o));
+    let (sounds, others): (Vec<usize>, Vec<usize>) = (0..rows).partition(|row| any(*row, &Overlay::is_sound));
+    let (words, wordless): (Vec<usize>, Vec<usize>) = sounds.iter().partition(|row| any(**row, &spoken));
+    let least = (MOST / rows.max(1) as f32).min(12.0);
+    let mut heights = vec![least; rows];
+    let mut left = MOST - least * rows as f32;
+    for upto in [42.0, SOUND_ROW] {
+        for row in words.iter().chain(&wordless) {
+            let more = left.min(upto - heights[*row]).max(0.0);
+            heights[*row] += more;
+            left -= more;
+        }
+    }
+    let rest = if others.is_empty() { &sounds } else { &others };
+    rest.iter().for_each(|row| heights[*row] += left / rest.len() as f32);
+    heights
 }
 
-pub fn height(project: &Project) -> f32 {
-    row_heights(project).iter().sum::<f32>().max(MOST) + SPACE
+pub fn height() -> f32 {
+    MOST + SPACE
 }
 
 /// Where things are on screen.
@@ -71,9 +81,11 @@ struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    fn new(project: &Project, area: Rect, left: f32, cell: f32) -> Layout<'_> {
+    fn new(engine: &Engine, area: Rect, left: f32, cell: f32) -> Layout<'_> {
+        let project = &engine.project;
         let mut top = area.top();
-        let rows = row_heights(project)
+        let spoken = |o: &Overlay| engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty());
+        let rows = row_heights(project, spoken)
             .into_iter()
             .map(|height| {
                 top += height;
@@ -164,7 +176,7 @@ impl Clips {
             ui.painter().text(place.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme::WEAK.gamma_multiply(0.8));
             return;
         }
-        let layout = Layout::new(project, area, left, cell);
+        let layout = Layout::new(engine, area, left, cell);
         let r = ui.interact(area, ui.scope_id().with("clips"), Sense::click_and_drag());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Reference clips"));
 
@@ -474,5 +486,34 @@ fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
         let at = pos2(rect.left().max(sight.left()) + 12.0, y);
         let name = clip.words.as_ref().map_or(clip.name.as_str(), |w| w.title());
         label(&inside, at, &format!("{mark}{name}"), TEXT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stopenmotion_core::Kind;
+
+    #[test]
+    fn rows_always_fit_and_words_stay_readable() {
+        // S a sound with words, m one without, r a reference.
+        let heights = |rows: &str| {
+            let clip = |(row, c): (usize, char)| Overlay {
+                row,
+                kind: if c == 'r' { Kind::Picture } else { Kind::Sound },
+                name: c.into(),
+                ..Default::default()
+            };
+            let project = Project { overlays: rows.chars().enumerate().map(clip).collect(), ..Default::default() };
+            row_heights(&project, |o| o.name == "S")
+        };
+        for rows in ["r", "S", "m", "rS", "rrrS", "Sm", "rSm", "mmS", "rrmmS", "SSS", "rrrrrrrrrS"] {
+            let all = heights(rows);
+            assert!((all.iter().sum::<f32>() - MOST).abs() < 0.01 && all.iter().all(|h| *h > 5.0), "{rows} {all:?}");
+        }
+        for rows in ["rS", "rrrS", "mmS", "rrmS", "mS"] {
+            assert!(*heights(rows).last().unwrap() > 2.0 * WORDS, "{rows} {:?}", heights(rows));
+        }
+        assert_eq!(heights("rS"), [28.0, 56.0]);
     }
 }

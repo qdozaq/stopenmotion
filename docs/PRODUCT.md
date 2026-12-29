@@ -47,7 +47,7 @@ In the third round came [Kofi with his cousin Ama, 6](research/round-3/kofi-and-
 
 In the fourth, [Marguerite](research/round-4/marguerite.md) for the third time, [Rafael, 12, with his teacher](research/round-4/rafael-and-ms-okafor.md), and [Erik, 50](research/round-4/erik.md), who runs an animation school; and [the critic](research/round-4/design-critic.md) again.
 
-Last came [Noor, 11](research/round-5/noor.md), who had never made a film, and [the critic](research/round-5/design-critic.md) a third time.
+Last came [Noor, 11](research/round-5/noor.md), who had never made a film, and [the critic](research/round-5/design-critic.md) a third time and [a fourth](research/round-5/design-critic-last.md), who then agreed to it.
 
 Also read: [what other apps do](research/other-apps.md) and [how animators really work](research/how-animators-work.md).
 
@@ -69,6 +69,7 @@ Also read: [what other apps do](research/other-apps.md) and [how animators reall
 - **The button names what the key does.** Where Delete could mean two things, the label changes with it.
 - **A picture is what you take; a frame is a unit of time.** Using "frame" for both made five pictures claim to be seven.
 - **Not everything the critic asked for.** The four speed buttons stay, although a menu would be tidier: a nine-year-old and a 74-year-old changed the speed with them at first sight. The phone code still needs a click, because showing it opens the app to the network. The side panel does not float over the picture: nothing may cover what one is lining up.
+- **Left as it is, though the critic is right:** an angle without pictures shows black cells with a crossed-out camera; deleting a title does not join the two halves of a voice again (it sounds the same, and Undo right after does join them); and with the largest text, Settings does not show that there is more below.
 - **One key, Delete, means the last picture, the picture shown, or what is selected,** and the button beside it names which. The critic wanted it to mean one thing only; but whoever has just clicked a sound expects it to go.
 - **The timeline's place is reserved from the start.** That costs some of the picture before there is any sound. But the picture and the shutter are what hands and eyes return to a thousand times, and they must not move.
 - **Titles are time put in between.** What was planned for a picture belongs to the picture, not to a number on the ruler. So a title moves the plan along, wherever it goes.

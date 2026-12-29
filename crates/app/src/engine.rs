@@ -581,9 +581,7 @@ impl Engine {
             if matches!(action, Action::Capture) {
                 return Err("Stop the recording first".into());
             }
-            if let Err(e) = self.stop_recording(true) {
-                self.notify(Level::Error, "sound", "recording not kept", e, None);
-            }
+            self.keep_recording();
             if matches!(action, Action::Stop | Action::TogglePlay) {
                 return Ok(());
             }
@@ -847,11 +845,13 @@ impl Engine {
             Action::MoveFrames { from, to, pos } => {
                 self.check_frames(from, to)?;
                 self.edit("move");
-                // Past a title, or with one: then all goes along with its pictures.
+                // With a title it is a scene, and what is planned for its pictures goes along. A picture that
+                // passes one leaves the plan where it is, as it does without titles.
                 let there = self.project.time_at(pos as i64).max(0) as usize;
-                let titles = self.project.has_title(from.min(there)..=to.max(there).min(self.project.frames.len() - 1));
-                let moved = if titles {
-                    self.project.with_titles(true, |p| p.move_frames(from, to, pos))
+                let last = to.max(there.saturating_sub(1)).min(self.project.frames.len() - 1);
+                let moved = if self.project.has_title(from.min(there)..=last) {
+                    let scene = self.project.has_title(from..=to);
+                    self.project.with_titles(scene, |p| p.move_frames(from, to, pos))
                 } else {
                     self.project.move_frames(from, to, pos)
                 };
@@ -941,6 +941,8 @@ impl Engine {
                 let color = *words.card.get_or_insert([18, 18, 20]);
                 let file = self.card_file(color)?;
                 self.edit("new card");
+                // A path that was being drawn is not for the title.
+                self.tool = Tool::Select;
                 let frames = frames.unwrap_or((self.project.fps * 2.0).round() as usize);
                 let frames = frames.clamp(1, stopenmotion_core::holds::MAX_HOLD);
                 let there = at.unwrap_or(self.project.frames.len()).min(self.project.frames.len());
@@ -1246,7 +1248,7 @@ impl Engine {
                     // Perhaps it was moved to `path`, and then the lock on it is our own.
                     self.lock = None;
                 }
-                let same = self.lock.is_some() && path.canonicalize().ok() == self.dir.canonicalize().ok();
+                let same = path.canonicalize().ok() == self.dir.canonicalize().ok();
                 let lock = if same { None } else { store::lock(&path)? };
                 self.leave_project()?;
                 // Which may have given the folder its name.
@@ -1344,9 +1346,7 @@ impl Engine {
                 if ui.simple && !self.ui.simple {
                     // Nothing of what went on before can be ended there.
                     self.end_retake();
-                    if self.take.is_some() {
-                        let _ = self.stop_recording(true);
-                    }
+                    self.keep_recording();
                     (self.timer_at, self.flipped, self.selected, self.picked) = (None, false, Selected::None, None);
                     self.go(self.project.live_at);
                 }
@@ -1681,7 +1681,14 @@ impl Engine {
                 (self.selected, self.picked) = (Selected::Overlay(overlay.id), None);
                 self.project.show_overlays = true;
                 let words = overlay.is_sound().then(|| overlay.dir.clone()).filter(|_| find_words);
+                let (id, start, spoken) = (overlay.id, overlay.start, overlay.source == recording::RECORDED);
                 self.project.add_overlay(*overlay);
+                // What is spoken bit by bit stays in one row while there is room.
+                let sounds = |row: usize| self.project.overlays.iter().all(|o| o.row != row || o.is_sound());
+                let places = (0..self.project.rows() - 1).filter(|row| spoken && sounds(*row));
+                if let Some(place) = places.filter_map(|row| self.project.place(id, start, row)).find(|p| !p.new_row) {
+                    self.project.move_overlay(id, place);
+                }
                 if let Some(dir) = words
                     && let Err(e) = self.find_words(dir)
                 {
@@ -2263,11 +2270,7 @@ impl Engine {
     /// Finishes with the current project, so that nothing of it is lost.
     fn leave_project(&mut self) -> Outcome {
         self.halt();
-        if self.take.is_some()
-            && let Err(e) = self.stop_recording(true)
-        {
-            self.notify(Level::Error, "sound", "recording not kept", e, None);
-        }
+        self.keep_recording();
         while let Ok(message) = self.rx.try_recv() {
             self.receive(message);
         }

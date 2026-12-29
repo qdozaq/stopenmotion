@@ -21,8 +21,8 @@ const CELL: f32 = 66.0;
 pub const GAP: f32 = 2.0;
 
 /// The whole panel. It depends on how many rows of references there are.
-pub fn height(engine: &Engine) -> f32 {
-    BAR + RULER + CELL + clips::height(&engine.project) + 14.0
+pub fn height() -> f32 {
+    BAR + RULER + CELL + clips::height() + 14.0
 }
 
 #[derive(Default)]
@@ -92,7 +92,7 @@ impl Timeline {
             // Room to drag a clip to past the end.
             width += ui.available_width() * 0.4;
         }
-        let rows = clips::height(project);
+        let rows = clips::height();
         ScrollArea::horizontal().auto_shrink(false).id_salt(engine.epoch).show_viewport(ui, |ui, visible| {
             let (rect, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), RULER + CELL + rows), Sense::hover());
             let left = rect.left() + PAD;
