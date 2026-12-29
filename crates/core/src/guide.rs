@@ -33,14 +33,14 @@ impl Easing {
 
     pub fn name(self) -> &'static str {
         match self {
-            Easing::Linear => "Linear",
-            Easing::QuadraticIn => "Quadratic in",
-            Easing::QuadraticOut => "Quadratic out",
-            Easing::QuadraticInOut => "Quadratic in-out",
-            Easing::CubicIn => "Cubic in",
-            Easing::CubicOut => "Cubic out",
-            Easing::CubicInOut => "Cubic in-out",
-            Easing::Custom(_) => "Custom curve",
+            Easing::Linear => "Steady",
+            Easing::QuadraticIn => "Slow start",
+            Easing::QuadraticOut => "Slow end",
+            Easing::QuadraticInOut => "Slow start and end",
+            Easing::CubicIn => "Very slow start",
+            Easing::CubicOut => "Very slow end",
+            Easing::CubicInOut => "Very slow start and end",
+            Easing::Custom(_) => "Your own curve",
         }
     }
 

@@ -101,13 +101,13 @@ impl Connect {
                     ui.vertical(|ui| {
                         ui.label("1.  Scan this with the phone's camera app, and open the link.");
                         if warns {
-                            ui.label("2.  The browser warns that the page is not private. It comes from this computer, so go on:");
+                            ui.label("2.  The phone warns about the page, because it comes from this computer and not from the internet. Go on:");
                             ui.weak("iPhone: Show Details, visit this website. Android: Advanced, Proceed.");
                             ui.label("3.  Tap Start and allow the camera.");
                         } else {
                             ui.label("2.  Tap Start and allow the camera.");
                         }
-                        ui.weak("Keep the phone on the same Wi-Fi, with the page open. If this computer asks whether stopenmotion may accept connections or use the local network, allow it.");
+                        ui.weak("Keep the phone on the same Wi-Fi, with the page open. Hold it upright for an upright film. If this computer asks whether stopenmotion may accept connections or use the local network, allow it.");
                         for phone in &connected {
                             ui.colored_label(ACCENT, format!("{}  {}", icon::CHECK_CIRCLE, phone.name));
                         }
@@ -116,7 +116,8 @@ impl Connect {
                 if let Some(note) = note {
                     ui.weak(note);
                 } else if warns {
-                    ui.weak("To do without the warning, install a helper: brew install cloudflared");
+                    ui.weak("The warning is expected, and only about this page.")
+                        .on_hover_text("With the free program cloudflared on this computer there is none. In Terminal: brew install cloudflared");
                 }
                 if ui.small_button("Stop waiting for phones").on_hover_text("Also disconnects the ones there are").clicked() {
                     out.push(Action::InvitePhones { on: false });

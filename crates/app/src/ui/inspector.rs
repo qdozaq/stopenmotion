@@ -325,13 +325,17 @@ fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
         let seconds = g.ticks as f64 / engine.project.fps;
         ui.weak(format!("{seconds:.2} s"));
     });
+    let every = engine.project.per_picture;
+    if every > 1 {
+        ui.weak(format!("Each picture is up for {every} frames, so you use every {every}. mark: the long ones."));
+    }
     row(ui, "Spacing", |ui| {
         egui::ComboBox::from_id_salt("easing").width(158.0).selected_text(g.easing.name()).show_ui(ui, |ui| {
             for preset in Easing::PRESETS {
                 ui.selectable_value(&mut g.easing, preset, preset.name());
             }
             let custom = matches!(g.easing, Easing::Custom(_));
-            if ui.selectable_label(custom, "Custom curve").clicked() && !custom {
+            if ui.selectable_label(custom, "Your own curve").clicked() && !custom {
                 g.easing = Easing::Custom(g.easing.as_custom());
             }
         });
@@ -659,6 +663,16 @@ fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions
             ui.weak(format!("{n} found"));
         }
     });
+    let known = engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty());
+    if known
+        && ui
+            .button(format!("{}  Make subtitles", icon::SUBTITLES))
+            .on_hover_text("Puts what is said over the pictures, as it is said. You can change every line, also into another language.")
+            .accessible_name("Make subtitles")
+            .clicked()
+    {
+        out.push(Action::AddSubtitles { id: o.id });
+    }
     if let Some(download) = speech_download(engine) {
         ui.weak(download);
     }

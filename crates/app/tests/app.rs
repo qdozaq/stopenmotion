@@ -626,6 +626,21 @@ fn titles_and_words_are_part_of_the_film() {
 }
 
 #[test]
+fn a_voice_becomes_subtitles() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 40, "words": ["Hello", "there.", "How", "are", "you?"], "pos": 0 }));
+    let id = state["project"]["overlays"][0]["id"].clone();
+    app.act(json!({ "type": "select", "item": { "overlay": id } }));
+    let state = app.input(json!({ "click": "Make subtitles" }));
+    let clips: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().filter(|o| o["kind"] == "text").collect();
+    let said: Vec<_> = clips.iter().map(|o| o["words"]["text"].as_str().unwrap()).collect();
+    assert_eq!(said, ["Hello there.", "How are you?"]);
+    assert_eq!(clips[0]["row"], clips[1]["row"]);
+    let state = app.act(json!({ "type": "undo" }));
+    assert_eq!(state["project"]["overlays"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn everything_can_be_done_with_single_keys() {
     let app = App::start();
     let start = files(&app.post("/simulate", json!({ "frames": 4, "project": { "fps": 12 } })));

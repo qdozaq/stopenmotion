@@ -805,6 +805,20 @@ impl Engine {
                 }
                 (self.selected, self.picked) = (Selected::Overlay(id), None);
             }
+            Action::AddSubtitles { id } => {
+                let clip = self.project.overlay(id).filter(|o| o.is_sound()).ok_or("There is no such sound")?;
+                let sound = self.sound(clip).cloned().ok_or("The sound is still being read")?;
+                let said: Vec<_> =
+                    sound.spoken(clip, &self.project).into_iter().map(|w| (w.text.to_owned(), w.start, w.end)).collect();
+                if said.is_empty() {
+                    return Err("No words are known for this sound. Find them first.".into());
+                }
+                self.edit("new subtitles");
+                let look = Words { place: stopenmotion_core::words::Place::Bottom, size: 0.065, ..Default::default() };
+                let n = self.project.add_subtitles(&said, &look);
+                let text = format!("Added {}. Click one in the timeline to change what it says.", count(n, "subtitle", "subtitles"));
+                self.notify(Level::Info, "project", "subtitles", text, None);
+            }
             Action::SetShape { shape, at } => {
                 (self.project.shape, self.project.shape_at) = (shape, at);
                 self.project.sanitize();

@@ -89,8 +89,14 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         _ => None,
     };
     let mut any = false;
-    for i in (0..project.frames.len()).filter(|i| project.held(*i).0 == *i) {
-        let Some(words) = &project.frames[i].words else { continue };
+    let mut next = 0;
+    while next < project.frames.len() {
+        let i = next;
+        let Some(words) = &project.frames[i].words else {
+            next += 1;
+            continue;
+        };
+        next = project.held(i).1 + 1;
         any = true;
         let chosen = here == Some(i) && engine.selected == Selected::None;
         ui.push_id(("card", project.frames[i].id), |ui| {

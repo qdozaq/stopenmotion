@@ -135,7 +135,7 @@ impl Canvas {
         let time = engine.project.time_of(engine.slot());
         if engine.project.show_guides && !engine.pictures_only() {
             for guide in engine.project.guides.iter().filter(|g| g.visible && g.angle == engine.project.view) {
-                paint_guide(&painter, view, guide, time);
+                paint_guide(&painter, view, guide, time, engine.project.per_picture);
             }
         }
         if !playing {
@@ -717,7 +717,8 @@ fn paint_path(painter: &Painter, view: View, guide: &Guide) {
     }
 }
 
-fn paint_guide(painter: &Painter, view: View, guide: &Guide, time: usize) {
+/// `every`: for how many frames a picture is up. The marks between two pictures are shorter.
+fn paint_guide(painter: &Painter, view: View, guide: &Guide, time: usize, every: usize) {
     let [r, g, b] = guide.color;
     let color = Color32::from_rgb(r, g, b);
     paint_path(painter, view, guide);
@@ -725,7 +726,8 @@ fn paint_guide(painter: &Painter, view: View, guide: &Guide, time: usize) {
     let current = guide.tick_for(time);
     for (i, mark) in marks.iter().enumerate() {
         let now = current == Some(i);
-        let half = mark.normal * (guide.tick_length / 2.0 * if now { 1.5 } else { 1.0 });
+        let long = if now { 1.5 } else if i % every.max(1) == 0 { 1.0 } else { 0.35 };
+        let half = mark.normal * (guide.tick_length / 2.0 * long);
         let ends = vec![view.to_screen(mark.p - half), view.to_screen(mark.p + half)];
         outlined(painter, ends, if now { 3.0 } else { 1.5 }, if now { Color32::WHITE } else { color });
     }

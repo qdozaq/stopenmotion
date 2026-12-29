@@ -105,6 +105,9 @@ pub enum Action {
         frames: Option<usize>,
     },
 
+    /// Puts the words found in a sound over the pictures as they are said.
+    AddSubtitles { id: u64 },
+
     // Drawing aids
     /// The shape of the finished film, as width and height such as [9, 16]. The rest of each picture
     /// is left out when it plays and is exported, and stays in the file. Null = all of the picture.
@@ -370,6 +373,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"add_card","at":0,"words":{"text":"The red goat","font":"book","card":[24,38,74]}},
 {"type":"set_card","frame":0,"words":{"text":"The red goat\\nA film by Ann","size":0.15,"card":[24,38,74]}},
 {"type":"add_words","words":{"text":"Hello!","place":"bottom","font":"hand"},"start":3,"frames":12},
+{"type":"add_subtitles","id":6},
 {"type":"set_shape","shape":[9,16],"at":0.4},
 {"type":"show_grid","on":true},
 {"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},

@@ -121,6 +121,33 @@ impl Project {
         id
     }
 
+    /// Puts what is said over the pictures as it is said, in phrases short enough to read. `said`
+    /// has each word with when it starts and ends, in frames of the film. All in one row.
+    /// Returns how many phrases there are.
+    pub fn add_subtitles(&mut self, said: &[(String, f64, f64)], look: &Words) -> usize {
+        let phrases = phrases(said, self.fps);
+        if phrases.is_empty() {
+            return 0;
+        }
+        self.overlays.iter_mut().for_each(|o| o.row += 1);
+        for (text, start, frames) in &phrases {
+            let id = self.new_id();
+            let words = Words { text: text.clone(), card: None, ..look.clone() };
+            self.overlays.push(Overlay {
+                id,
+                kind: Kind::Text,
+                name: "Words".into(),
+                count: 1,
+                looped: true,
+                length: Some(*frames),
+                start: *start,
+                words: Some(words),
+                ..Default::default()
+            });
+        }
+        phrases.len()
+    }
+
     /// The words to show at a frame of the film, those in the back first: its own if it is a card,
     /// and those over it.
     pub fn words_at(&self, index: usize) -> Vec<&Words> {
@@ -133,6 +160,53 @@ impl Project {
     pub fn has_words(&self) -> bool {
         self.frames.iter().any(|f| f.words.is_some()) || self.overlays.iter().any(|o| o.words.is_some())
     }
+}
+
+/// The most that is read easily in one go.
+const LINE: usize = 42;
+
+/// Words as phrases: what is said in one breath, up to a length that can be read. Each with its
+/// first frame and for how many it is up: long enough to read, but never into the next one.
+fn phrases(said: &[(String, f64, f64)], fps: f64) -> Vec<(String, i64, i64)> {
+    let mut found: Vec<(String, f64, f64)> = Vec::new();
+    for (word, start, end) in said {
+        let word = word.trim();
+        if word.is_empty() {
+            continue;
+        }
+        match found.last_mut() {
+            Some((text, _, last))
+                if start - *last < 0.35 * fps
+                    && !text.ends_with(['.', '!', '?', '…', '。', '؟'])
+                    && text.chars().count() + word.chars().count() < LINE =>
+            {
+                *text += " ";
+                *text += word;
+                *last = end.max(*last);
+            }
+            _ => found.push((word.to_owned(), *start, *end)),
+        }
+    }
+    let starts: Vec<i64> = found.iter().map(|p| p.1.floor() as i64).collect();
+    let phrase = |(i, (text, _, end)): (usize, (String, f64, f64))| {
+        let start = starts[i];
+        // About fifteen letters a second is a comfortable pace, and a moment to notice it.
+        let read = (0.5 + text.chars().count() as f64 / 15.0) * fps;
+        let wanted = (end.ceil() as i64 - start).max(read.ceil() as i64);
+        let room = starts.get(i + 1).map_or(i64::MAX, |next| next - start);
+        (text, start, wanted.min(room).max(1))
+    };
+    let mut phrases: Vec<_> = found.into_iter().enumerate().map(phrase).collect();
+    // Two in one frame cannot both be seen, so they are one.
+    for i in (1..phrases.len()).rev() {
+        if phrases[i].1 == phrases[i - 1].1 {
+            let (text, _, frames) = phrases.remove(i);
+            let before = &mut phrases[i - 1];
+            before.0 = format!("{} {text}", before.0);
+            before.2 = before.2.max(frames);
+        }
+    }
+    phrases
 }
 
 #[cfg(test)]
@@ -203,6 +277,30 @@ mod tests {
         assert_eq!(p.overlays.len(), 1);
         p.set_fps(24.0);
         assert_eq!(p.overlays[0].end(24.0), Some(6));
+    }
+
+    #[test]
+    fn what_is_said_becomes_subtitles() {
+        let said = |all: &[(&str, f64, f64)]| all.iter().map(|(w, a, b)| ((*w).to_owned(), *a, *b)).collect::<Vec<_>>();
+        let voice = said(&[
+            ("Hello", 1.2, 5.0), ("there.", 5.0, 9.0), ("Where", 10.0, 14.0), ("are", 14.0, 16.0), ("you?", 16.0, 20.0),
+            ("Here", 60.0, 64.0),
+        ]);
+        let mut p = film(80);
+        p.overlays.push(Overlay { id: 40, kind: Kind::Sound, count: 700, fps: 100.0, ..Default::default() });
+        assert_eq!(p.add_subtitles(&voice, &Words::default()), 3);
+        let clips: Vec<_> = p.front_first().iter().filter(|o| o.is_text()).map(|o| (o.words.as_ref().unwrap().text.clone(), o.start, o.length.unwrap())).collect();
+        // The first ends where the next begins; the last is up for long enough to read.
+        assert_eq!(clips, [("Hello there.".into(), 1, 9), ("Where are you?".into(), 10, 18), ("Here".into(), 60, 10)]);
+        assert_eq!((p.rows(), p.overlay(40).unwrap().row), (2, 1));
+        p.untangle();
+        assert_eq!(p.rows(), 2, "none is on top of another");
+        // Long sentences are split, and words never lost.
+        let long: Vec<_> = (0..40).map(|i| (format!("word{i}"), i as f64 * 3.0, i as f64 * 3.0 + 3.0)).collect();
+        let split = phrases(&long, 12.0);
+        assert!(split.len() > 5 && split.iter().all(|p| p.0.chars().count() <= LINE + 8));
+        assert_eq!(split.iter().map(|p| p.0.split(' ').count()).sum::<usize>(), 40);
+        assert!(phrases(&said(&[(" ", 0.0, 1.0)]), 12.0).is_empty());
     }
 
     #[test]
