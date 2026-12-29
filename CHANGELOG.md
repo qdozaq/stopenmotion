@@ -6,6 +6,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Custom aspect ratio,** for the project and for a single export: any ratio up to 10:1, with decimals.
 - **Compression and encoding settings for every export format.** MP4: H.264, H.265 or AV1, constant quality or target bitrate, encoder preset, bit depth, keyframes, AAC bitrate. MOV: six ProRes profiles, H.264 or H.265, PCM or AAC. GIF: colors, dithering, loop. JPEG, PNG, TIFF and WebP: quality or compression. They begin as exports were before, and are kept for each format. Where the size can be known, the dialog says it.
 - **Right-click anywhere in the timeline to add a layer** that starts at that frame. Beside the names of the layers it starts at the playhead.
 - **The grid has as many lines as you choose,** x and y separately, from 0 to 50. It begins with 2 × 2, the rule of thirds.
@@ -28,6 +29,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 - An image dropped on the "Add layers" window became a frame. Now it is added as a layer.
 - An image layer always started at frame 1, whatever was chosen.
+- The crop preview in the export dialog cut off the sides of wide films.
 
 ## 29 December, eighth round: professional terms
 

@@ -11,7 +11,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use stopenmotion_core::guide::MAX_TICKS;
 use stopenmotion_core::project::MAX_GRID;
-use super::dialogs::shape_box;
+use super::dialogs::{has_own_shape, own_shape, shape_box};
 use stopenmotion_core::pt::pt;
 use stopenmotion_speech as speech;
 use stopenmotion_core::{Easing, Kind, Onion, Overlay, Slot, Timing};
@@ -104,7 +104,10 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::HoldAll { frames: project.per_picture });
         }
     });
-    row(ui, "Aspect ratio", |ui| shape_box(ui, &mut shape, 158.0, true));
+    row(ui, "Aspect ratio", |ui| shape_box(ui, "shot", &mut shape, project.size(), 158.0, true));
+    if has_own_shape(ui, "shot", shape) {
+        row(ui, "", |ui| own_shape(ui, "shot", &mut shape));
+    }
     if shape.is_some() {
         let tip = "Position of the crop. You can also drag it in the viewer.";
         tipped_row(ui, "Crop", tip, |ui, tip| {

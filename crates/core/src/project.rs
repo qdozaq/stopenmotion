@@ -458,7 +458,7 @@ impl Project {
         self.height = self.height.clamp(16, 16_384);
         self.fps = if self.fps.is_finite() { self.fps.clamp(MIN_FPS, MAX_FPS) } else { 12.0 };
         // Beyond these no picture has any use for it.
-        self.shape = self.shape.filter(|[w, h]| *w > 0 && *h > 0 && w.max(h) / w.min(h) < 10 && w.max(h) < &100_000);
+        self.shape = self.shape.filter(|shape| is_shape(*shape));
         self.shape_at = if self.shape_at.is_finite() { self.shape_at.clamp(0.0, 1.0) } else { 0.5 };
         for part in self.frames.iter_mut().map(|f| &mut f.part) {
             *part = part.filter(|p| p.is_finite()).map(|p| p.clamp(0.0, 1.0));
@@ -502,6 +502,24 @@ impl Project {
         self.next_id = next;
         self.untangle();
     }
+}
+
+/// Whether a film can have this shape: its longer side is at most ten times the shorter one.
+pub fn is_shape([w, h]: [u32; 2]) -> bool {
+    let (short, long) = (w.min(h), w.max(h));
+    short > 0 && long <= 10_000_000 && long <= short * 10
+}
+
+/// A shape as people write it: 2.39 to 1 is kept as 239 to 100.
+pub fn ratio([w, h]: [u32; 2]) -> [f64; 2] {
+    let unit = if w == 100 || h == 100 { 100.0 } else { 1.0 };
+    [f64::from(w) / unit, f64::from(h) / unit]
+}
+
+/// The other way around, with two decimals. None if no film can have that shape.
+pub fn shape_of(ratio: [f64; 2]) -> Option<[u32; 2]> {
+    let unit = if ratio.iter().all(|side| side.fract() == 0.0) { 1.0 } else { 100.0 };
+    Some(ratio.map(|side| (side * unit).round() as u32)).filter(|shape| is_shape(*shape))
 }
 
 /// Keeps sums of frame numbers from overflowing.
@@ -716,6 +734,20 @@ mod tests {
         assert_eq!(p.play_range(), Some((0, 2)));
         p.range = Some([5, 9]);
         assert_eq!(p.play_range(), Some((2, 2)));
+    }
+
+    #[test]
+    fn shapes_are_written_as_people_do() {
+        for (ratio, shape) in [([16.0, 9.0], [16, 9]), ([2.35, 1.0], [235, 100]), ([1.0, 1.85], [100, 185]), ([1920.0, 1080.0], [1920, 1080])] {
+            assert_eq!((shape_of(ratio), super::ratio(shape)), (Some(shape), ratio));
+        }
+        assert_eq!(shape_of([10.0, 1.0]), Some([10, 1]));
+        for none in [[10.1, 1.0], [0.0, 1.0], [1920.0, 9.0], [-2.0, 1.0], [f64::NAN, 1.0]] {
+            assert_eq!(shape_of(none), None);
+        }
+        let mut p = Project { shape: Some([99, 1]), ..Default::default() };
+        p.sanitize();
+        assert_eq!(p.shape, None);
     }
 
     #[test]

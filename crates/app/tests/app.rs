@@ -2296,3 +2296,44 @@ fn ffprobe_of(file: &Path, entry: &str) -> String {
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", &format!("stream={entry}"), "-of", "csv=p=0"]).arg(file).output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
+
+#[test]
+fn the_film_can_have_an_aspect_ratio_of_its_own() {
+    let app = App::start();
+    let dir = tempfile::tempdir().unwrap();
+    app.post("/simulate", json!({ "frames": 3 }));
+    let shape = |state: &Value| state["project"]["shape"].clone();
+    let typed = |field: &str, text: &str| app.input(json!([{ "click": field }, { "key": "A", "modifiers": ["command"] }, { "text": text }, { "key": "Enter" }]));
+    let shows = |label: &str| app.get("/ui").to_string().contains(label);
+    assert!(!shows("Aspect ratio width"));
+    // It begins with the shape of the frames, so nothing is cut off yet.
+    let state = app.input(json!([{ "click": "Aspect ratio" }, { "click": "Custom…" }]));
+    assert_eq!(shape(&state), json!([16, 9]));
+    assert_eq!(shape(&typed("Aspect ratio height", "10")), json!([16, 10]));
+    // Large numbers one after the other: the first alone would be no shape for a film.
+    assert_eq!(shape(&typed("Aspect ratio width", "1920")), json!([16, 10]));
+    assert!(shows("Max 10:1"));
+    assert_eq!(shape(&typed("Aspect ratio height", "1080")), json!([1920, 1080]));
+    assert!(!shows("Max 10:1"));
+    typed("Aspect ratio height", "1");
+    assert_eq!(shape(&typed("Aspect ratio width", "2.35")), json!([235, 100]));
+    // One of the list takes the fields away.
+    let state = app.input(json!([{ "click": "Aspect ratio" }, { "click": "1:1 square" }]));
+    assert_eq!(shape(&state), json!([1, 1]));
+    assert!(!shows("Aspect ratio width"));
+
+    // For one export only, and in its name.
+    app.act(json!({ "type": "set_shape", "shape": null }));
+    app.input(json!({ "key": "X" }));
+    app.act(json!({ "type": "collapse_section", "section": "shot", "on": true }));
+    app.input(json!([{ "click": "Aspect ratio" }, { "click": "Custom…" }]));
+    typed("Aspect ratio width", "2");
+    typed("Aspect ratio height", "1");
+    typed("Aspect ratio width", "2.5");
+    assert!(shows("2.5x1.mp4"));
+    assert_eq!(shape(&app.state()), Value::Null);
+    let film = dir.path().join("a.mp4");
+    app.act(json!({ "type": "export", "format": "mp4", "out": film, "shape": [250, 100] }));
+    let (w, h) = ffprobe_of(&film, "width,height").split_once(',').map(|(w, h)| (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap())).unwrap();
+    assert!((w / h - 2.5).abs() < 0.02, "{w} {h}");
+}

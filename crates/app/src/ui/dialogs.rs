@@ -14,6 +14,7 @@ use crate::settings::{Start, home};
 use eframe::egui::{self, Align, Context, DragValue, Event, Id, Key, Layout, Modal, ModalResponse, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
+use stopenmotion_core::project::{ratio, shape_of};
 use stopenmotion_core::{Project, Slot};
 use stopenmotion_media::{Format, find_tool};
 
@@ -120,7 +121,7 @@ impl Export {
     /// Where an angle goes, which is part of the name where there are several.
     fn out(&self, project: &Project, angle: u64) -> PathBuf {
         let mut name = self.name.clone();
-        if let Some([w, h]) = self.shape {
+        if let Some([w, h]) = self.shape.map(ratio) {
             // Several shapes of one film are told apart by their names.
             name += &format!(" {w}x{h}");
         }
@@ -303,7 +304,13 @@ impl Dialogs {
             ui.label("Aspect ratio");
             // For this file: the film keeps its own.
             let mut shape = e.shape.or(project.shape);
-            shape_box(ui, &mut shape, 270.0, engine.project.shape.is_none());
+            let source = project.size_of(angles.first().copied().unwrap_or(project.view));
+            shape_box(ui, "export", &mut shape, source, 270.0, engine.project.shape.is_none());
+            if has_own_shape(ui, "export", shape) {
+                ui.end_row();
+                ui.label("");
+                ui.horizontal(|ui| own_shape(ui, "export", &mut shape));
+            }
             e.shape = shape.filter(|_| shape != engine.project.shape);
             ui.end_row();
 
@@ -744,7 +751,11 @@ fn glimpses(ui: &mut Ui, engine: &Engine, film: &Project, images: &mut Images) {
         ui.spacing_mut().item_spacing.x = 6.0;
         for part in 0..5 {
             let i = last * part / 4;
-            let (rect, _) = ui.allocate_exact_size(vec2(80.0, 80.0), egui::Sense::hover());
+            // In the shape of the film, or the ends of wide ones would be missing.
+            let (w, h) = film.film_size(film.view);
+            let size = vec2(w as f32, h as f32) * (80.0 / w.max(h) as f32);
+            let (rect, _) = ui.allocate_exact_size(vec2(80.0, size.y), egui::Sense::hover());
+            let rect = egui::Rect::from_center_size(rect.center(), size);
             if let Some(texture) = engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0)) {
                 super::timeline::paint_film_thumb(ui.painter(), &texture, rect, film, film.part_at(i));
             }
@@ -869,20 +880,88 @@ const SHAPES: [([u32; 2], &str); 6] = [
     ([239, 100], "2.39:1 anamorphic scope"),
 ];
 
-/// Chooses the shape of the film.
-/// `whole`: offer all of the picture, too.
-pub fn shape_box(ui: &mut Ui, shape: &mut Option<[u32; 2]>, width: f32, whole: bool) {
+/// Chooses the shape of the film. For one of the user's own, `own_shape` has the fields.
+/// `whole`: offer all of the picture, too. `source`: how large that is.
+pub fn shape_box(ui: &mut Ui, place: &str, shape: &mut Option<[u32; 2]>, source: (u32, u32), width: f32, whole: bool) {
     let name = |shape: Option<[u32; 2]>| match shape {
         None => "Full frame".to_owned(),
-        Some(s) => SHAPES.iter().find(|(known, _)| *known == s).map_or(format!("{}:{}", s[0], s[1]), |(_, n)| (*n).to_owned()),
+        Some(s) => {
+            let [w, h] = ratio(s);
+            SHAPES.iter().find(|(known, _)| *known == s).map_or(format!("{w}:{h} custom"), |(_, n)| (*n).to_owned())
+        }
     };
-    egui::ComboBox::from_id_salt("shape").width(width).selected_text(name(*shape)).show_ui(ui, |ui| {
+    let id = own_shape_id(place);
+    let custom = own_ratio(ui, place, *shape);
+    let shown = if custom.is_some() { "Custom".to_owned() } else { name(*shape) };
+    egui::ComboBox::from_id_salt("shape").width(width).selected_text(shown).show_ui(ui, |ui| {
         for option in whole.then_some(None).into_iter().chain(SHAPES.map(|(s, _)| Some(s))) {
-            ui.selectable_value(shape, option, name(option));
+            if ui.selectable_label(custom.is_none() && *shape == option, name(option)).clicked() {
+                *shape = option;
+                ui.data_mut(|d| d.remove::<Own>(id));
+            }
+        }
+        ui.separator();
+        if ui.selectable_label(custom.is_some(), "Custom…").clicked() && custom.is_none() {
+            // From what there is, so that nothing jumps until something is typed.
+            let start = shape.unwrap_or_else(|| {
+                let (mut a, mut b) = source;
+                while b > 0 {
+                    (a, b) = (b, a % b);
+                }
+                [source.0 / a.max(1), source.1 / a.max(1)]
+            });
+            *shape = Some(start);
+            ui.data_mut(|d| d.insert_temp(id, Own { typed: ratio(start), shape: start }));
         }
     }).response.accessible_name("Aspect ratio").on_hover_text(
         "Crops playback and export. Source frames are not changed.",
     );
+}
+
+/// What is in the fields for the user's own shape, and the last shape that could be made of it.
+#[derive(Clone, Copy)]
+struct Own {
+    typed: [f64; 2],
+    shape: [u32; 2],
+}
+
+fn own_shape_id(place: &str) -> Id {
+    Id::unique(("own shape", place))
+}
+
+/// The ratio in the fields. None if the shape is one of those in the list.
+fn own_ratio(ui: &Ui, place: &str, shape: Option<[u32; 2]>) -> Option<[f64; 2]> {
+    let shape = shape?;
+    let kept = ui.data(|d| d.get_temp::<Own>(own_shape_id(place))).filter(|own| own.shape == shape);
+    kept.map(|own| own.typed).or_else(|| (!SHAPES.iter().any(|(known, _)| *known == shape)).then(|| ratio(shape)))
+}
+
+/// Whether there are to be fields for the shape.
+pub fn has_own_shape(ui: &Ui, place: &str, shape: Option<[u32; 2]>) -> bool {
+    own_ratio(ui, place, shape).is_some()
+}
+
+pub fn own_shape(ui: &mut Ui, place: &str, shape: &mut Option<[u32; 2]>) {
+    let (Some(mut typed), Some(now)) = (own_ratio(ui, place, *shape), *shape) else { return };
+    let mut changed = false;
+    for (i, name) in [(0, "Aspect ratio width"), (1, "Aspect ratio height")] {
+        if i == 1 {
+            ui.label(":");
+        }
+        let field = DragValue::new(&mut typed[i]).range(0.01..=99_999.0).speed(0.02).update_while_editing(false).custom_formatter(|v, _| ((v * 100.0).round() / 100.0).to_string());
+        let tip = "Any ratio up to 10:1, such as 2.35 : 1, 3 : 2 or 1920 : 1080";
+        changed |= ui.add(field).on_hover_text(tip).accessible_name(name).changed();
+    }
+    typed = typed.map(|side| (side * 100.0).round() / 100.0);
+    let made = shape_of(typed);
+    if made.is_none() {
+        // One side may be typed before the other: the shape stays until they fit.
+        ui.colored_label(ACCENT, "Max 10:1");
+    }
+    if changed {
+        ui.data_mut(|d| d.insert_temp(own_shape_id(place), Own { typed, shape: made.unwrap_or(now) }));
+        *shape = made.or(*shape);
+    }
 }
 
 fn describe(format: Format) -> &'static str {

@@ -30,7 +30,7 @@ impl Start {
         if self.per_picture > 1 {
             text += &format!(", on {}s", self.per_picture);
         }
-        if let Some([w, h]) = self.shape {
+        if let Some([w, h]) = self.shape.map(stopenmotion_core::project::ratio) {
             text += &format!(", {w}:{h}");
         }
         text
