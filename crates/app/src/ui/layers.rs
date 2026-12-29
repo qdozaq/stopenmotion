@@ -2,11 +2,13 @@
 //! head for each, to choose, arrange, hide and lock it; at the right its clips, to move, trim and cut.
 
 use super::Actions;
+use super::dock;
 use super::theme::{self, ACCENT, TEXT, WEAK};
 use super::timeline::{GAP, paint_thumb};
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
 use crate::engine::{Engine, count};
 use crate::images::{Images, Size};
+use crate::panels::Pane;
 use crate::shortcuts::Command;
 use eframe::egui::epaint::Mesh;
 use eframe::egui::{
@@ -239,6 +241,7 @@ impl Layers {
             ui.set_min_width(190.0);
             ui.weak("Add layer");
             add_entries(ui, engine, None, out);
+            dock::panel_entry(ui, engine, Pane::Timeline, out);
         });
         for (row, (top, bottom)) in rows.iter().copied().enumerate() {
             let rect = Rect::from_x_y_ranges(area.x_range(), top..=bottom);
@@ -304,6 +307,7 @@ impl Layers {
                 }
                 ui.separator();
                 ui.menu_button("Add layer", |ui| add_entries(ui, engine, None, out));
+                dock::panel_entry(ui, engine, Pane::Timeline, out);
             });
             r.on_hover_text(format!("{}: {}\nDrag to reorder. The top layer is in front.", kind(clip).1, clip.name));
         }
@@ -497,6 +501,7 @@ impl Layers {
                 ui.set_min_width(210.0);
                 ui.weak(add);
                 add_entries(ui, engine, Some(pos), out);
+                dock::panel_entry(ui, engine, Pane::Timeline, out);
             });
             return;
         };
@@ -547,6 +552,7 @@ impl Layers {
             }
             ui.separator();
             ui.menu_button(add, |ui| add_entries(ui, engine, Some(pos), out));
+            dock::panel_entry(ui, engine, Pane::Timeline, out);
         });
     }
 }

@@ -1,10 +1,12 @@
 //! The strip with every angle at the playhead, for films with several cameras.
 
+use super::dock;
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK};
 use super::{Actions, camera_icon, shorten};
 use crate::action::Action;
 use crate::engine::Engine;
 use crate::images::{Images, Size};
+use crate::panels::Pane;
 use crate::ui::canvas::{paint_fitted, upcoming};
 use eframe::egui::{
     self, Align2, Button, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, vec2,
@@ -129,6 +131,7 @@ impl Angles {
             if angle != 0 && ui.button("Remove this angle").on_hover_text("Also removes its frames. Can be undone.").clicked() {
                 out.push(Action::RemoveAngle { angle });
             }
+            dock::panel_entry(ui, engine, Pane::Angles, out);
         });
         let trouble = match engine.camera_status_of(angle) {
             Some(Status::Failed(e)) => format!("\n\n{e}"),

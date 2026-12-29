@@ -94,7 +94,8 @@ Viewer, timeline, layer, onion skinning, shot, markers and angles are panels, ar
 - **Pop out:** drop it outside the window, or anywhere with ⌘ held down. It gets a window of its own, also on another screen. Closing that window puts the panel back.
 - **Resize:** drag the line between two panels. All panels adapt: at the bottom their rows stand in columns, in a narrow place labels go above the fields and buttons shrink.
 - **Collapse:** double-click a tab or the bar of a group, or use the double arrow at its right. Only the titles stay: as a bar, or at the side as a narrow strip. The panels around it take the room. A click on a title opens the group again, as large as it was. A window of its own shrinks to its titles.
-- **Stacks and tabs:** single panels in a stack collapse from their titles. A group can be shown either way.
+- **Stacks and tabs:** the menu of a group shows it as a stack or as tabs, also while it is collapsed. Single panels in a stack collapse from their titles.
+- **Panel options:** right-click anywhere in a panel, or use the three dots. In the timeline and on an angle they are at the end of the menu there.
 - **Layout** at the top right saves the arrangement under a name, switches between saved ones, and opens closed panels. The button beside it hides all but the viewer and the timeline.
 
 ### Keyboard shortcuts

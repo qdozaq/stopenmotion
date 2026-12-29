@@ -530,7 +530,8 @@ impl Panels {
         if on && let Some(big) = group.panels.iter().find(|p| p.fills()) {
             return Err(format!("{} cannot be part of a stack", big.title()));
         }
-        group.stacked = on;
+        // Whoever chooses how to see them wants to see them, this one first.
+        (group.stacked, group.front, group.collapsed) = (on, Some(pane), false);
         Ok(())
     }
 
@@ -621,6 +622,12 @@ mod tests {
         let before = p.clone();
         moved(&mut p, Angles, beside(Angles, Side::Top));
         assert_eq!(p, before);
+        // As tabs, with the one in front that it was chosen from, or as a stack. Either opens a collapsed group.
+        p.stack(Onion, false).unwrap();
+        p.collapse(Onion, true).unwrap();
+        p.stack(Onion, true).unwrap();
+        let group = p.main.group_of(Onion).unwrap();
+        assert_eq!((group.stacked, group.front, group.collapsed), (true, Some(Onion), false));
         // What needs all the room cannot be in a stack.
         p.stack(Shot, true).unwrap();
         assert!(p.move_to(Timeline, false, Place::With { panel: Shot, before: None }).is_err());

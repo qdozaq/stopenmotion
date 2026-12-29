@@ -2494,7 +2494,7 @@ fn panels_are_dragged_to_where_they_are_wanted() {
     app.input(json!({ "click": "Shot panel" }));
     assert!(!shows("Onion opacity") && shows("Shoot on 2s"));
     // One below the other, by the menu.
-    app.input(json!([{ "click": "Shot panel menu" }, { "click": "Show as stack" }]));
+    app.input(json!([{ "click": "Shot panel menu" }, { "click": "Stack" }]));
     assert!(shows("Onion opacity") && shows("Shoot on 2s"));
     // The timeline cannot be in a stack, and nothing happens. The viewer cannot be closed.
     let before = app.state()["settings"]["panels"].clone();
@@ -2660,4 +2660,64 @@ fn panels_collapse_to_their_titles_and_others_take_the_room() {
     }
     app.input(json!({ "click": "Viewer panel" }));
     assert!(shows(&app, "Viewer"));
+}
+
+#[test]
+fn a_group_is_a_stack_or_tabs_and_collapses_from_either() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6 }));
+    let shows = |label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    let group = || app.state()["settings"]["panels"]["main"]["column"][0]["node"]["row"][2]["node"]["group"].clone();
+    // To tabs, from the menu of the group, and with the one in front from whose title it was chosen.
+    app.input(json!([{ "right_click": "Collapse Shot" }, { "click": "Tabs" }]));
+    assert_eq!((&group()["stacked"], &group()["front"]), (&json!(false), &json!("shot")));
+    assert!(shows("Shoot on 2s") && !shows("Onion opacity"));
+    // Collapsed and back it is still tabs.
+    app.input(json!([{ "click": "Shot panel menu" }, { "click": "Collapse group" }]));
+    assert!(!shows("Shoot on 2s") && shows("Onion skinning panel"));
+    app.input(json!({ "click": "Layer group: expand" }));
+    assert!(shows("Shoot on 2s") && group()["stacked"] == false);
+    // From collapsed straight to a stack. What was in front is open there.
+    app.act(json!([{ "type": "collapse_section", "section": "shot", "on": true }, { "type": "collapse_panels", "panel": "shot", "on": true }]));
+    app.input(json!([{ "click": "Shot panel menu" }, { "click": "Stack" }]));
+    assert!(shows("Shoot on 2s") && shows("Onion opacity") && shows("Collapse Markers"));
+    // With the timeline among them it can only be tabs.
+    app.act(json!({ "type": "move_panel", "panel": "markers", "to": { "with": { "panel": "timeline", "before": null } } }));
+    app.input(json!({ "click": "Markers panel menu" }));
+    let ui = app.get("/ui");
+    let stack = ui.as_array().unwrap().iter().find(|e| e["label"] == "Stack").unwrap();
+    assert_eq!(stack["disabled"], true);
+}
+
+#[test]
+fn a_right_click_anywhere_in_a_panel_has_its_options() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6, "overlay_frames": 6 }));
+    let shows = |label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    // In the picture, on a control, on a label and on empty ground of the stack.
+    app.input(json!({ "right_click": middle(rect_of(&app, "Viewer")) }));
+    assert!(shows("Collapse panel") && !shows("Stack"));
+    app.input(json!({ "key": "Escape" }));
+    assert!(!shows("Collapse panel"));
+    for place in ["Shoot on 2s", "Onion opacity"] {
+        app.input(json!({ "right_click": place }));
+        assert!(shows("Collapse group") && shows("Tabs"), "{place}");
+        app.input(json!({ "key": "Escape" }));
+    }
+    let bottom = rect_of(&app, "Resize Timeline")[1];
+    app.input(json!([{ "right_click": [1300.0, bottom - 15.0] }, { "click": "Tabs" }]));
+    assert!(shows("Layer panel") && shows("Shot panel"));
+    // It is about the panel that was clicked.
+    app.input(json!([{ "click": "Shot panel" }, { "right_click": "Aspect ratio" }, { "click": "Close panel" }]));
+    assert_eq!(app.state()["settings"]["panels"]["hidden"], json!(["shot"]));
+    // Where the timeline has a menu of its own, they are in that. Beside it they are as elsewhere.
+    for place in ["Scrubber", "Frames", "Layer clips", "Layer Test clip"] {
+        let at = middle(rect_of(&app, place));
+        app.input(json!({ "right_click": [at[0].min(260.0), at[1]] }));
+        assert!(shows("Timeline panel ⏵") || app.get("/ui").to_string().matches("Timeline panel").count() > 1, "{place}");
+        assert!(!shows("Collapse panel"), "{place}: only one menu");
+        app.input(json!({ "key": "Escape" }));
+    }
+    app.input(json!([{ "right_click": "Frame rate" }, { "click": "Collapse panel" }]));
+    assert!(!shows("Scrubber"));
 }

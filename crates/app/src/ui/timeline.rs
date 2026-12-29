@@ -2,11 +2,13 @@
 
 use super::Actions;
 use super::canvas::paint_fitted;
+use super::dock;
 use super::layers::{self, Layers, head_width};
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK, icon_button};
 use crate::action::{Action, UiState};
 use crate::engine::{Engine, count};
 use crate::images::{Images, Size};
+use crate::panels::Pane;
 use crate::shortcuts::Command;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, DragValue, FontId, Layout, Pos2, Rect, Response,
@@ -230,6 +232,7 @@ impl Timeline {
             on_ruler.context_menu(|ui| {
                 ui.weak(add_here(project, self.menu));
                 layers::add_entries(ui, engine, Some(self.menu), out);
+                dock::panel_entry(ui, engine, Pane::Timeline, out);
             });
             self.frames(ui, &on_cells, engine, cells, &x_of, &pos_at, out);
             let below = Rect::from_min_max(cells.left_bottom(), rect.max);
@@ -455,6 +458,7 @@ impl Timeline {
                 }
                 ui.separator();
                 ui.menu_button(add_here(project, self.menu), |ui| layers::add_entries(ui, engine, Some(self.menu), out));
+                dock::panel_entry(ui, engine, Pane::Timeline, out);
                 return;
             };
             let (from, to) = engine.picked.filter(|(a, b)| (*a..=*b).contains(&i)).unwrap_or((i, i));
@@ -527,6 +531,7 @@ impl Timeline {
             }
             ui.separator();
             ui.menu_button(add_here(project, self.menu), |ui| layers::add_entries(ui, engine, Some(self.menu), out));
+            dock::panel_entry(ui, engine, Pane::Timeline, out);
         });
     }
 }

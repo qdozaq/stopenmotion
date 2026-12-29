@@ -776,6 +776,10 @@ impl Engine {
             }
             Action::StackPanels { panel, on } => {
                 self.settings.panels.stack(panel, on)?;
+                if let Some((_, section)) = crate::ui::SECTIONS.iter().find(|s| on && s.0 == panel) {
+                    // What was seen as a tab is still seen.
+                    self.settings.collapsed.remove(*section);
+                }
                 self.settings_dirty = Some(Instant::now());
             }
             Action::SizePanels { window, path, sizes } => {

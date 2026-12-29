@@ -62,10 +62,11 @@ pub enum Action {
     /// Collapses a panel, with its whole group, to its title, so that others get the room; or expands it. Its size
     /// is remembered.
     CollapsePanels { panel: Pane, on: bool },
-    /// Shows the panels of a group one below the other (stacked), or as tabs.
+    /// How a group of panels is shown: one below the other as a stack, or as tabs. Expands it if it is collapsed.
     StackPanels {
-        /// Any panel in the group.
+        /// Any panel in the group. As tabs, it is the one in front.
         panel: Pane,
+        /// True = stack, false = tabs.
         on: bool,
     },
     /// Sets the sizes of all parts of a row or column of panels, in points.

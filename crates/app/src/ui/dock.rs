@@ -502,13 +502,17 @@ impl App {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         self.dock.grab(&grip, first, several, origin);
-        grip.context_menu(|ui| self.pane_menu(ui, first, several, group, window, out));
+        grip.context_menu(|ui| pane_menu(ui, &self.engine, first, several, group, window, out));
 
         // The button that opens it is where the one was that closed it, or as near as can be.
         let button = if upright { area.with_max_y(area.top() + TABS) } else { area.with_min_x(area.right() - 60.0) };
         let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(button.shrink2(vec2(if upright { 1.0 } else { 4.0 }, 0.0))).layout(Layout::right_to_left(Align::Center)));
         tools.spacing_mut().item_spacing.x = 2.0;
-        if !upright {
+        if upright {
+            let below = button.translate(vec2(0.0, TABS)).shrink2(vec2(1.0, 0.0));
+            let mut menu = ui.new_child(UiBuilder::new().id_salt("menu").max_rect(below).layout(Layout::right_to_left(Align::Center)));
+            self.menu_button(&mut menu, first, group, window, out);
+        } else {
             self.menu_button(&mut tools, first, group, window, out);
         }
         let expand = tools.add(small_button(arrow(away, true))).on_hover_text("Expand").accessible_name(format!("{} group: expand", all[0].title()));
@@ -518,7 +522,7 @@ impl App {
         }
         grip.on_hover_text("Click to expand, drag to move");
 
-        let room = if upright { area.with_min_y(button.bottom()) } else { area.with_max_x(tools.min_rect().left()) };
+        let room = if upright { area.with_min_y(button.bottom() + TABS) } else { area.with_max_x(tools.min_rect().left()) };
         let lengths: Vec<f32> = all.iter().map(|p| tab_width(&ui, *p)).collect();
         let length = if upright { room.height() } else { room.width() };
         let squeeze = (length / lengths.iter().sum::<f32>()).min(1.0);
@@ -554,17 +558,35 @@ impl App {
                 out.push(Action::ShowPanel { panel: *pane, on: true });
             }
             self.dock.grab(&r, *pane, false, origin);
-            r.context_menu(|ui| self.pane_menu(ui, *pane, false, group, window, out));
+            r.context_menu(|ui| pane_menu(ui, &self.engine, *pane, false, group, window, out));
             r.on_hover_text(format!("{}. Click to expand, drag to move.", pane.title()));
             zone.panels.push((*pane, rect.translate(origin)));
         }
         self.dock.zones.push(zone);
     }
 
+    /// The menu of a panel wherever one right-clicks in it, except on what has opened a menu of its own. After
+    /// all that is in it, to know that.
+    #[allow(clippy::too_many_arguments)]
+    fn body_menu(&self, ui: &Ui, rect: Rect, pane: Pane, all: bool, group: &Group, window: Option<u64>, out: &mut Actions) {
+        let rect = rect.intersect(ui.clip_rect());
+        // It only says where the menu is, and takes nothing away from what is there.
+        let r = ui.interact(rect, ui.scope_id().with(("body", pane, all)), Sense::hover());
+        let menu = egui::Popup::context_menu(&r);
+        let at = ui.input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten());
+        let free = menu.is_open() || !egui::Popup::is_any_open(ui.ctx());
+        let here = free && at.is_some_and(|at| rect.contains(at)) && ui.rect_contains_pointer(rect);
+        menu.open_memory(here.then_some(egui::SetOpenCommand::Bool(true))).show(|ui| {
+            let title = if all { "Panel group" } else { pane.title() };
+            ui.weak(title);
+            pane_menu(ui, &self.engine, pane, all, group, window, out);
+        });
+    }
+
     fn menu_button(&self, tools: &mut Ui, first: Pane, group: &Group, window: Option<u64>, out: &mut Actions) {
         let name = if group.stacked { "Panel group menu".to_owned() } else { format!("{} panel menu", first.title()) };
         MenuButton::from_button(small_button(icon::DOTS_THREE_VERTICAL))
-            .ui(tools, |ui| self.pane_menu(ui, first, group.stacked, group, window, out))
+            .ui(tools, |ui| pane_menu(ui, &self.engine, first, group.stacked, group, window, out))
             .0
             .on_hover_text("Panel menu")
             .accessible_name(name);
@@ -599,7 +621,7 @@ impl App {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         self.dock.grab(&grip, first, several, origin);
-        grip.context_menu(|ui| self.pane_menu(ui, first, several, group, window, out));
+        grip.context_menu(|ui| pane_menu(ui, &self.engine, first, several, group, window, out));
         let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(bar.shrink2(vec2(4.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
         tools.spacing_mut().item_spacing.x = 2.0;
         self.menu_button(&mut tools, first, group, window, out);
@@ -617,6 +639,7 @@ impl App {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     // Room for the scroll bar, whether it is there or not, or all would move when it comes.
                     ui.set_width(ui.available_width() - 12.0);
+                    let mut sections = Vec::new();
                     Flow::show(ui, COLUMN, |flow| {
                         for pane in &all {
                             let line = !flow.at_top();
@@ -630,11 +653,16 @@ impl App {
                                 rect.response.rect
                             });
                             let rect = Rect::from_min_size(rect.min, vec2(flow.width(), rect.height())).expand2(vec2(8.0, 4.0));
+                            sections.push((*pane, rect));
                             zone.panels.push((*pane, rect.translate(origin)));
                         }
                     });
+                    for (pane, rect) in sections {
+                        self.body_menu(ui, rect, pane, false, group, window, out);
+                    }
                 });
             });
+            self.body_menu(&ui, area.with_min_y(bar.bottom()), first, true, group, window, out);
             self.dock.zones.push(zone);
             return;
         }
@@ -657,7 +685,7 @@ impl App {
         for (pane, width) in all.iter().zip(widths) {
             let r = self.tab(&mut tabs, *pane, width * squeeze, *pane == first, several, origin, out);
             zone.panels.push((*pane, r.rect.translate(origin)));
-            r.context_menu(|ui| self.pane_menu(ui, *pane, false, group, window, out));
+            r.context_menu(|ui| pane_menu(ui, &self.engine, *pane, false, group, window, out));
         }
         self.dock.zones.push(zone);
 
@@ -672,6 +700,7 @@ impl App {
             ui.set_clip_rect(rest.intersect(clip));
             self.content(ui, first, out);
         });
+        self.body_menu(&ui, rest, first, false, group, window, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -738,7 +767,7 @@ impl App {
         if r.clicked() {
             out.push(Action::CollapseSection { section: name.to_owned(), on: open });
         }
-        r.context_menu(|ui| self.pane_menu(ui, pane, false, group, window, out));
+        r.context_menu(|ui| pane_menu(ui, &self.engine, pane, false, group, window, out));
         r.on_hover_text(format!("{verb}. Drag to move the panel, right-click for more."));
         let reveal = self.dock.reveal.take_if(|p| *p == pane).is_some();
         if inspector::just_chosen(ui, &self.engine, pane, out) || reveal {
@@ -781,57 +810,6 @@ impl App {
         }
         if let Some(angle) = self.angles.show(ui, &self.engine, &mut self.images, out) {
             self.dialogs.rename_angle(angle, self.engine.project.angle_name(angle));
-        }
-    }
-
-    /// All that dragging does, without dragging. `all`: with the whole group.
-    fn pane_menu(&self, ui: &mut Ui, pane: Pane, all: bool, group: &Group, window: Option<u64>, out: &mut Actions) {
-        let panels = &self.engine.settings.panels;
-        let shown = if window.is_some() { useful(&self.engine) } else { docked(&self.engine) };
-        ui.set_min_width(170.0);
-        let mut go = |to| out.push(Action::MovePanel { panel: pane, to, group: all });
-        if ui.button("Open in new window").clicked() {
-            go(Place::Window { at: None, size: None });
-        }
-        if window.is_some() && ui.button("Return to main window").clicked() {
-            go(Place::Back);
-        }
-        ui.menu_button("Move to", |ui| {
-            for (side, name) in Side::ALL.into_iter().zip(["Left side", "Right side", "Top", "Bottom"]) {
-                if ui.button(name).clicked() {
-                    go(Place::Edge { side });
-                }
-            }
-        });
-        ui.menu_button("Group with", |ui| {
-            let others = Pane::ALL.into_iter().filter(|p| !group.panels.contains(p) && useful(&self.engine).contains(p));
-            for other in others {
-                let stacked = panels.tree_of(other).group_of(other).is_some_and(|g| g.stacked);
-                if ui.add_enabled(!(stacked && if all { group.panels.iter().any(|p| p.fills()) } else { pane.fills() }), Button::new(other.title())).clicked() {
-                    go(Place::With { panel: other, before: None });
-                }
-            }
-        });
-        let several = group.panels.iter().filter(|p| shown.contains(p)).count() > 1;
-        if several && !group.panels.iter().any(|p| p.fills()) {
-            let name = if group.stacked { "Show as tabs" } else { "Show as stack" };
-            if ui.button(name).clicked() {
-                out.push(Action::StackPanels { panel: pane, on: !group.stacked });
-            }
-        }
-        let name = match (group.collapsed, several) {
-            (true, _) => "Expand",
-            (false, true) => "Collapse group",
-            (false, false) => "Collapse panel",
-        };
-        if ui.button(name).clicked() {
-            out.push(Action::CollapsePanels { panel: pane, on: !group.collapsed });
-        }
-        ui.separator();
-        let close: Vec<Pane> = if all { group.panels.clone() } else { vec![pane] };
-        let name = if close.len() > 1 { "Close these panels" } else { "Close panel" };
-        if ui.add_enabled(!close.contains(&Pane::Viewer), Button::new(name)).clicked() {
-            out.extend(close.into_iter().map(|panel| Action::ShowPanel { panel, on: false }));
         }
     }
 
@@ -893,6 +871,76 @@ impl App {
         }
         cancel
     }
+}
+
+/// All that dragging does, without dragging. `all`: with the whole group.
+fn pane_menu(ui: &mut Ui, engine: &Engine, pane: Pane, all: bool, group: &Group, window: Option<u64>, out: &mut Actions) {
+    let panels = &engine.settings.panels;
+    let shown = if window.is_some() { useful(engine) } else { docked(engine) };
+    ui.set_min_width(170.0);
+    let several = group.panels.iter().filter(|p| shown.contains(p)).count() > 1;
+    if several {
+        ui.weak("Show group as");
+        let big = group.panels.iter().find(|p| p.fills());
+        for (on, symbol, name) in [(true, icon::ROWS, "Stack"), (false, icon::TABS, "Tabs")] {
+            let button = Button::selectable(group.stacked == on && !group.collapsed, format!("{symbol}  {name}"));
+            let r = ui.add_enabled(!on || big.is_none(), button).accessible_name(name);
+            if r.clicked() {
+                out.push(Action::StackPanels { panel: pane, on });
+            }
+            if let Some(big) = big {
+                r.on_disabled_hover_text(format!("{} needs all the room, so it cannot be part of a stack", big.title()));
+            }
+        }
+    }
+    let name = match (group.collapsed, several) {
+        (true, _) => "Expand",
+        (false, true) => "Collapse group",
+        (false, false) => "Collapse panel",
+    };
+    if ui.button(format!("{}  {name}", if group.collapsed { icon::ARROWS_OUT_LINE_VERTICAL } else { icon::ARROWS_IN_LINE_VERTICAL })).accessible_name(name).clicked() {
+        out.push(Action::CollapsePanels { panel: pane, on: !group.collapsed });
+    }
+    ui.separator();
+    let mut go = |to| out.push(Action::MovePanel { panel: pane, to, group: all });
+    if ui.button("Open in new window").clicked() {
+        go(Place::Window { at: None, size: None });
+    }
+    if window.is_some() && ui.button("Return to main window").clicked() {
+        go(Place::Back);
+    }
+    ui.menu_button("Move to", |ui| {
+        for (side, name) in Side::ALL.into_iter().zip(["Left side", "Right side", "Top", "Bottom"]) {
+            if ui.button(name).clicked() {
+                go(Place::Edge { side });
+            }
+        }
+    });
+    ui.menu_button("Group with", |ui| {
+        let others = Pane::ALL.into_iter().filter(|p| !group.panels.contains(p) && useful(engine).contains(p));
+        for other in others {
+            let stacked = panels.tree_of(other).group_of(other).is_some_and(|g| g.stacked);
+            if ui.add_enabled(!(stacked && if all { group.panels.iter().any(|p| p.fills()) } else { pane.fills() }), Button::new(other.title())).clicked() {
+                go(Place::With { panel: other, before: None });
+            }
+        }
+    });
+    ui.separator();
+    let close: Vec<Pane> = if all { group.panels.clone() } else { vec![pane] };
+    let name = if close.len() > 1 { "Close these panels" } else { "Close panel" };
+    if ui.add_enabled(!close.contains(&Pane::Viewer), Button::new(name)).clicked() {
+        out.extend(close.into_iter().map(|panel| Action::ShowPanel { panel, on: false }));
+    }
+}
+
+/// The same for a panel that has a menu of its own where it was clicked.
+pub fn panel_entry(ui: &mut Ui, engine: &Engine, pane: Pane, out: &mut Actions) {
+    let panels = &engine.settings.panels;
+    let Some(group) = panels.tree_of(pane).group_of(pane) else { return };
+    ui.separator();
+    ui.menu_button(format!("{} panel", pane.title()), |ui| {
+        pane_menu(ui, engine, pane, false, group, panels.window_of(pane).map(|w| w.id), out);
+    });
 }
 
 /// Saved layouts, and which panels are open.
