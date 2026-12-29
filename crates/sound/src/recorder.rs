@@ -10,9 +10,9 @@ use crate::tape::{Pipe, Tape};
 /// Seconds of nothing but zeros after which the microphone is probably not allowed.
 const SILENT: f64 = 2.0;
 
-const NO_ANSWER: &str = "The microphone does not respond. If the computer asks whether the app \
-    may use it, allow it. Otherwise connect it again, or choose another one in the system's \
-    sound settings, and record again.";
+pub(crate) const NO_ANSWER: &str = "The microphone does not respond. If the computer asks \
+    whether the app may use it, allow it. Otherwise connect it again, or choose another one in \
+    the system's sound settings, and record again.";
 const TOO_SHORT: &str = "Nothing was recorded, because the microphone was not ready yet. Record \
     again and wait a moment before you stop.";
 
@@ -35,11 +35,11 @@ pub enum Recording {
 /// Records the microphone. All methods return at once and never panic: opening it and asking for
 /// permission take a moment and happen on another thread.
 pub struct Recorder {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     orders: Sender<Order>,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     pipe: Arc<Pipe>,
     /// Also makes sure that only one thread at a time reads from the pipe.
     tape: Mutex<Tape>,
@@ -53,19 +53,22 @@ enum Order {
 }
 
 #[derive(Clone, Copy)]
-struct Pace {
+pub(crate) struct Pace {
     /// Between looks at what has come.
-    look: Duration,
+    pub look: Duration,
     /// Until it is given up when nothing comes.
-    stuck: Duration,
+    pub stuck: Duration,
     /// Seconds that are recorded at most.
-    longest: f64,
+    pub longest: f64,
+    /// Goes on after that, and keeps only the last of it.
+    pub rolling: bool,
 }
 
-const PACE: Pace = Pace {
+pub(crate) const PACE: Pace = Pace {
     look: Duration::from_millis(34),
     stuck: Duration::from_secs(3),
     longest: 600.0,
+    rolling: false,
 };
 
 impl Recorder {
@@ -75,14 +78,19 @@ impl Recorder {
         Recorder::start_with(Microphones, PACE, wake)
     }
 
-    fn start_with<I: Inputs + Send + 'static>(
+    pub(crate) fn start_with<I: Inputs + Send + 'static>(
         inputs: I,
         pace: Pace,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Recorder {
+        let tape = if pace.rolling {
+            Tape::rolling(pace.longest)
+        } else {
+            Tape::new(pace.longest)
+        };
         let shared = Arc::new(Shared {
             pipe: Arc::new(Pipe::new()),
-            tape: Mutex::new(Tape::new(pace.longest)),
+            tape: Mutex::new(tape),
             problem: Mutex::new(None),
         });
         let (orders, inbox) = channel();
@@ -92,7 +100,7 @@ impl Recorder {
             .spawn(move || run(&inputs, &its_shared, its_orders, &inbox, pace, &*wake));
         if let Err(e) = thread {
             shared.set_problem(Some(format!(
-                "Recording does not work. Close other programs and record again. ({e})"
+                "The microphone does not work. Close other programs and record again. ({e})"
             )));
         }
         Recorder { shared, orders }
@@ -137,7 +145,7 @@ impl Drop for Recorder {
 }
 
 impl Shared {
-    fn tape(&self) -> MutexGuard<'_, Tape> {
+    pub(crate) fn tape(&self) -> MutexGuard<'_, Tape> {
         self.tape.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -199,14 +207,15 @@ fn run<I: Inputs>(
         };
         let mut tape = shared.tape();
         let came = tape.take_from(&shared.pipe);
-        let (empty, full) = (tape.is_empty(), tape.is_full());
+        let (goes_on, full) = (tape.is_empty() || tape.is_rolling(), tape.is_full());
         drop(tape);
         if came {
             alive = Instant::now();
             shared.set_problem(None);
         } else if over.is_none() && alive.elapsed() > pace.stuck {
-            if empty {
-                // Perhaps the user is still being asked.
+            if goes_on {
+                // Perhaps the user is still being asked, or the computer was asleep. A recording
+                // that has begun must end instead: what comes later would be in the wrong place.
                 shared.set_problem(Some(NO_ANSWER.into()));
             } else {
                 over = Some(NO_ANSWER.into());
@@ -234,4 +243,4 @@ fn end<S>(stream: S, shared: &Shared, problem: Option<String>, wake: &(dyn Fn() 
 
 #[cfg(test)]
 #[path = "recorder_tests.rs"]
-mod tests;
+pub mod tests;

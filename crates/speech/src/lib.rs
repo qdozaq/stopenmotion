@@ -3,9 +3,13 @@
 mod catalog;
 mod download;
 mod engine;
+mod phrase;
 mod pieces;
+mod spotter;
 mod timing;
+mod utterances;
 
+pub use spotter::{Heard, Spotter, Spotting, wait_for_the_end};
 use std::path::{Path, PathBuf};
 
 /// A speech recognition model the user can choose.
@@ -55,11 +59,18 @@ pub fn download(id: &str, dir: &Path, step: Step) -> Result<PathBuf, Error> {
     download::download(id, dir, step)
 }
 
-/// The rate `words` takes its samples at.
+/// The rate `words` and `Spotter` take their samples at.
 pub const RATE: u32 = 16_000;
 
 /// The words in a mono recording, in order, each a word as written with its punctuation.
 /// A recording without speech gives none.
 pub fn words(model: &Path, samples: &[f32], step: Step) -> Result<Vec<Word>, Error> {
     engine::words(model, samples, step)
+}
+
+/// Whether what was heard is this phrase, said on its own, once or several times. Case,
+/// punctuation, accents and fillers such as "uh" and "please" do not matter. When in doubt it is
+/// not: for a command, a false alarm is worse than having to say it again.
+pub fn is_said(text: &str, phrase: &str) -> bool {
+    phrase::is_said(text, phrase)
 }

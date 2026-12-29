@@ -66,7 +66,7 @@ pub fn words(model: &Path, samples: &[f32], step: Step) -> Result<Vec<Word>, Err
 
 /// Makes sure that a model from the catalog is whole: with damaged contents the engine would
 /// write nonsense. Once for each file, as it takes a moment.
-fn check(path: &Path, step: Step) -> Result<(), Error> {
+pub fn check(path: &Path, step: Step) -> Result<(), Error> {
     static WHOLE: Mutex<Vec<(PathBuf, SystemTime)>> = Mutex::new(vec![]);
     let missing = |e: std::io::Error| {
         Error::Failed(format!(
@@ -135,16 +135,16 @@ fn recognise(
     Ok(words)
 }
 
-struct Engine<'a> {
-    path: &'a Path,
-    stop: &'a CancelToken,
+pub struct Engine {
+    path: PathBuf,
+    stop: CancelToken,
     session: Session,
     on_cpu: bool,
 }
 
-impl<'a> Engine<'a> {
+impl Engine {
     /// On the graphics processor if there is one it works with, else on the CPU.
-    fn load(path: &'a Path, stop: &'a CancelToken) -> Result<Self, Error> {
+    pub fn load(path: &Path, stop: &CancelToken) -> Result<Self, Error> {
         transcribe_cpp::disable_logging();
         let (session, on_cpu) = match open(path, stop, Backend::Auto) {
             Ok(session) => (session, false),
@@ -154,15 +154,15 @@ impl<'a> Engine<'a> {
             ),
         };
         Ok(Engine {
-            path,
-            stop,
+            path: path.into(),
+            stop: stop.clone(),
             session,
             on_cpu,
         })
     }
 
     /// The words of one piece, with times from its start.
-    fn run(&mut self, samples: &[f32]) -> Result<Vec<Word>, Error> {
+    pub fn run(&mut self, samples: &[f32]) -> Result<Vec<Word>, Error> {
         use transcribe_cpp::Error as E;
         if samples
             .chunks(RATE as usize / 100)
@@ -190,7 +190,7 @@ impl<'a> Engine<'a> {
             )
         {
             self.session =
-                open(self.path, self.stop, Backend::Cpu).map_err(|e| failure(self.path, e))?;
+                open(&self.path, &self.stop, Backend::Cpu).map_err(|e| failure(&self.path, e))?;
             self.on_cpu = true;
             outcome = self.session.run(&padded, &options);
         }
@@ -207,7 +207,7 @@ impl<'a> Engine<'a> {
                     ..
                 },
             ) => *partial,
-            Err(e) => return Err(failure(self.path, e)),
+            Err(e) => return Err(failure(&self.path, e)),
         };
         let seconds = |ms: i64| ms as f64 / 1000.0 - PADDING as f64 / RATE as f64;
         let words = transcript.words.into_iter();

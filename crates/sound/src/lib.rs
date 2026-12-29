@@ -4,11 +4,13 @@
 //! audio callback, `output` talks to the sound card and `keeper` opens and closes it.
 //!
 //! `tape` takes in and keeps what the microphone hears, `resample` brings it to `RATE`, `input`
-//! talks to the microphone and `recorder` opens and closes it.
+//! talks to the microphone and `recorder` opens and closes it. `listener` is a recorder that never
+//! ends and hands over the sound as it comes.
 
 mod engine;
 mod input;
 mod keeper;
+mod listener;
 mod mix;
 mod output;
 mod program;
@@ -19,6 +21,7 @@ mod tape;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use listener::{Listener, Listening};
 use program::Program;
 pub use recorder::{Recorder, Recording};
 

@@ -11,24 +11,24 @@ use crate::tape::{Ear, Pipe};
 
 /// A computer with a microphone that hears only what a test says.
 #[derive(Clone, Default)]
-struct Desk(Arc<(Mutex<State>, Condvar)>);
+pub struct Desk(Arc<(Mutex<State>, Condvar)>);
 
 #[derive(Default)]
-struct State {
+pub struct State {
     /// Why it cannot be opened.
-    problem: Option<&'static str>,
+    pub problem: Option<&'static str>,
     /// Opening takes until this is false.
-    asking: bool,
+    pub asking: bool,
     /// How often it was opened, and how many are open.
     opened: usize,
-    open: usize,
+    pub open: usize,
     ear: Option<Ear>,
     lost: Option<Box<dyn FnMut(String) + Send>>,
     /// What comes while it is being closed.
     last_words: Vec<f32>,
 }
 
-struct Stream(Desk);
+pub struct Stream(Desk);
 
 impl Drop for Stream {
     fn drop(&mut self) {
@@ -61,41 +61,42 @@ impl Inputs for Desk {
 }
 
 impl Desk {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.0.lock().unwrap()
     }
     fn record(&self) -> Recorder {
         Recorder::start_with(self.clone(), PACE, Arc::new(|| {}))
     }
-    fn answer(&self) {
+    pub fn answer(&self) {
         self.lock().asking = false;
         self.0.1.notify_all();
     }
-    fn wait_open(&self) {
+    pub fn wait_open(&self) {
         until("open", || self.lock().open == 1);
     }
-    fn wait_closed(&self) {
+    pub fn wait_closed(&self) {
         until("closed", || self.lock().open == 0);
     }
-    fn say(&self, sound: &[f32]) {
+    pub fn say(&self, sound: &[f32]) {
         let mut state = self.lock();
         let ear = state.ear.as_mut().expect("the microphone is open");
         ear.hear(sound, Instant::now(), Duration::from_millis(10));
     }
-    fn lose(&self) {
+    pub fn lose(&self) {
         // Not while locked, as closing it needs the lock.
         let mut lost = self.lock().lost.take().unwrap();
         lost(UNPLUGGED.into());
     }
 }
 
-const PACE: Pace = Pace {
+pub const PACE: Pace = Pace {
     look: Duration::from_millis(2),
     stuck: Duration::from_secs(60),
     longest: 5.0,
+    rolling: false,
 };
 
-fn until(what: &str, condition: impl Fn() -> bool) {
+pub fn until(what: &str, condition: impl Fn() -> bool) {
     let start = Instant::now();
     while !condition() {
         assert!(start.elapsed() < Duration::from_secs(5), "never: {what}");
@@ -103,7 +104,7 @@ fn until(what: &str, condition: impl Fn() -> bool) {
     }
 }
 
-fn voice(seconds: f64) -> Vec<f32> {
+pub fn voice(seconds: f64) -> Vec<f32> {
     sine(0.8, 1000.0, RATE, seconds)
 }
 

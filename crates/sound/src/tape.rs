@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use cpal::{FromSample, Sample, SizedSample};
 
+use crate::RATE;
 use crate::program::seconds_between;
 use crate::resample::Resampler;
 
@@ -168,6 +169,8 @@ where
 pub struct Tape {
     /// In seconds. What comes later is not kept.
     longest: f64,
+    /// Never full: keeps the last `longest` seconds, not the first.
+    rolling: bool,
     /// None until something has come.
     resampler: Option<Resampler>,
     /// At `RATE`.
@@ -184,12 +187,21 @@ impl Tape {
     pub fn new(longest: f64) -> Tape {
         Tape {
             longest,
+            rolling: false,
             resampler: None,
             samples: Vec::new(),
             count: 0,
             seconds: 0.0,
             level: 0.0,
             heard: false,
+        }
+    }
+
+    /// For listening on and on: forgets the oldest when nobody takes it.
+    pub fn rolling(longest: f64) -> Tape {
+        Tape {
+            rolling: true,
+            ..Tape::new(longest)
         }
     }
 
@@ -202,8 +214,10 @@ impl Tape {
         }
         // Not 0, because something has come.
         let rate = pipe.rate.load(Ordering::Acquire);
-        let most = (self.longest * f64::from(rate)).round() as u64;
-        new.truncate((most - self.count) as usize);
+        if !self.rolling {
+            let most = (self.longest * f64::from(rate)).round() as u64;
+            new.truncate((most - self.count) as usize);
+        }
         self.count += new.len() as u64;
         self.seconds = self.count as f64 / f64::from(rate);
         self.heard |= new.iter().any(|&v| v != 0.0);
@@ -216,7 +230,21 @@ impl Tape {
         self.resampler
             .get_or_insert_with(|| Resampler::new(rate))
             .push(&new, &mut self.samples);
+        if self.rolling {
+            let most = (self.longest * f64::from(RATE)) as usize;
+            let old = self.samples.len().saturating_sub(most);
+            self.samples.drain(..old);
+        }
         true
+    }
+
+    /// Hands over what it has kept, as it was heard. What comes later follows without a gap.
+    pub fn drain(&mut self) -> Vec<i16> {
+        // `as` keeps to the range of an i16.
+        self.samples
+            .drain(..)
+            .map(|v| (v * 32768.0).round() as i16)
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -224,7 +252,11 @@ impl Tape {
     }
 
     pub fn is_full(&self) -> bool {
-        self.seconds >= self.longest
+        !self.rolling && self.seconds >= self.longest
+    }
+
+    pub fn is_rolling(&self) -> bool {
+        self.rolling
     }
 
     /// Whether there was any sound at all, however quiet.

@@ -85,7 +85,7 @@ impl Inputs for Microphones {
 }
 
 /// `gone`: what to say when there is no such device.
-fn in_plain_words(error: &cpal::Error, gone: &str) -> String {
+pub fn in_plain_words(error: &cpal::Error, gone: &str) -> String {
     match error.kind() {
         ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable => gone.into(),
         ErrorKind::DeviceBusy => {
