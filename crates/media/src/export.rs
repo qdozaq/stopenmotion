@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{Cursor, ErrorKind, Write};
 use std::num::NonZero;
+use std::ops::Range;
 use std::path::{Path, PathBuf, absolute};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Mutex;
@@ -137,20 +138,29 @@ fn export_video(
     // Both codecs halve the colour resolution, so sides must be even.
     let (width, height) = (spec.width.next_multiple_of(2), spec.height.next_multiple_of(2));
 
-    let mut command = Command::new(ffmpeg);
-    command.args(["-v", "error", "-nostats", "-f", "rawvideo", "-pixel_format", "rgb24"]);
-    command.args(["-video_size", &format!("{width}x{height}")]);
-    command.args(["-framerate", &rate(spec.fps), "-i", "pipe:0"]);
-    if let Some(sound) = &spec.sound {
-        command.arg("-i").arg(ffmpeg_url(sound)?);
-        command.args(["-map", "0:v", "-map", "1:a", "-c:a"]);
-        command.args(if spec.format == Format::Mov { &["pcm_s16le"][..] } else { &["aac", "-b:a", "192k"] });
-    }
+    let input = || {
+        let mut command = Command::new(&ffmpeg);
+        command.args(["-v", "error", "-nostats", "-f", "rawvideo", "-pixel_format", "rgb24"]);
+        command.args(["-video_size", &format!("{width}x{height}")]);
+        command.args(["-framerate", &rate(spec.fps), "-i", "pipe:0"]);
+        command
+    };
+    let mut command = input();
     if spec.format == Format::Gif {
         // Its 256 colours are chosen for this film; those of a standard palette look much worse.
-        command.args(["-filter_complex", "split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=sierra2_4a"]);
-        command.args(["-loop", "0"]);
+        // In two goes, as in one ffmpeg would keep the whole film in memory.
+        let palette = scratch.path().join("palette.png");
+        let mut first = input();
+        first.args(["-vf", "palettegen", "-update", "1", "-frames:v", "1"]).arg(ffmpeg_url(&palette)?);
+        pour(spec, runs, &mut first, progress, 0.0..0.4)?;
+        command.arg("-i").arg(ffmpeg_url(&palette)?);
+        command.args(["-filter_complex", "[0:v][1:v]paletteuse=dither=sierra2_4a", "-loop", "0"]);
     } else {
+        if let Some(sound) = &spec.sound {
+            command.arg("-i").arg(ffmpeg_url(sound)?);
+            command.args(["-map", "0:v", "-map", "1:a", "-c:a"]);
+            command.args(if spec.format == Format::Mov { &["pcm_s16le"][..] } else { &["aac", "-b:a", "192k"] });
+        }
         command.args([
             "-vf",
             "scale=flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,\
@@ -161,13 +171,21 @@ fn export_video(
         command.args(["-color_range", "tv", "-fps_mode", "passthrough"]);
     }
     command.args(["-f", spec.format.extension()]).arg(ffmpeg_url(&file)?);
+    let from = if spec.format == Format::Gif { 0.4 } else { 0.0 };
+    pour(spec, runs, &mut command, progress, from..0.99)?;
+    fs::rename(&file, out).map_err(|error| failed("write", out, error))
+}
 
-    let mut job = Job::spawn("ffmpeg", &mut command, Stdio::piped())?;
+/// Runs ffmpeg with all frames as its input. `share` is the part of the progress that this is.
+fn pour(
+    spec: &ExportSpec, runs: &[Run], command: &mut Command, progress: &Progress, share: Range<f32>,
+) -> Result<()> {
+    let mut job = Job::spawn("ffmpeg", command, Stdio::piped())?;
     let stdin = job.take_stdin();
     let feeding_failed = AtomicBool::new(false);
     let (fed, encoded) = thread::scope(|scope| {
         let feeder = scope.spawn(|| {
-            let fed = feed(spec, runs, stdin, progress);
+            let fed = feed(spec, runs, stdin, progress, share);
             feeding_failed.store(fed.is_err(), Ordering::Relaxed);
             fed
         });
@@ -184,13 +202,13 @@ fn export_video(
     if fed != spec.frames.len() {
         return Err(Error::Failed("ffmpeg stopped before the last frame".into()));
     }
-    fs::rename(&file, out).map_err(|error| failed("write", out, error))
+    Ok(())
 }
 
 /// Writes all frames to ffmpeg in order; returns how many it took. Fewer than all if ffmpeg quit,
 /// in which case ffmpeg knows the reason.
 fn feed(
-    spec: &ExportSpec, runs: &[Run], mut stdin: ChildStdin, progress: &Progress,
+    spec: &ExportSpec, runs: &[Run], mut stdin: ChildStdin, progress: &Progress, share: Range<f32>,
 ) -> Result<usize> {
     let threads = thread_count(runs);
     thread::scope(|scope| {
@@ -223,7 +241,8 @@ fn feed(
                     Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(written),
                     Err(error) => return Err(error.into()),
                 }
-                progress.set(written as f32 / spec.frames.len() as f32 * 0.99);
+                let part = written as f32 / spec.frames.len() as f32;
+                progress.set(share.start + (share.end - share.start) * part);
             }
         }
         Ok(written)

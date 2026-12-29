@@ -55,17 +55,29 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             let button = egui::Button::selectable(project.per_picture == frames, frames.to_string()).min_size(vec2(26.0, 24.0));
             let name = format!("Each picture for {}", count(frames, "frame", "frames"));
             if ui.add(button).on_hover_text(tip).accessible_name(name).clicked() {
+                ui.data_mut(|d| d.insert_temp(Id::unique("each changed"), true));
                 out.push(Action::SetPerPicture { frames });
             }
         }
         ui.weak(if project.per_picture == 1 { "frame" } else { "frames" });
     });
+    // It is about new pictures. Those that are there may be meant too.
+    let differ = (0..project.frames.len())
+        .any(|i| project.frames[i].words.is_none() && project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
+    if differ && project.per_picture != 1 || differ && ui.data(|d| d.get_temp(Id::unique("each changed")).unwrap_or(false)) {
+        ui.horizontal(|ui| {
+            ui.weak("For new pictures.");
+            if ui.button("Change all").on_hover_text("Keeps every picture up for as long. Longer holds are lost, but you can undo it.").clicked() {
+                out.push(Action::HoldAll { frames: project.per_picture });
+            }
+        });
+    }
     row(ui, "Shape", |ui| shape_box(ui, &mut shape, 158.0));
     if shape.is_some() {
-        let tip = "Which part of the picture the film shows, from the left or top to the right or bottom";
-        tipped_row(ui, "Part", tip, |ui, tip| {
+        let tip = "Which part of the picture the film shows. You can also drag it in the picture.";
+        tipped_row(ui, "Part shown", tip, |ui, tip| {
             ui.add(Slider::new(&mut at, 0.0..=1.0).show_value(false)).on_hover_text(tip).accessible_name("Part of the picture");
-            if at != 0.5 && ui.small_button("Middle").clicked() {
+            if at != 0.5 && ui.small_button("Centre").clicked() {
                 at = 0.5;
             }
         });
@@ -316,7 +328,7 @@ fn name_field(ui: &mut Ui, name: &mut String) {
 
 fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
     name_field(ui, &mut g.name);
-    let tip = "How many pictures the movement takes: one mark for each, both ends included. More \
+    let tip = "How many frames the movement takes: one mark for each, both ends included. More \
                marks make it slower. The time next to it is at the current speed.";
     tipped_row(ui, "Marks", tip, |ui, tip| {
         ui.add(DragValue::new(&mut g.ticks).range(2..=MAX_TICKS).speed(0.2))
@@ -327,7 +339,7 @@ fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
     });
     let every = engine.project.per_picture;
     if every > 1 {
-        ui.weak(format!("Each picture is up for {every} frames, so you use every {every}. mark: the long ones."));
+        ui.weak(format!("Each picture is up for {every} frames, so go by the long marks."));
     }
     row(ui, "Spacing", |ui| {
         egui::ComboBox::from_id_salt("easing").width(158.0).selected_text(g.easing.name()).show_ui(ui, |ui| {
@@ -659,8 +671,10 @@ fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions
         {
             out.push(Action::FindWords { id: o.id });
         }
-        if let Some(n) = found {
-            ui.weak(format!("{n} found"));
+        match found {
+            Some(0) => drop(ui.weak("None in it")),
+            Some(n) => drop(ui.weak(format!("{n} found"))),
+            None => {}
         }
     });
     let known = engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty());

@@ -48,6 +48,8 @@ pub enum Action {
     SetFps { fps: f64 },
     /// For how many frames each new picture is up: 1, or 2 for filming "on twos".
     SetPerPicture { frames: usize },
+    /// Keeps every picture up for this many frames, and new ones too.
+    HoldAll { frames: usize },
     SetLoop { on: bool },
     /// Play the references along with the pictures, to the end of the longest; or only the pictures.
     SetPlayAll { on: bool },
@@ -188,7 +190,12 @@ pub enum Action {
         path: Option<PathBuf>,
         #[serde(default)]
         name: Option<String>,
+        /// With the speed, shape and onion skin of this one, instead of those that new films have.
+        #[serde(default)]
+        alike: bool,
     },
+    /// Whether new films begin with the speed, shape and onion skin of this one, or as the app comes.
+    SetStart { like_this: bool },
     /// Looks for the user's films, for the shelf.
     ListFilms,
     /// Moves a film's folder to the Trash. Not the one that is open.
@@ -285,6 +292,8 @@ pub struct UiState {
     pub dialog: Option<Dialog>,
     pub dev_tools: bool,
     pub inspector: bool,
+    /// Only the picture and a few large buttons, for small children and for strangers at a table.
+    pub simple: bool,
     /// Only the picture, and in huge type where one is: for looking from across the room.
     pub big: bool,
     /// Width of a frame in the timeline, in points.
@@ -293,7 +302,7 @@ pub struct UiState {
 
 impl Default for UiState {
     fn default() -> Self {
-        UiState { dialog: None, dev_tools: false, inspector: true, big: false, timeline_zoom: 108.0 }
+        UiState { dialog: None, dev_tools: false, inspector: true, simple: false, big: false, timeline_zoom: 108.0 }
     }
 }
 
@@ -374,6 +383,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"flip","on":true},
 {"type":"set_fps","fps":12},
 {"type":"set_per_picture","frames":2},
+{"type":"hold_all","frames":2},
 {"type":"set_loop","on":true},
 {"type":"set_play_all","on":true},
 {"type":"set_range","range":[2,8]},
@@ -414,6 +424,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"select","item":{"guide":5}},
 {"type":"set_tool","tool":"pen"},
 {"type":"new_project","name":"The red goat"},
+{"type":"set_start","like_this":true},
 {"type":"list_films"},
 {"type":"trash_film","path":"/path/to/project"},
 {"type":"open_project","path":"/path/to/project"},

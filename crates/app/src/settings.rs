@@ -3,6 +3,39 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use stopenmotion_core::store::write_atomic;
+use stopenmotion_core::{Onion, Project};
+
+/// What new films begin with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    pub fps: f64,
+    pub per_picture: usize,
+    pub shape: Option<[u32; 2]>,
+    pub onion: Onion,
+}
+
+impl Start {
+    pub fn like(p: &Project) -> Start {
+        Start { fps: p.fps, per_picture: p.per_picture, shape: p.shape, onion: p.onion }
+    }
+    pub fn film(&self, name: String) -> Project {
+        let Start { fps, per_picture, shape, onion } = *self;
+        let mut film = Project { name, fps, per_picture, shape, onion, ..Default::default() };
+        film.sanitize();
+        film
+    }
+    /// Such as "24 fps, each picture for 2 frames, 9:16".
+    pub fn describe(&self) -> String {
+        let mut text = format!("{} fps", self.fps);
+        if self.per_picture > 1 {
+            text += &format!(", each picture for {} frames", self.per_picture);
+        }
+        if let Some([w, h]) = self.shape {
+            text += &format!(", {w}:{h}");
+        }
+        text
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,6 +55,10 @@ pub struct Settings {
     pub watch: bool,
     /// Seconds between pictures that the timer takes.
     pub timer: f64,
+    /// Only a few large buttons, for small children and for strangers at a table.
+    pub simple: bool,
+    /// What a new film is like; None = as the app comes.
+    pub start: Option<Start>,
     /// How large text and buttons are; 1 = as designed.
     pub scale: f32,
     pub inspector: bool,
@@ -39,6 +76,8 @@ impl Default for Settings {
             click: true,
             watch: true,
             timer: 10.0,
+            simple: false,
+            start: None,
             scale: 1.0,
             inspector: true,
             timeline_zoom: 108.0,
@@ -47,6 +86,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The key that plays the last second: Enter, or Space for those who take pictures with Enter.
+    pub fn last_second_key(&self) -> &'static str {
+        if self.capture_key == "Enter" { "Space" } else { "Enter" }
+    }
+
     /// Settings that cannot be read are not worth refusing to start over.
     pub fn load(dir: &Path) -> Settings {
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();

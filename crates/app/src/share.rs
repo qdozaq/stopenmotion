@@ -10,6 +10,8 @@ pub enum Way {
 }
 
 impl Way {
+    pub const ALL: [Way; 3] = [Way::AirDrop, Way::Mail, Way::Messages];
+
     pub fn name(self) -> &'static str {
         match self {
             Way::AirDrop => "AirDrop to a phone nearby",
@@ -62,7 +64,7 @@ mod mac {
         let items = items(path);
         // SAFETY: the list holds a URL, which all of these take.
         let can = |way: &Way| service(*way).is_some_and(|s| unsafe { s.canPerformWithItems(Some(&items)) });
-        [Way::AirDrop, Way::Mail, Way::Messages].into_iter().filter(can).collect()
+        Way::ALL.into_iter().filter(can).collect()
     }
 
     pub fn send(way: Way, path: &Path) {

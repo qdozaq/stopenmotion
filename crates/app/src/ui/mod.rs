@@ -10,6 +10,7 @@ mod films;
 mod inspector;
 mod keys;
 mod now;
+mod simple;
 mod theme;
 mod timeline;
 mod words;
@@ -22,6 +23,7 @@ use crate::images::Images;
 use crate::log::Level;
 use crate::share;
 use eframe::egui::{self, Align, Button, Event, Frame, Key, Layout, Margin, Modifiers, Panel, RichText, Ui, vec2};
+use eframe::egui::containers::menu::MenuButton;
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,10 +47,16 @@ pub struct App {
     dev: dev::DevTools,
     title: String,
     now: now::Now,
+    simple: simple::Simple,
     flip: Flip,
+    /// When the key that takes pictures stopped the film.
+    stopped: Option<std::time::Instant>,
     /// Whether the focus was moved with the keyboard, so that it has to be seen where it is.
     tabbed: bool,
 }
+
+/// Whoever hammers on the key to stop the film does not want pictures.
+const AFTER_STOP: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Looking at the picture before.
 #[derive(Default)]
@@ -87,7 +95,9 @@ impl App {
             dev: Default::default(),
             title: String::new(),
             now: Default::default(),
+            simple: Default::default(),
             flip: Default::default(),
+            stopped: None,
             tabbed: false,
         }
     }
@@ -125,12 +135,23 @@ impl App {
         let mut out = Actions::new();
         self.scale(&ctx);
         // First, as the other one takes the keys away.
-        self.flip(&ctx, &mut out);
-        self.keys(&ctx, &mut out);
-        self.dropped_files(&ctx, &mut out);
+        if self.engine.ui.simple {
+            self.simple.keys(&ctx, &self.engine, &mut out);
+        } else {
+            self.flip(&ctx, &mut out);
+            self.keys(&ctx, &mut out);
+            self.dropped_files(&ctx, &mut out);
+        }
 
         let panel = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6));
-        if self.engine.ui.big {
+        if self.engine.ui.simple {
+            self.simple.bar(ui, &self.engine, &mut out);
+            egui::CentralPanel::default().frame(Frame::new().fill(theme::BACKDROP)).show(ui, |ui| {
+                self.canvas.show(ui, &self.engine, &mut self.images, &mut out);
+                // What concerns the camera, as someone has to help then. The rest is for grown-ups.
+                self.troubles(ui);
+            });
+        } else if self.engine.ui.big {
             let line = panel.fill(now::big_color(&self.engine)).inner_margin(Margin::symmetric(24, 6));
             Panel::bottom("now").frame(line).exact_size(now::height(&self.engine)).resizable(false).show(ui, |ui| {
                 self.now.show(ui, &self.engine, &mut out);
@@ -222,9 +243,13 @@ impl App {
             if ui.add(films).on_hover_text("All your films, and a new one").accessible_name("Films").clicked() {
                 out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Films), ..engine.ui.clone() } });
             }
-            let name = format!("{}  {}", shorten(&engine.project.name, 24), icon::CARET_DOWN);
-            ui.menu_button(RichText::new(name).strong(), |ui| project_menu(ui, engine, &mut self.dialogs, self.headless, out))
-                .response
+            // Always as wide, so that a longer name moves nothing.
+            let room = if ui.available_width() > 1000.0 { 24 } else { 12 };
+            let name = format!("{}  {}", words::in_order(&shorten(engine.project.shown_name(), room)), icon::CARET_DOWN);
+            let name = Button::new(RichText::new(name).strong()).min_size(vec2(room as f32 * 7.0, 0.0));
+            MenuButton::from_button(name)
+                .ui(ui, |ui| project_menu(ui, engine, &mut self.dialogs, self.headless, out))
+                .0
                 .accessible_name("Project menu");
             ui.separator();
             if icon_button(ui, icon::ARROW_U_UP_LEFT, "Undo", false, engine.can_undo()).clicked() {
@@ -265,12 +290,13 @@ impl App {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Settings)));
                 }
                 ui.separator();
+                let roomy = ui.available_width() > 330.0;
                 let export = Button::new(format!("{}  Export", icon::EXPORT));
                 if ui.add_enabled(!engine.project.frames.is_empty(), export).accessible_name("Export").clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Export)));
                 }
                 if ui
-                    .button(format!("{}  Import pictures", icon::IMAGES))
+                    .button(if roomy { format!("{}  Import pictures", icon::IMAGES) } else { icon::IMAGES.to_owned() })
                     .accessible_name("Import pictures")
                     .on_hover_text("Add image files as if you had taken them here")
                     .clicked()
@@ -279,6 +305,20 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Problems, for the simple view.
+    fn troubles(&self, ui: &mut Ui) {
+        let worst = self.engine.notices.iter().rfind(|n| n.level == Level::Error);
+        if let Some(notice) = worst {
+            let at = ui.max_rect().center_top() + vec2(0.0, 20.0);
+            egui::Area::new(egui::Id::unique("trouble")).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).inner_margin(16.0).show(ui, |ui| {
+                    ui.set_max_width(520.0);
+                    ui.label(RichText::new(&notice.text).size(18.0));
+                });
+            });
+        }
     }
 
     /// Running jobs and notices, stacked in the corner of the picture.
@@ -358,9 +398,9 @@ impl App {
             }
             if path.is_file() {
                 let send = ui.menu_button(format!("{}  Send", icon::PAPER_PLANE_TILT), |ui| {
-                    let ways = if quiet { Vec::new() } else { share::ways(path) };
+                    let ways = if quiet { share::Way::ALL.to_vec() } else { share::ways(path) };
                     for way in &ways {
-                        if ui.button(way.name()).clicked() {
+                        if ui.button(way.name()).clicked() && !quiet {
                             share::send(*way, path);
                         }
                     }
@@ -377,15 +417,21 @@ impl App {
     }
 
     fn dropped_files(&mut self, ctx: &egui::Context, out: &mut Actions) {
-        let paths: Vec<PathBuf> =
+        let mut paths: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        paths.extend(self.control.iter_mut().flat_map(Control::take_dropped));
         let (videos, pictures): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| files::is_video(p) || files::is_sound(p));
         if !pictures.is_empty() {
             out.push(Action::ImportFrames { paths: pictures });
         }
         // Through the dialog, because nobody wants all of an hour long video.
         if !videos.is_empty() {
-            let dialog = if videos.iter().all(|p| files::is_sound(p)) { Dialog::AddSound } else { Dialog::ImportOverlay };
+            let dialog = match self.engine.ui.dialog {
+                // Dropped on the dialog that asks for it.
+                Some(dialog @ (Dialog::AddSound | Dialog::ImportOverlay)) => dialog,
+                _ if videos.iter().all(|p| files::is_sound(p)) => Dialog::AddSound,
+                _ => Dialog::ImportOverlay,
+            };
             self.dialogs.offer(videos);
             out.push(Action::Ui { ui: UiState { dialog: Some(dialog), ..self.engine.ui.clone() } });
         }
@@ -423,12 +469,15 @@ impl App {
             // Enter may take pictures, but first it finishes the path that is being drawn.
             if key == capture && !modifiers.command && !(self.canvas.drawing() && key == Key::Enter) {
                 // Holding the key down must not fill the project with pictures.
-                if !repeat {
-                    out.push(if self.engine.playing() { Action::Stop } else { Action::Capture });
+                if !repeat && self.engine.playing() {
+                    self.stopped = Some(std::time::Instant::now());
+                    out.push(Action::Stop);
+                } else if !repeat && self.stopped.is_none_or(|at| at.elapsed() > AFTER_STOP) {
+                    out.push(Action::Capture);
                 }
             } else if !self.canvas.key(key, modifiers, &self.engine, out) {
                 let first = out.len();
-                self.shortcut(key, modifiers, repeat, out);
+                self.shortcut(ctx, key, modifiers, repeat, out);
                 said.extend(out[first..].iter().filter_map(switched));
             }
         }
@@ -478,7 +527,7 @@ impl App {
         }
     }
 
-    fn shortcut(&mut self, key: Key, modifiers: Modifiers, repeat: bool, out: &mut Actions) {
+    fn shortcut(&mut self, ctx: &egui::Context, key: Key, modifiers: Modifiers, repeat: bool, out: &mut Actions) {
         let engine = &self.engine;
         let project = &engine.project;
         let frame = match engine.slot() {
@@ -515,7 +564,13 @@ impl App {
                 out.extend(project.angle_ids().nth(number).map(|angle| Action::ShowAngle { angle }));
             }
             Key::P if !repeat => out.push(Action::TogglePlay),
-            Key::Enter if !repeat => out.push(if engine.playing() { Action::Stop } else { Action::PlayEnd }),
+            _ if key.name() == engine.settings.last_second_key() => {
+                if !repeat {
+                    out.push(if engine.playing() { Action::Stop } else { Action::PlayEnd });
+                }
+            }
+            Key::W if !repeat => self.timeline.fit(),
+            Key::Y if !repeat => words::title(ctx, engine, out),
             Key::D if !repeat => out.push(Action::ShowGrid { on: !project.show_grid }),
             Key::T if !repeat => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
             Key::M if !repeat => {
@@ -526,8 +581,8 @@ impl App {
             }
             Key::N if !repeat => out.push(Action::NextPin),
             Key::Z if !repeat => out.push(Action::Ui { ui: UiState { big: !engine.ui.big, ..engine.ui.clone() } }),
-            Key::Escape if engine.ui.big => out.push(Action::Ui { ui: UiState { big: false, ..engine.ui.clone() } }),
             Key::Escape if engine.timer_at.is_some() => out.push(Action::SetTimer { seconds: None }),
+            Key::Escape if engine.ui.big => out.push(Action::Ui { ui: UiState { big: false, ..engine.ui.clone() } }),
             Key::Escape if engine.retaking() => out.push(Action::KeepOld),
             Key::K if !repeat => out.push(open(Dialog::Keys)),
             Key::U => out.push(Action::Undo),
@@ -572,16 +627,11 @@ impl App {
                 }
             }
             Key::Escape => {
+                out.extend(engine.notices.iter().filter(|n| n.path.is_some()).map(|n| Action::Dismiss { id: n.id }));
                 out.push(Action::SelectFrames { range: None });
                 out.push(Action::Select { item: Selected::None });
             }
-            Key::Delete | Key::Backspace if !repeat => match (engine.picked, engine.selected, frame) {
-                (Some((from, to)), ..) => out.push(Action::DeleteFrames { from, to }),
-                (_, Selected::Guide(id), _) => out.push(Action::DeleteGuide { id }),
-                (_, Selected::Overlay(id), _) => out.push(Action::DeleteOverlay { id }),
-                (_, _, Some(i)) => out.push(Action::DeleteFrames { from: i, to: i }),
-                _ => out.extend(delete_near(engine)),
-            },
+            Key::Delete | Key::Backspace if !repeat => out.extend(delete_near(engine)),
             _ => {}
         }
     }
@@ -617,13 +667,18 @@ fn moved(engine: &Engine, later: bool) -> Option<Action> {
     Some(Action::MoveFrames { from, to, pos })
 }
 
-/// Deletes the picture that is shown, or on the live view the last one taken: a hand in the shot is
-/// noticed right after the click.
+/// What Delete does here, which the button for it names: what was chosen last, the picture that is
+/// shown, or on the live view the last one taken, as a hand in the shot is noticed after the click.
 fn delete_near(engine: &Engine) -> Option<Action> {
     let project = &engine.project;
     if engine.retaking() && engine.slot() == Slot::Live {
         // This try, not a picture that happens to be near.
         return Some(Action::KeepOld);
+    }
+    match (engine.picked, engine.selected) {
+        (None, Selected::Guide(id)) => return Some(Action::DeleteGuide { id }),
+        (None, Selected::Overlay(id)) => return Some(Action::DeleteOverlay { id }),
+        _ => {}
     }
     let (from, to) = match (engine.picked, engine.slot()) {
         (Some(picked), _) => picked,
@@ -690,7 +745,8 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
 fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let on = engine.camera().is_some();
     let symbol = if on { icon::VIDEO_CAMERA } else { icon::VIDEO_CAMERA_SLASH };
-    let menu = ui.menu_button(format!("{symbol}  {}", shorten(engine.camera_name(), 22)), |ui| {
+    let roomy = ui.available_width() > 560.0;
+    let menu = ui.menu_button(format!("{symbol}  {}", shorten(engine.camera_name(), if roomy { 22 } else { 10 })), |ui| {
         ui.set_min_width(240.0);
         for camera in &engine.cameras {
             let chosen = engine.camera() == Some(&camera.id);
@@ -713,7 +769,7 @@ fn camera_menu(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         out.push(Action::RefreshCameras);
     }
     menu.response.accessible_name("Camera menu");
-    if let Some(frame) = engine.live_frame() {
+    if let Some(frame) = engine.live_frame().filter(|_| roomy) {
         let label = ui.label(RichText::new(format!("{} × {}", frame.width, frame.height)).color(WEAK).small());
         if engine.takes_photos() {
             label.on_hover_text("The size of the live view. Pictures are taken at the camera's full size.");

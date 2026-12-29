@@ -26,6 +26,7 @@ POST /simulate            put the app in a state (scratch project): {\"frames\":
 POST /input               one or a list of: {\"click\":\"Label\"} {\"click\":[x,y]} {\"double_click\":..} {\"right_click\":..}
                           {\"key\":\"Space\",\"modifiers\":[\"shift\"]} {\"text\":\"abc\"} {\"move\":[x,y]}
                           {\"drag\":{\"from\":[x,y],\"to\":[x,y],\"modifiers\":[\"alt\"]}} {\"scroll\":{\"at\":[x,y],\"by\":[0,-50]}}
+                          {\"drop\":[\"/path/to/file\"]}
 POST /quit                close the app
 
 POSTs answer once the app has settled: work done, pictures loaded, input handled (at most 120 s).
@@ -89,6 +90,7 @@ enum Input {
     Move { r#move: [f32; 2] },
     Drag { drag: Drag },
     Scroll { scroll: Scroll },
+    Drop { drop: Vec<std::path::PathBuf> },
 }
 
 struct Waiting {
@@ -108,6 +110,8 @@ pub struct Control {
     /// Events by UI frame.
     batches: VecDeque<Vec<Event>>,
     input_errors: Vec<(u64, String)>,
+    /// Files to drop on the window.
+    dropped: Vec<std::path::PathBuf>,
     requests: u64,
     /// Whether input was fed that no frame has been drawn with. A hidden window draws none.
     undrawn: bool,
@@ -135,6 +139,7 @@ impl Control {
             inputs: VecDeque::new(),
             batches: VecDeque::new(),
             input_errors: Vec::new(),
+            dropped: Vec::new(),
             requests: 0,
             undrawn: false,
             tree: None,
@@ -220,6 +225,9 @@ impl Control {
         if self.batches.is_empty()
             && let Some((id, input)) = self.inputs.pop_front()
         {
+            if let Input::Drop { drop } = &input {
+                self.dropped.extend(drop.iter().cloned());
+            }
             match self.expand(&input) {
                 // The empty frames let menus open and dialogs find their size before the next step.
                 Ok(batches) => self.batches.extend(batches.into_iter().chain(vec![vec![]; 5])),
@@ -233,6 +241,10 @@ impl Control {
             events.extend(batch);
             self.undrawn = true;
         }
+    }
+
+    pub fn take_dropped(&mut self) -> Vec<std::path::PathBuf> {
+        std::mem::take(&mut self.dropped)
     }
 
     /// Keeps the description of what was just drawn.
@@ -269,6 +281,7 @@ impl Control {
                     vec![event(false), Event::ModifiersChanged(Modifiers::NONE)],
                 ])
             }
+            Input::Drop { .. } => Ok(vec![vec![]]),
             Input::Text { text } => Ok(vec![vec![Event::Text(text.clone())]]),
             Input::Move { r#move: p } => Ok(vec![vec![Event::PointerMoved((*p).into())]]),
             Input::Drag { drag } => {

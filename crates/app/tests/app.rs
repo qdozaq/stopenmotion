@@ -810,6 +810,81 @@ fn two_exports_at_once_do_not_overwrite_each_other() {
     assert_eq!(ffprobe(&out.path().join("film 2.mp4")).split(',').nth(1), Some("480"));
 }
 
+#[test]
+fn the_simple_view_cannot_be_broken() {
+    let app = App::start();
+    app.input(json!([{ "click": "Settings" }, { "click": "Start the simple view" }]));
+    // Everything a small child may press.
+    let mash = ["Space", "Space", "Space", "Delete", "Z", "K", "X", "T", "U", "S", "E", "Escape", "Tab", "Backspace", "A", "G"];
+    let state = app.input(json!(mash.iter().map(|k| json!({ "key": k })).collect::<Vec<_>>()));
+    assert_eq!((frames(&state), &state["ui"]["dialog"], &state["ui"]["simple"]), (1, &Value::Null, &json!(true)), "one picture for all of it");
+    assert_eq!((&state["project"]["onion"]["enabled"], &state["project"]["even_brightness"]), (&json!(true), &json!(false)));
+    std::thread::sleep(Duration::from_millis(950));
+    assert_eq!(frames(&app.input(json!({ "click": "Take picture" }))), 2);
+    // Pictures are not taken while the film plays, and it ends on the live view.
+    app.act(json!({ "type": "set_fps", "fps": 1 }));
+    std::thread::sleep(Duration::from_millis(950));
+    let state = app.input(json!([{ "click": "Watch" }, { "key": "Space" }]));
+    assert_eq!((&state["playing"], frames(&state)), (&json!(true), 2));
+    let state = app.until("it is over", |s| s["playing"] == false);
+    assert_eq!(state["playhead"]["slot"], "live");
+    assert_eq!(frames(&app.input(json!({ "click": "Oops" }))), 1);
+    // The next family. The first film is kept, and quitting does not lead out.
+    let first = app.state()["dir"].clone();
+    let state = app.input(json!([{ "click": "New film" }]));
+    assert_eq!((frames(&state), state["dir"] == first), (0, false));
+    let dir = app.quit();
+    let app = App::start_in(dir);
+    assert_eq!(app.state()["ui"]["simple"], true);
+    app.input(json!({ "click": "Leave the simple view" }));
+    assert_eq!(app.state()["ui"]["simple"], true, "a click is not enough");
+}
+
+#[test]
+fn new_films_begin_afresh_or_alike() {
+    let app = App::start();
+    app.input(json!({ "key": "Space" }));
+    app.act(json!([{ "type": "set_fps", "fps": 24 }, { "type": "set_per_picture", "frames": 2 }, { "type": "set_shape", "shape": [9, 16] }]));
+    let settings = |s: &Value| (s["project"]["fps"].as_f64().unwrap(), s["project"]["per_picture"].as_u64().unwrap(), s["project"]["shape"].clone());
+    let mine = (24.0, 2, json!([9, 16]));
+    assert_eq!(settings(&app.act(json!({ "type": "new_project" }))), (12.0, 1, Value::Null));
+    app.act(json!([{ "type": "set_fps", "fps": 24 }, { "type": "set_per_picture", "frames": 2 }, { "type": "set_shape", "shape": [9, 16] }]));
+    let state = app.act(json!({ "type": "new_project", "alike": true }));
+    assert_eq!(settings(&state), mine);
+    app.act(json!([{ "type": "set_start", "like_this": true }, { "type": "set_fps", "fps": 6 }]));
+    assert_eq!(settings(&app.act(json!({ "type": "new_project" }))), mine);
+}
+
+#[test]
+fn files_dropped_on_the_dialog_go_into_it() {
+    let app = App::start();
+    let dir = tempfile::tempdir().unwrap();
+    let voice = dir.path().join("Voice.m4a");
+    ffmpeg(&["-f", "lavfi", "-i", "sine=300:d=2", "-c:a", "aac", voice.to_str().unwrap()]);
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "click": "Add a sound" }, { "drop": [voice] }]));
+    assert_eq!(app.state()["project"]["overlays"], json!([]), "not behind its back");
+    let state = app.input(json!({ "click": "Add" }));
+    // It starts with the film, although one was on the live view after the last picture.
+    assert_eq!((&state["project"]["overlays"][0]["start"], &state["ui"]["dialog"]), (&json!(0), &Value::Null));
+}
+
+#[test]
+fn an_export_is_offered_in_the_size_that_suits() {
+    let app = App::start();
+    let out = tempfile::tempdir().unwrap();
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    app.act(json!({ "type": "set_shape", "shape": [9, 16] }));
+    app.input(json!({ "key": "X" }));
+    assert!(app.get("/ui").to_string().contains("1080 × 1920"), "{}", app.get("/ui"));
+    // A click on the name and typing replaces it.
+    app.input(json!([{ "click": "File name" }, { "text": "Mug" }]));
+    assert!(app.get("/ui").to_string().contains("Mug.mp4"));
+    app.input(json!({ "click": "Cancel" }));
+    let gif = out.path().join("a.gif");
+    app.act(json!({ "type": "export", "format": "gif", "out": gif, "size": [270, 480] }));
+    assert!(ffprobe(&gif).starts_with("gif,270,480"));
+}
+
 /// Mean brightness of a square of the screenshot around a canvas point.
 fn look(image: &image::RgbImage, at: [f64; 2]) -> [f64; 3] {
     let mut sum = [0.0; 3];

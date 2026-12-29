@@ -10,7 +10,7 @@ use super::{Actions, reveal};
 use crate::action::{Action, Dialog, UiState};
 use crate::engine::{Engine, count, is_link};
 use crate::files;
-use crate::settings::home;
+use crate::settings::{Start, home};
 use eframe::egui::{self, Align, Context, DragValue, Event, Id, Key, Layout, Modal, ModalResponse, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,8 @@ pub struct Dialogs {
     rename: Option<(Option<u64>, String)>,
     /// Of the film about to be begun.
     new_name: Option<String>,
+    /// Whether it gets the settings of this one.
+    alike: bool,
     waiting_for_key: bool,
     /// Files dropped on the window, for the reference dialog about to open.
     offered: Vec<PathBuf>,
@@ -38,7 +40,12 @@ struct Export {
     name: String,
     /// First and last, counted from 1 as shown.
     range: [usize; 2],
-    percent: u32,
+    /// Of the shorter side; 0 = as the pictures are. None until it is chosen.
+    size: Option<u32>,
+    /// GIFs get large quickly, so they have one of their own.
+    gif_size: Option<u32>,
+    /// The film that the name and sizes are for.
+    film: (u64, String),
     /// None for all of them, a file each.
     angle: Option<u64>,
     sound: bool,
@@ -49,7 +56,7 @@ struct Export {
 
 impl Default for Export {
     fn default() -> Self {
-        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], percent: 100, angle: None, sound: true, times: 1, more: false }
+        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], size: None, gif_size: None, film: (0, String::new()), angle: None, sound: true, times: 1, more: false }
     }
 }
 
@@ -146,6 +153,7 @@ impl Dialogs {
                 Some(Dialog::Cameras) => self.cameras = Connect::default(),
                 Some(Dialog::Films) => out.push(Action::ListFilms),
                 Some(Dialog::NewFilm) => {
+                    self.alike = false;
                     let free = files::free_path(&engine.places.projects, "Untitled");
                     self.new_name = Some(free.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 }
@@ -183,7 +191,7 @@ impl Dialogs {
                     Dialog::Settings => {
                         // Taller than the smallest window.
                         let most = ctx.content_rect().height() - 130.0;
-                        let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]);
+                        let area = egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]);
                         area.show(ui, |ui| self.settings(ui, engine, out));
                         done(ui)
                     }
@@ -201,13 +209,17 @@ impl Dialogs {
     fn new_film(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         let name = self.new_name.get_or_insert_default();
         ui.heading("New film");
-        ui.weak(format!("{} is saved. You find it under Films.", engine.project.name));
+        ui.weak(format!("{} is saved. You find it under Films.", engine.project.shown_name()));
         ui.add_space(6.0);
         ui.label("What is it called?");
         let entered = name_box(ui, name, "Film name");
+        let (this, new) = (Start::like(&engine.project), engine.settings.start.clone());
+        if this != new.unwrap_or_else(|| Start::like(&Project::default())) {
+            ui.checkbox(&mut self.alike, format!("Same settings as this film ({})", this.describe()));
+        }
         let go = if entered { Some(true) } else { buttons(ui, "Start", !name.trim().is_empty()) };
         if go == Some(true) {
-            out.push(Action::NewProject { path: None, name: Some(name.clone()) });
+            out.push(Action::NewProject { path: None, name: Some(name.clone()), alike: self.alike });
         }
         go.is_some()
     }
@@ -218,11 +230,12 @@ impl Dialogs {
             let movies = home().join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" });
             e.folder = if movies.is_dir() { movies } else { home() };
         }
-        e.name = engine.project.name.clone();
-        // Photos can be larger than most players and editors take as a video.
-        let sizes = engine.project.angle_ids().map(|a| engine.project.size_of(a));
-        let side = sizes.map(|(w, h)| w.max(h)).max().unwrap_or_default();
-        e.percent = [100, 75, 50, 25].into_iter().find(|p| side * p / 100 <= 4096).unwrap_or(25);
+        // A name that was typed is kept until another film is open, or this one is called differently.
+        let film = (engine.epoch, engine.project.shown_name().to_owned());
+        if e.film != film {
+            e.name = film.1.clone();
+            (e.film, e.size, e.gif_size) = (film, None, None);
+        }
         // Always the whole film: a range is easily set by accident, and easily forgotten.
         e.range = [1, engine.project.frames.len().max(1)];
         e.times = 1;
@@ -237,10 +250,8 @@ impl Dialogs {
         e.angle = e.angle.filter(|a| project.has_angle(*a));
         let angles: Vec<u64> =
             project.angle_ids().filter(|a| e.angle.unwrap_or(*a) == *a && project.has_pictures(*a)).collect();
-        let sized = |percent| match angles[..] {
-            [angle] => sized(project, angle, percent),
-            _ => format!("{percent}% of the size of each angle"),
-        };
+        let gif = e.format == Format::Gif;
+        let size = if gif { e.gif_size } else { e.size }.unwrap_or_else(|| default_size(project, &angles, gif));
         ui.heading("Export");
         ui.add_space(6.0);
         egui::Grid::new("export").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
@@ -276,11 +287,15 @@ impl Dialogs {
             ui.end_row();
 
             ui.label("Size");
-            egui::ComboBox::from_id_salt("size").width(270.0).selected_text(sized(e.percent)).show_ui(ui, |ui| {
-                for percent in [200, 100, 75, 50, 25] {
-                    ui.selectable_value(&mut e.percent, percent, sized(percent));
+            let mut chosen = size;
+            egui::ComboBox::from_id_salt("size").width(270.0).selected_text(describe_size(project, &angles, size)).show_ui(ui, |ui| {
+                for option in [0, 2160, 1080, 720, 480, 360] {
+                    ui.selectable_value(&mut chosen, option, describe_size(project, &angles, option));
                 }
             }).response.accessible_name("Size");
+            if chosen != size {
+                *(if gif { &mut e.gif_size } else { &mut e.size }) = Some(chosen);
+            }
             ui.end_row();
 
             if engine.has_sound() {
@@ -291,7 +306,11 @@ impl Dialogs {
             }
 
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(262.0)).accessible_name("File name");
+            let shown = egui::TextEdit::singleline(&mut e.name).desired_width(262.0).show(ui);
+            let field = shown.response.response.accessible_name("File name");
+            if field.gained_focus() {
+                select_all(ui, shown.state, field.id, &e.name);
+            }
             ui.end_row();
 
             ui.label("Folder");
@@ -374,15 +393,18 @@ impl Dialogs {
             }
             let over = engine.sound_cut_off();
             if e.sound && e.format.has_sound() && over > 0.25 && b == n {
-                ui.colored_label(ACCENT, format!("The sound goes on for {over:.1} seconds after your last picture, and ends there"));
+                ui.colored_label(ACCENT, format!("Your sound is {over:.1} seconds longer than your pictures. The film ends with the pictures."));
             }
             let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let into = match (e.format.is_video(), paths.len()) {
-                (true, _) => "Saved as",
-                (false, 1) => "Saved in a new folder,",
-                (false, _) => "Saved in new folders:",
+                (true, _) => "Will be saved as",
+                (false, 1) => "Will be saved in a new folder,",
+                (false, _) => "Will be saved in new folders:",
             };
             ui.weak(format!("{into} {}", paths.iter().map(name).collect::<Vec<_>>().join(", ")));
+            if e.sound && e.format.has_sound() && engine.sound_unheard() {
+                ui.colored_label(ACCENT, "A sound starts after your last picture, so it is not heard. Drag it further left in the timeline.");
+            }
             let gap = |i: usize| angles.iter().any(|a| project.frames[i].picture(*a).is_none());
             let gaps = (a - 1..b).filter(|i| gap(*i)).count();
             if gaps > 0 {
@@ -392,10 +414,8 @@ impl Dialogs {
         }
         let go = buttons(ui, "Export", problem.is_none());
         if go == Some(true) {
-            let scale = |side: u32| ((side * e.percent + 50) / 100).max(16);
             for (angle, path) in angles.into_iter().zip(paths) {
-                let (width, height) = project.film_size(angle);
-                let size = (e.percent != 100).then(|| [scale(width), scale(height)]);
+                let size = (size > 0).then(|| sized(project, angle, size));
                 let range = Some([a - 1, b - 1]);
                 out.push(Action::Export { format: e.format, out: path, range, size, angle: Some(angle), sound: e.sound, times: e.times });
             }
@@ -429,7 +449,7 @@ impl Dialogs {
         });
         if !r.chosen.is_empty() {
             let mut unwanted = None;
-            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(150.0).min_scrolled_height(150.0).show(ui, |ui| {
                 for (i, path) in r.chosen.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -568,6 +588,24 @@ impl Dialogs {
             });
         }
         ui.add_space(8.0);
+        ui.strong("New films");
+        ui.horizontal(|ui| {
+            let now = engine.settings.start.clone().unwrap_or_else(|| Start::like(&Project::default()));
+            ui.label(format!("Begin with {}", now.describe()));
+            if now != Start::like(&engine.project) && ui.small_button("Like this film").on_hover_text("The speed, how long pictures are up, the shape and the onion skin").clicked() {
+                out.push(Action::SetStart { like_this: true });
+            }
+            if engine.settings.start.is_some() && ui.small_button("Reset").clicked() {
+                out.push(Action::SetStart { like_this: false });
+            }
+        });
+        ui.add_space(8.0);
+        ui.strong("Simple view");
+        ui.weak("Only the picture and four large buttons, for small children or for visitors at a table. Nothing can be broken there. To get out, hold the lock for two seconds.");
+        if ui.button(format!("{}  Start the simple view", icon::BABY)).accessible_name("Start the simple view").clicked() {
+            out.push(Action::Ui { ui: UiState { simple: true, big: false, dialog: None, ..engine.ui.clone() } });
+        }
+        ui.add_space(8.0);
         let mut tools = engine.ui.dev_tools;
         if ui.checkbox(&mut tools, "Developer tools").on_hover_text("The event log, the state, and made-up films for testing").changed() {
             out.push(Action::Ui { ui: UiState { dev_tools: tools, ..engine.ui.clone() } });
@@ -680,12 +718,16 @@ fn name_box(ui: &mut Ui, name: &mut String, label: &str) -> bool {
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !name.trim().is_empty();
     if !field.has_focus() && !entered {
         field.request_focus();
-        let mut state = shown.state;
-        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()));
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), field.id);
+        select_all(ui, shown.state, field.id, name);
     }
     entered
+}
+
+/// So that typing replaces what is there.
+fn select_all(ui: &Ui, mut state: egui::text_edit::TextEditState, id: Id, text: &str) {
+    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), id);
 }
 
 /// Whether Enter was pressed and nothing else has a use for it.
@@ -757,10 +799,43 @@ fn describe(format: Format) -> &'static str {
     }
 }
 
-fn sized(project: &Project, angle: u64, percent: u32) -> String {
-    let side = |v: u32| (v * percent + 50) / 100;
+/// The size of the film with its shorter side this long; 0 = as the pictures are.
+fn sized(project: &Project, angle: u64, short: u32) -> [u32; 2] {
     let (width, height) = project.film_size(angle);
-    format!("{} × {} ({percent}%)", side(width), side(height))
+    if short == 0 {
+        return [width, height];
+    }
+    let to = |side: u32| ((side as f64 * short as f64 / width.min(height) as f64 / 2.0).round() as u32 * 2).clamp(16, 8192);
+    [to(width), to(height)]
+}
+
+fn describe_size(project: &Project, angles: &[u64], short: u32) -> String {
+    let &[angle] = angles else {
+        return if short == 0 { "As the pictures are".into() } else { format!("{short} pixels on the shorter side") };
+    };
+    let [width, height] = sized(project, angle, short);
+    let (own_width, _) = project.film_size(angle);
+    let note = match short {
+        0 => ", as the pictures are",
+        _ if width > own_width => ", enlarged",
+        _ => "",
+    };
+    format!("{width} × {height}{note}")
+}
+
+/// What suits most: as the pictures are, but not too large for players, nor too small for where
+/// films of a shape are posted.
+fn default_size(project: &Project, angles: &[u64], gif: bool) -> u32 {
+    let sizes = || angles.iter().map(|a| project.film_size(*a));
+    let short = sizes().map(|(w, h)| w.min(h)).max().unwrap_or(1080);
+    let long = sizes().map(|(w, h)| w.max(h)).max().unwrap_or(1920);
+    match (gif, project.shape) {
+        (true, _) if short > 480 => 480,
+        (true, _) => 0,
+        (_, Some([w, h])) if w <= h && short < 1080 => 1080,
+        _ if long > 4096 => 2160,
+        _ => 0,
+    }
 }
 
 fn short(path: &std::path::Path) -> String {

@@ -41,6 +41,8 @@ enum Drag {
     Move { overlay: Overlay, from: Pt },
     Scale { overlay: Overlay, from: Pt },
     Rotate { overlay: Overlay, from: Pt },
+    /// Which part of the picture the film shows. With how it was, and the way there is to go.
+    Part { shape: [u32; 2], at: f32, from: Pt, room: Pt },
 }
 
 /// Between canvas units and the screen.
@@ -138,7 +140,11 @@ impl Canvas {
                 paint_guide(&painter, view, guide, time, engine.project.per_picture);
             }
         }
-        if !playing {
+        if let Some(at) = engine.timer_at.filter(|_| engine.slot() == Slot::Live) {
+            countdown(&painter, view.rect, at);
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+        if !playing && !engine.ui.simple && !engine.ui.big {
             self.paint_selection(&painter, view, engine);
             match engine.tool {
                 Tool::Pen => self.pen(ui, &painter, view, &response, engine, out),
@@ -392,7 +398,7 @@ impl Canvas {
                     let d = pointer - view.to_screen(overlay.center);
                     if d.x * d.y > 0.0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw }
                 }
-                Some(Drag::Rotate { .. }) => CursorIcon::Grab,
+                Some(Drag::Rotate { .. } | Drag::Part { .. }) => CursorIcon::Grab,
                 None => CursorIcon::Default,
             };
             ui.ctx().set_cursor_icon(cursor);
@@ -483,13 +489,20 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     let shows = |o: &&Overlay| {
         engine.selected == Selected::Overlay(o.id) || o.source_index(time, p.fps).is_some()
     };
-    let overlay = p.front_first().into_iter().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()))?;
-    Some(Drag::Move { overlay: overlay.clone(), from: here })
+    let overlay = p.front_first().into_iter().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()));
+    if let Some(overlay) = overlay {
+        return Some(Drag::Move { overlay: overlay.clone(), from: here });
+    }
+    let shape = p.shape?;
+    let ((w, h), (width, height)) = (p.film_size(p.view), p.size_of(p.view));
+    let room = pt((width - w) as f32 / height as f32, (height - h) as f32 / height as f32);
+    (room.len() > 0.01 && view.rect.contains(at)).then_some(Drag::Part { shape, at: p.shape_at, from: here, room })
 }
 
 impl Drag {
     fn item(&self) -> Selected {
         match self {
+            Drag::Part { .. } => Selected::None,
             Drag::Anchor { guide, .. } | Drag::Handle { guide, .. } | Drag::Guide { guide, .. } => {
                 Selected::Guide(guide.id)
             }
@@ -509,6 +522,13 @@ impl Drag {
 
     fn moved_to(&self, to: Pt, modifiers: Modifiers) -> Action {
         match self {
+            Drag::Part { shape, at, from, room } => {
+                let by = to - *from;
+                let moved = if room.x > room.y { by.x / room.x } else { by.y / room.y };
+                let to = (at + moved).clamp(0.0, 1.0);
+                // The middle is what most people want, so it holds on a little.
+                Action::SetShape { shape: Some(*shape), at: if (to - 0.5).abs() < 0.03 { 0.5 } else { to } }
+            }
             Drag::Anchor { guide, index } => {
                 let mut guide = guide.clone();
                 guide.anchors[*index].p = to;
@@ -633,6 +653,21 @@ fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Imag
         };
         paint_fitted(painter, &texture, rect, color.gamma_multiply(skin.opacity));
     }
+}
+
+/// The last seconds before the timer takes a picture, large enough to see from the set: not everyone
+/// can hear a click, and hands have to be out of the picture.
+fn countdown(painter: &Painter, rect: Rect, at: std::time::Instant) {
+    let left = at.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+    if left > 3.0 || left <= 0.0 {
+        return;
+    }
+    let size = rect.height() * 0.45;
+    let font = FontId::proportional(size);
+    let text = format!("{}", left.ceil());
+    let shade = Color32::from_black_alpha(150);
+    painter.circle_filled(rect.center(), size * 0.62, shade);
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, font, Color32::WHITE);
 }
 
 /// The part of the picture that the film shows.

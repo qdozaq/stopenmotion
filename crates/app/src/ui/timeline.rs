@@ -33,6 +33,8 @@ pub struct Timeline {
     /// Frame a context menu was opened on.
     menu: usize,
     clips: Clips,
+    /// The whole film is to be made to fit.
+    fit: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -48,10 +50,33 @@ enum Drag {
 }
 
 impl Timeline {
+    /// Makes the whole film fit, or as much of it as is still worth seeing.
+    pub fn fit(&mut self) {
+        self.fit = true;
+    }
+
     pub fn show(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
         let area = ui.max_rect();
+        // From the next pass on, when what was added is there.
+        let now = ui.ctx().cumulative_pass_nr();
+        let wanted = ui.data(|d| d.get_temp::<u64>(super::words::fit_wanted())).is_some_and(|since| since < now);
+        if wanted {
+            ui.data_mut(|d| d.remove::<u64>(super::words::fit_wanted()));
+        }
+        if std::mem::take(&mut self.fit) || wanted {
+            let slots = (engine.project.frames.len() + 1).max(1) as f32;
+            let zoom = ((area.width() - 24.0) / slots).clamp(12.0, 108.0);
+            // After adding something only ever smaller: whoever has zoomed out wants it so.
+            if !wanted || zoom < engine.ui.timeline_zoom {
+                out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
+            }
+        }
         let bar = Rect::from_min_size(area.min, vec2(area.width(), BAR));
-        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 0.0))), |ui| transport(ui, engine, out));
+        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 0.0))), |ui| {
+            if transport(ui, engine, out) {
+                self.fit = true;
+            }
+        });
         let strip = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
         ui.painter().rect_filled(strip, 0.0, theme::SUNKEN);
         ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| self.strip(ui, engine, images, out));
@@ -130,7 +155,7 @@ impl Timeline {
                         if let Some(texture) =
                             engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0).or_else(|| images.any(&p, 1.0)))
                         {
-                            paint_thumb(&painter, &texture, cell_rect);
+                            paint_film_thumb(&painter, &texture, cell_rect, project);
                         }
                         if let Some(words) = project.frames[i].words.as_ref().filter(|_| cell > 40.0) {
                             super::words::paint(&painter.with_clip_rect(cell_rect.intersect(ui.clip_rect())), images, words, cell_rect);
@@ -183,9 +208,11 @@ impl Timeline {
             let dragging = self.drag.is_some() || self.clips.dragging();
 
             // Keep the playhead in sight when it moves, but let the user scroll away from it.
-            let now = Some((engine.epoch, engine.pos, cell.to_bits()));
-            if self.shown != now && !dragging {
-                let zoomed = self.shown.is_some_and(|s| s.2 != cell.to_bits());
+            let now = Some((engine.epoch, engine.pos, cell.to_bits() ^ ui.pixels_per_point().to_bits()));
+            // Not from under the pointer while it plays: one could not hit a picture.
+            let aimed = engine.playing() && ui.rect_contains_pointer(ui.clip_rect());
+            if self.shown != now && !dragging && !aimed {
+                let zoomed = self.shown.is_some_and(|s| Some(s.2) != now.map(|n| n.2));
                 // With some of what is around it, on both sides.
                 let margin = (cell * if engine.playing() { 2.0 } else { 3.0 }).min(ui.clip_rect().width() * 0.3);
                 let around = Rect::from_x_y_ranges(x_of(engine.pos) - margin..=x_of(engine.pos) + cell + margin, cells.y_range());
@@ -457,6 +484,25 @@ impl Timeline {
     }
 }
 
+/// A picture as the film shows it.
+fn paint_film_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect, project: &stopenmotion_core::Project) {
+    let ((w, h), (width, height)) = (project.film_size(project.view), project.size_of(project.view));
+    if (w, h) == (width, height) {
+        return paint_thumb(painter, texture, rect);
+    }
+    // The part of the picture, and of that the middle where the cell is too narrow.
+    let part = vec2(w as f32 / width as f32, h as f32 / height as f32);
+    let from = (vec2(1.0, 1.0) - part) * project.shape_at;
+    let aspect = w as f32 / h as f32;
+    let (size, uv) = if rect.aspect_ratio() >= aspect {
+        (vec2(rect.height() * aspect, rect.height()), Rect::from_min_size(from.to_pos2(), part))
+    } else {
+        let shown = rect.aspect_ratio() / aspect;
+        (rect.size(), Rect::from_center_size(from.to_pos2() + part / 2.0, vec2(part.x * shown, part.y)))
+    };
+    painter.image(texture.id(), Rect::from_center_size(rect.center(), size), uv, Color32::WHITE);
+}
+
 /// Shows the middle of the picture where the cell is too narrow for all of it.
 pub fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect) {
     let part = rect.aspect_ratio() / texture.aspect_ratio();
@@ -488,7 +534,9 @@ fn paint_live(ui: &Ui, rect: Rect, radius: CornerRadius, engine: &Engine) {
     }
 }
 
-fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+/// Returns true when the whole film is to fit in the timeline.
+fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
+    let mut fit = false;
     let project = &engine.project;
     let n = project.frames.len();
     let area = ui.max_rect();
@@ -554,13 +602,20 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
 
     ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)), |ui| {
         let mut zoom = engine.ui.timeline_zoom;
-        ui.spacing_mut().slider_width = 90.0;
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let tip = "Shows the whole film in the timeline (W)";
+        if icon_button(ui, icon::ARROWS_OUT_LINE_HORIZONTAL, tip, false, !project.frames.is_empty()).clicked() {
+            fit = true;
+        }
+        ui.label(RichText::new(icon::IMAGE).size(19.0).color(WEAK));
+        ui.spacing_mut().slider_width = 80.0;
         let slider = egui::Slider::new(&mut zoom, 6.0..=240.0).logarithmic(true).show_value(false);
         let tip = "How wide each frame is in the timeline. Left fits more of the film, right shows each \
                    picture larger. This only changes the view, not the speed.";
         if ui.add(slider).on_hover_text(tip).accessible_name("Timeline zoom").changed() {
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
+        ui.label(RichText::new(icon::IMAGE).size(12.0).color(WEAK));
         ui.separator();
         let total = project.play_span().map_or(0, |(_, last)| last + 1).max(n);
         let seconds = |frames: usize| {
@@ -578,6 +633,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             }
         }
     });
+    fit
 }
 
 /// Whether playback is of everything in the timeline or only the pictures.

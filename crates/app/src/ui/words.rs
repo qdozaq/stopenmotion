@@ -12,6 +12,25 @@ use egui_phosphor::regular as icon;
 use stopenmotion_core::words::{Font, Place};
 use stopenmotion_core::{Overlay, Slot, Words};
 
+/// For labels in scripts that run from right to left: the letters come out right by themselves, but
+/// the words would stand in the wrong order.
+pub fn in_order(text: &str) -> String {
+    let leftward = |c: char| matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff);
+    if !text.chars().any(leftward) {
+        return text.to_owned();
+    }
+    let mut words: Vec<&str> = text.split(' ').collect();
+    words.reverse();
+    // Words of the other kind among them stay in their own order.
+    let mut i = 0;
+    while i < words.len() {
+        let run = words[i..].iter().take_while(|w| !w.chars().any(leftward)).count();
+        words[i..i + run].reverse();
+        i += run.max(1);
+    }
+    words.join(" ")
+}
+
 /// Few, and good on each other and on most pictures.
 const INKS: [([u8; 3], &str); 6] = [
     ([255, 255, 255], "White"),
@@ -50,17 +69,42 @@ fn focus_next() -> Id {
     Id::unique("focus the words")
 }
 
+/// Asks the timeline to show the whole film, as a title takes much of the room.
+pub fn fit_wanted() -> Id {
+    Id::unique("fit the timeline")
+}
+
+fn to_be_typed(ctx: &egui::Context) {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(focus_next(), now);
+        d.insert_temp(fit_wanted(), now);
+    });
+}
+
+fn first_title(engine: &Engine) -> Words {
+    let name = &engine.project.name;
+    let text = if name.starts_with("Untitled") { "My film".into() } else { name.clone() };
+    Words { text, card: Some(CARDS[0].0), ..Default::default() }
+}
+
+/// Goes to the title of the film, making one if there is none, to type in it.
+pub fn title(ctx: &egui::Context, engine: &Engine, out: &mut Actions) {
+    if engine.project.frames.first().is_some_and(|f| f.words.is_some()) {
+        out.push(Action::GotoFrame { frame: 0 });
+    } else {
+        out.push(Action::AddCard { at: Some(0), words: first_title(engine), frames: None });
+    }
+    out.push(Action::Ui { ui: crate::action::UiState { inspector: true, big: false, ..engine.ui.clone() } });
+    to_be_typed(ctx);
+}
+
 pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
     section(ui, "Text", |ui| {
         let add = ui.menu_button(egui::RichText::new(icon::PLUS).size(17.0), |ui| {
             let mut added = true;
-            let untitled = project.name.starts_with("Untitled");
-            let title = Words {
-                text: if untitled { "My film".into() } else { project.name.clone() },
-                card: Some(CARDS[0].0),
-                ..Default::default()
-            };
+            let title = first_title(engine);
             if ui.button("Title before the film").clicked() {
                 out.push(Action::AddCard { at: Some(0), words: title, frames: None });
             } else if ui.button("Credits after the film").clicked() {
@@ -77,8 +121,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
                 added = false;
             }
             if added {
-                let now = ui.ctx().cumulative_pass_nr();
-                ui.data_mut(|d| d.insert_temp(focus_next(), now));
+                to_be_typed(ui.ctx());
                 ui.close();
             }
         });
@@ -118,33 +161,89 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             }
         });
     }
-    for clip in project.front_first().into_iter().filter(|o| o.is_text()) {
-        let Some(words) = &clip.words else { continue };
-        any = true;
-        let chosen = engine.selected == Selected::Overlay(clip.id);
-        ui.push_id(clip.id, |ui| {
-            match line(ui, chosen, icon::CHAT_TEXT, words) {
-                Some(Line::Delete) => out.push(Action::DeleteOverlay { id: clip.id }),
-                Some(Line::Choose) => {
-                    let last = project.frames.len().saturating_sub(1);
-                    out.push(Action::GotoFrame { frame: (clip.start.max(0) as usize).min(last) });
-                    out.push(Action::Select { item: Selected::Overlay(clip.id) });
-                }
-                None => {}
-            }
-            if chosen {
-                let mut edited = words.clone();
-                fields(ui, &mut edited, false);
-                ui.weak("Drag it in the timeline to say when, and its ends to say for how long.");
-                if edited != *words {
-                    out.push(Action::PutOverlay { overlay: Overlay { words: Some(edited), ..clip.clone() } });
-                }
-            }
-        });
-    }
+    any |= over_pictures(ui, engine, out);
     if !any {
         ui.weak("Add a title, credits, or words over the pictures. They are part of the film.");
     }
+}
+
+/// The words over the pictures, in the order they come. Each is typed in place, as one goes through
+/// them one after the other; how they look is below, where it moves nothing.
+fn over_pictures(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
+    let project = &engine.project;
+    let mut clips: Vec<&Overlay> = project.overlays.iter().filter(|o| o.is_text()).collect();
+    clips.sort_by_key(|o| (o.start, o.row));
+    if clips.is_empty() {
+        return false;
+    }
+    ui.add_space(2.0);
+    ui.weak("Over the pictures");
+    for clip in &clips {
+        let Some(words) = &clip.words else { continue };
+        let chosen = engine.selected == Selected::Overlay(clip.id);
+        ui.push_id(clip.id, |ui| {
+            ui.horizontal(|ui| {
+                let mut text = words.text.clone();
+                let width = ui.available_width() - 74.0;
+                let time = clip.start.max(0) as f64 / project.fps;
+                let from = Button::new(egui::RichText::new(format!("{time:.1}")).size(11.5).color(if chosen { ACCENT } else { WEAK }))
+                    .frame(false)
+                    .min_size(vec2(26.0, 24.0));
+                let go = ui.add(from).on_hover_text("When it starts, in seconds. Click to go there.").clicked();
+                let rows = if words.text.contains('\n') { 2 } else { 1 };
+                let field = TextEdit::multiline(&mut text).desired_rows(rows).desired_width(width).char_limit(2000);
+                let field = if chosen { field.background_color(super::theme::RAISED) } else { field };
+                let shown = field.show(ui);
+                let r = shown.response.response.accessible_name(format!("Text: {}", words.title()));
+                focus(ui, &r, shown.state, &text, chosen);
+                if (r.gained_focus() || go) && !chosen {
+                    out.push(Action::Goto { pos: project.pos_at(clip.start.max(0)) as usize });
+                    out.push(Action::Select { item: Selected::Overlay(clip.id) });
+                }
+                if text != words.text {
+                    let words = Some(Words { text, ..words.clone() });
+                    out.push(Action::PutOverlay { overlay: Overlay { words, ..(*clip).clone() } });
+                }
+                if icon_button(ui, icon::TRASH, &format!("Delete “{}”", words.title()), false, true).clicked() {
+                    out.push(Action::DeleteOverlay { id: clip.id });
+                }
+            });
+        });
+    }
+    let chosen = clips.iter().find(|c| engine.selected == Selected::Overlay(c.id));
+    if let Some((clip, words)) = chosen.and_then(|c| Some((c, c.words.as_ref()?))) {
+        let mut edited = words.clone();
+        look(ui, &mut edited, false);
+        if edited != *words {
+            out.push(Action::PutOverlay { overlay: Overlay { words: Some(edited), ..(*clip).clone() } });
+        }
+        let alike = |w: &Words| Words { text: w.text.clone(), ..words.clone() };
+        let others: Vec<_> = clips.iter().filter(|c| c.words.as_ref().is_some_and(|w| alike(w) != *w)).collect();
+        if !others.is_empty() && ui.button("Make the others look like this").clicked() {
+            for other in others {
+                let words = other.words.as_ref().map(alike);
+                out.push(Action::PutOverlay { overlay: Overlay { words, ..(**other).clone() } });
+            }
+        }
+        ui.weak("Drag it in the timeline to say when, and its ends to say for how long.");
+    }
+    true
+}
+
+/// Puts the cursor in a field for words that were just added, with all of them selected.
+fn focus(ui: &Ui, r: &egui::Response, mut state: egui::text_edit::TextEditState, text: &str, chosen: bool) {
+    let now = ui.ctx().cumulative_pass_nr();
+    if !chosen || !ui.data(|d| d.get_temp::<u64>(focus_next()).is_some_and(|since| since < now)) {
+        return;
+    }
+    ui.data_mut(|d| d.remove::<u64>(focus_next()));
+    r.request_focus();
+    // With all there is to choose for them.
+    let room = r.rect.with_max_y(r.rect.bottom() + 170.0);
+    ui.scroll_to_rect_animation(room, None, egui::style::ScrollAnimation::none());
+    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), r.id);
 }
 
 enum Line {
@@ -156,7 +255,7 @@ enum Line {
 fn line(ui: &mut Ui, chosen: bool, symbol: &str, words: &Words) -> Option<Line> {
     ui.horizontal(|ui| {
         let width = ui.available_width() - 40.0;
-        let button = Button::selectable(chosen, format!("{symbol}  {}", words.title())).truncate().min_size(vec2(width, 26.0));
+        let button = Button::selectable(chosen, format!("{symbol}  {}", in_order(words.title()))).truncate().min_size(vec2(width, 26.0));
         let r = ui.add_sized([width, 26.0], button).accessible_name(format!("Text: {}", words.title()));
         let deleted = icon_button(ui, icon::TRASH, &format!("Delete “{}”", words.title()), false, true).clicked();
         deleted.then_some(Line::Delete).or((r.clicked() && !chosen).then_some(Line::Choose))
@@ -168,18 +267,12 @@ fn fields(ui: &mut Ui, words: &mut Words, card: bool) {
     let field = TextEdit::multiline(&mut words.text).desired_rows(2).desired_width(ui.available_width() - 4.0).char_limit(2000);
     let shown = field.font(egui::TextStyle::Heading).show(ui);
     let r = shown.response.response.accessible_name("The words");
-    let now = ui.ctx().cumulative_pass_nr();
-    if ui.data(|d| d.get_temp::<u64>(focus_next()).is_some_and(|since| since < now)) {
-        ui.data_mut(|d| d.remove::<u64>(focus_next()));
-        r.request_focus();
-        // With all there is to choose for them.
-        let room = r.rect.with_max_y(r.rect.bottom() + 170.0);
-        ui.scroll_to_rect_animation(room, None, egui::style::ScrollAnimation::none());
-        let mut state = shown.state;
-        let end = egui::text::CCursor::new(words.text.chars().count());
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
-        state.store(ui.ctx(), r.id);
-    }
+    focus(ui, &r, shown.state, &words.text, true);
+    look(ui, words, card);
+}
+
+/// How words look.
+fn look(ui: &mut Ui, words: &mut Words, card: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (font, name) in
@@ -250,3 +343,15 @@ fn colours(ui: &mut Ui, all: &[([u8; 3], &str)], what: &str, chosen: &mut [u8; 3
     changed
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_that_run_left_stand_in_their_order() {
+        assert_eq!(in_order("Theo's fox"), "Theo's fox");
+        assert_eq!(in_order("الثعلب والقمر"), "والقمر الثعلب");
+        assert_eq!(in_order("فيلم by Amina K"), "by Amina K فيلم");
+    }
+}

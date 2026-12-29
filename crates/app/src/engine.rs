@@ -10,7 +10,7 @@ use crate::action::{Action, Selected, Simulated, Tool, UiState};
 use crate::files;
 use crate::films::{self, Film};
 use crate::log::{EventLog, Level};
-use crate::settings::{Places, Settings};
+use crate::settings::{Places, Settings, Start};
 use crate::sim;
 use crate::sound::{self, Sound, Word};
 use serde_json::{Value, json};
@@ -280,6 +280,7 @@ impl Engine {
             tool: Tool::Select,
             ui: UiState {
                 inspector: settings.inspector,
+                simple: settings.simple,
                 timeline_zoom: settings.timeline_zoom,
                 ..Default::default()
             },
@@ -432,6 +433,11 @@ impl Engine {
     pub fn sound_cut_off(&self) -> f64 {
         let end = self.project.frames.len() as f64 / self.project.fps;
         self.heard().iter().filter(|h| h.start < end && h.end < 1e8).map(|h| h.end - end).fold(0.0, f64::max)
+    }
+    /// Whether a sound begins only after the last picture.
+    pub fn sound_unheard(&self) -> bool {
+        let end = self.project.frames.len() as f64 / self.project.fps;
+        self.heard().iter().any(|h| h.start >= end)
     }
     /// The picture that is being replaced, from the angle that is shown.
     pub fn old_picture(&self) -> Option<PathBuf> {
@@ -644,7 +650,11 @@ impl Engine {
                 }
                 self.go(self.project.pos_of(Slot::Frame(frame)));
             }
-            Action::GotoLive => self.go(self.project.live_at),
+            Action::GotoLive => {
+                // What was chosen before is not what one is here for, and Delete goes by it.
+                self.selected = Selected::None;
+                self.go(self.project.live_at);
+            }
             Action::Step { by } => self.go(self.pos.saturating_add_signed(by as isize)),
             Action::Play => return self.play(),
             Action::Stop => self.stop(),
@@ -665,6 +675,14 @@ impl Engine {
                     self.project.set_fps(fps);
                     self.go_on_from_here();
                 }
+            }
+            Action::HoldAll { frames } => {
+                self.edit("hold all");
+                self.end_retake();
+                self.project.hold_all(frames);
+                self.project.per_picture = frames;
+                self.project.sanitize();
+                self.go(self.project.live_at);
             }
             Action::SetPerPicture { frames } => {
                 self.project.per_picture = frames;
@@ -848,6 +866,7 @@ impl Engine {
                 words.sanitize();
                 words.card = None;
                 let last = self.project.frames.len().checked_sub(1).ok_or("Take a picture first")?;
+                let live = self.slot() == Slot::Live;
                 self.edit("new words");
                 // On the live view it is about the last pictures, which are what one just saw.
                 let two = (self.project.fps * 2.0).round() as usize;
@@ -855,9 +874,12 @@ impl Engine {
                     // After a title, rather than on it.
                     Slot::Frame(i) if self.project.frames[i].words.is_some() => (self.project.held(i).1 + 1).min(last),
                     Slot::Frame(i) => i,
-                    _ => (last + 1).saturating_sub(two),
+                    // On the live view it is about the whole film, without its titles.
+                    _ => self.project.frames.iter().position(|f| f.words.is_none()).unwrap_or(0),
                 };
-                let (start, frames) = (start.unwrap_or(here), frames.unwrap_or(two));
+                let all = self.project.frames.iter().rposition(|f| f.words.is_none()).map_or(two, |end| (end + 1).saturating_sub(here));
+                let start = start.unwrap_or(here);
+                let frames = frames.unwrap_or(if live { all } else { two.min(last + 1 - start.min(last)) }).max(1);
                 let id = self.project.add_words(words, start as i64, frames as i64);
                 if start <= last {
                     self.go(self.project.pos_of(Slot::Frame(start)));
@@ -936,7 +958,13 @@ impl Engine {
                 self.changed();
             }
             Action::ImportOverlay { source, sound, words, start, duration, at } => {
-                let at = at.unwrap_or_else(|| self.project.time_of(self.slot()));
+                let at = at.unwrap_or_else(|| {
+                    let live = self.slot() == Slot::Live;
+                    // Behind the last picture is seldom where the first sound belongs.
+                    let first = !self.project.overlays.iter().any(|o| o.is_sound());
+                    let sound = sound || files::is_sound(Path::new(&source));
+                    if live && first && sound { 0 } else { self.project.time_of(self.slot()) }
+                });
                 return self.import_overlay(source, sound, words, Trim { start, duration }, at);
             }
             Action::FindWords { id } => {
@@ -1030,6 +1058,10 @@ impl Engine {
                 }
             }
 
+            Action::SetStart { like_this } => {
+                self.settings.start = like_this.then(|| Start::like(&self.project));
+                self.settings_dirty = Some(Instant::now());
+            }
             Action::ListFilms => {
                 // With what was just done to this one.
                 let _ = self.save_now();
@@ -1062,7 +1094,7 @@ impl Engine {
                 self.films.retain(|f| f.path != path);
                 self.notify(Level::Info, "project", "film trashed", format!("{} is in the Trash", folder_name(&path)), None);
             }
-            Action::NewProject { path, name } => {
+            Action::NewProject { path, name, alike } => {
                 let path = path.map(|p| files::expand(&p));
                 if let Some(path) = path.as_ref().filter(|p| !is_vacant(p)) {
                     return Err(format!("{} already exists", path.display()));
@@ -1072,8 +1104,12 @@ impl Engine {
                 let wanted = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or("Untitled".into());
                 let dir = path.unwrap_or_else(|| files::free_path(&self.places.projects, &wanted));
                 let name = named(&wanted, &dir);
-                let fps = self.project.fps;
-                self.enter_project(dir, Project { name, fps, per_picture: self.project.per_picture, onion: self.project.onion, ..Default::default() }, None);
+                let film = match &self.settings.start {
+                    _ if alike => Start::like(&self.project).film(name),
+                    Some(start) => start.film(name),
+                    None => Project { name, ..Default::default() },
+                };
+                self.enter_project(dir, film, None);
             }
             Action::OpenProject { path } => {
                 let path = files::expand(&path);
@@ -1152,7 +1188,7 @@ impl Engine {
 
             Action::SetCaptureKey { key } => {
                 let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
-                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Z", "K", "U", "X", "Comma", "Period", "OpenBracket", "CloseBracket", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
+                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Z", "W", "Y", "K", "U", "X", "Comma", "Period", "OpenBracket", "CloseBracket", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
                     .contains(&known.name())
                     || known.name().starts_with("Arrow")
                 {
@@ -1170,6 +1206,7 @@ impl Engine {
             }
             Action::Ui { ui } => {
                 self.settings.inspector = ui.inspector;
+                self.settings.simple = ui.simple;
                 self.settings.timeline_zoom = ui.timeline_zoom.clamp(6.0, 240.0);
                 self.settings_dirty = Some(Instant::now());
                 self.ui = UiState { timeline_zoom: self.settings.timeline_zoom, ..ui };
@@ -1224,6 +1261,7 @@ impl Engine {
             self.stepped = Some(self.project.time_of(self.project.slot(pos)));
         }
         self.pos = pos;
+        self.deed = None;
         self.picked = match self.slot() {
             Slot::Frame(i) => Some(self.project.held(i)),
             Slot::Live | Slot::Empty(_) => None,
@@ -1320,6 +1358,12 @@ impl Engine {
         let last = self.edits;
         self.notices.retain(|n| n.undo.is_none_or(|edit| edit == last));
         // Whoever exports a long film is elsewhere when it is done, and wants to know where it is.
+        // The last one is enough, and not for ever: a new picture means that one has gone on.
+        if let Some(newest) = self.notices.iter().filter(|n| n.path.is_some()).map(|n| n.id).max() {
+            let gone_on = self.taken_at;
+            let several = !self.project.angles.is_empty();
+            self.notices.retain(|n| n.path.is_none() || (several || n.id == newest) && gone_on.is_none_or(|at| at < n.at));
+        }
         let stays = |n: &Notice| match (n.level, &n.path, n.undo) {
             (_, Some(_), _) => 3600,
             (Level::Info, None, None) if !n.long => 4,
@@ -1445,6 +1489,7 @@ impl Engine {
                 }
             }
             Done::Words { dir, words } => {
+                let silent = words.words.is_empty();
                 let text = match words.words.len() {
                     0 => "No words were found in the sound".to_owned(),
                     n => format!("Found {}", count(n, "word", "words")),
@@ -1453,7 +1498,10 @@ impl Engine {
                     let (samples, peaks) = (sound.samples.clone(), sound.peaks.clone());
                     *sound = Arc::new(Sound { samples, peaks, words: Some(Arc::new(words)) });
                 }
-                self.notify(Level::Info, "job", "words found", text, None);
+                // Music has none, which is no news.
+                if !silent {
+                    self.notify(Level::Info, "job", "words found", text, None);
+                }
             }
         }
     }

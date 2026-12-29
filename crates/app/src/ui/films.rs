@@ -9,13 +9,37 @@ use crate::engine::{Engine, count};
 use crate::films::{Film, ago};
 use crate::images::{Images, Size};
 use eframe::egui::{
-    Align, Align2, Button, Color32, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, Role, vec2,
+    Align, Align2, Button, Color32, FontId, Id, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, Role, vec2,
 };
 use egui_phosphor::regular as icon;
 
 const CARD: f32 = 196.0;
 const PICTURE: f32 = 110.0;
 const TEXT: f32 = 46.0;
+
+/// Where it is kept which film is about to go to the Trash.
+pub fn to_trash() -> Id {
+    Id::unique("to the trash")
+}
+
+/// Asks before a film goes: it may be someone else's.
+fn ask(ui: &mut Ui, film: &Film, out: &mut Actions) {
+    ui.heading(format!("Move “{}” to the Trash?", film.name));
+    ui.add_space(6.0);
+    let texture = count(film.pictures, "picture", "pictures");
+    ui.label(format!("It has {texture} and was last changed {}. You can put it back from the Trash in the Finder.", ago(film.changed)));
+    let answer = button_row(ui, |ui| {
+        let keep = primary_button(ui, "Keep it", true).clicked();
+        let go = ui.add(Button::new("Move to the Trash").min_size(vec2(0.0, 28.0))).clicked();
+        if go { Some(true) } else { keep.then_some(false) }
+    });
+    if let Some(go) = answer {
+        if go {
+            out.push(Action::TrashFilm { path: film.path.clone() });
+        }
+        ui.data_mut(|d| d.remove::<std::path::PathBuf>(to_trash()));
+    }
+}
 
 /// What the shelf wants that is not an action.
 pub enum Wish {
@@ -27,6 +51,11 @@ pub enum Wish {
 
 pub fn show(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) -> Option<Wish> {
     let mut wish = None;
+    let asked = ui.data(|d| d.get_temp::<std::path::PathBuf>(to_trash()));
+    if let Some(film) = asked.and_then(|path| engine.films.iter().find(|f| f.path == path)) {
+        ask(ui, film, out);
+        return None;
+    }
     ui.heading("Your films");
     ui.add_space(8.0);
     let height = (ui.ctx().content_rect().height() - 190.0).clamp(220.0, 560.0);
@@ -89,7 +118,7 @@ fn card(ui: &mut Ui, film: &Film, open: bool, engine: &Engine, images: &mut Imag
     {
         let ui = &mut ui.new_child(place(below.with_max_x(below.right() - 30.0)));
         ui.spacing_mut().item_spacing.y = 1.0;
-        ui.add(Label::new(RichText::new(&film.name).size(15.0)).truncate());
+        ui.add(Label::new(RichText::new(super::words::in_order(&film.name)).size(15.0)).truncate());
         let about = if open { "open now".to_owned() } else { ago(film.changed) };
         ui.add(Label::new(RichText::new(format!("{}, {about}", count(film.pictures, "picture", "pictures"))).color(WEAK)).truncate());
     }
@@ -100,9 +129,9 @@ fn card(ui: &mut Ui, film: &Film, open: bool, engine: &Engine, images: &mut Imag
             if ui.button("Show the folder").clicked() {
                 reveal(&film.path);
             }
-            let trash = ui.add_enabled(!open, Button::new(format!("{}  Move to the Trash", icon::TRASH)));
+            let trash = ui.add_enabled(!open, Button::new(format!("{}  Move to the Trash…", icon::TRASH)));
             if trash.on_disabled_hover_text("Open another film first").clicked() {
-                out.push(Action::TrashFilm { path: film.path.clone() });
+                ui.data_mut(|d| d.insert_temp(to_trash(), film.path.clone()));
             }
         });
         menu.response.accessible_name(format!("More about {}", film.name));

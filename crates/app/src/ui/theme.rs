@@ -25,6 +25,21 @@ pub fn apply(ctx: &egui::Context) {
         fonts.font_data.insert("system".into(), FontData::from_owned(bytes).into());
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "system".into());
     }
+    // For names and titles in other scripts: those that the fonts above lack, in this order.
+    for (name, file, index) in [
+        ("arabic", "SFArabic.ttf", 0),
+        ("hebrew", "SFHebrew.ttf", 0),
+        ("korean", "AppleSDGothicNeo.ttc", 0),
+        ("chinese", "Hiragino Sans GB.ttc", 0),
+        ("hindi", "Kohinoor.ttc", 0),
+        ("thai", "ThonburiUI.ttc", 0),
+    ] {
+        if let Ok(bytes) = std::fs::read(std::path::Path::new("/System/Library/Fonts").join(file)) {
+            let data = FontData { index, ..FontData::from_owned(bytes) };
+            fonts.font_data.insert(name.into(), data.into());
+            fonts.families.entry(FontFamily::Proportional).or_default().push(name.into());
+        }
+    }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);

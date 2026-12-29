@@ -34,11 +34,11 @@ fn read(path: &Path) -> Option<Film> {
     let project: Project = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
     let pictures = project.picture_count();
     // From the middle, where something is going on; the first ones are often of an empty set.
-    let middle = project.frames.len() / 2;
-    let film = project.film_at(middle, 0);
+    let filmed: Vec<usize> = (0..project.frames.len()).filter(|i| project.frames[*i].words.is_none()).collect();
+    let film = filmed.get(filmed.len() / 2).and_then(|middle| project.film_at(*middle, 0));
     let cover = film.filter(|f| store::is_plain(f)).map(|f| store::frames_dir(path).join(f));
     let seconds = if project.fps > 0.0 { project.frames.len() as f64 / project.fps } else { 0.0 };
-    Some(Film { path: path.to_owned(), name: project.name, pictures, seconds, cover, changed })
+    Some(Film { path: path.to_owned(), name: project.shown_name().to_owned(), pictures, seconds, cover, changed })
 }
 
 /// Such as "3 days ago".

@@ -8,7 +8,7 @@ use eframe::egui::{Grid, RichText, ScrollArea, Ui, vec2};
 /// Returns true to close.
 pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
     ui.heading("Keys");
-    ui.weak("Each works by itself, without holding another one.");
+    ui.weak("Nearly all work by themselves, without holding another one.");
     ui.add_space(6.0);
     let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
     let capture = engine.settings.capture_key.as_str();
@@ -16,7 +16,7 @@ pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
     let left: [(&str, Vec<(String, &str)>); 3] = [
         ("Taking pictures", vec![
             (capture.into(), "Take a picture"),
-            ("Enter".into(), "Play the last second"),
+            (engine.settings.last_second_key().into(), "Play the last second"),
             ("F".into(), "Hold: the last picture. Tap: blink"),
             ("Delete".into(), "Delete the last picture"),
             ("+  −".into(), "Hold it longer, shorter"),
@@ -24,6 +24,7 @@ pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
         ]),
         ("What you see", vec![
             ("Z".into(), "Big view"),
+            ("W".into(), "The whole film in the timeline"),
             ("S  D".into(), "Onion skin, grid"),
             ("G  R".into(), "Motion paths, references"),
             ("E  A".into(), "Even brightness, what plays"),
@@ -34,8 +35,9 @@ pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
             ("B  V".into(), "Draw a path, select"),
             ("C".into(), "Cut a clip"),
             ("K".into(), "This page"),
-            (with("N  O"), "New film, your films"),
-            (with("Z  D"), "Undo, duplicate"),
+            (with("N"), "New film"),
+            (with("O"), "Your films"),
+            (with("D"), "Duplicate"),
         ]),
     ];
     let right: [(&str, Vec<(String, &str)>); 2] = [
@@ -51,14 +53,16 @@ pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
         ("The film", vec![
             ("P".into(), "Play or stop"),
             ("←  →".into(), "One frame back, on"),
+            ("Shift ←  →".into(), "Ten frames back, on"),
             ("Home  End".into(), "To the start, the end"),
             ("[  ]".into(), "Slower, faster"),
             ("I  O".into(), "Play only from here, to here"),
+            ("Y".into(), "Title"),
             ("X".into(), "Export"),
         ]),
     ];
     let most = ui.ctx().content_rect().height() - 190.0;
-    ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+    ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]).show(ui, |ui| {
         ui.columns(2, |columns| {
             group(&mut columns[0], &left);
             group(&mut columns[1], &right);
