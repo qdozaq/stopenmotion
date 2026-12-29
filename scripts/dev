@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Runs the app, and builds and reopens it whenever its source changes.
+
+  scripts/dev            works on copies of your projects, made the first time
+  scripts/dev --real     works on your real projects and settings
+
+Other options go to the app, such as --camera sim.
+
+It reopens at the same project, frame, layer and window place. While you capture, record, export, type
+or drag it waits. When a build fails, the app that runs stays. Ctrl-C or closing the window ends it.
+Undo does not go back past a restart.
+"""
+import json, os, re, shutil, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOME = Path.home()
+MAC = sys.platform == "darwin"
+DATA = HOME / ("Library/Application Support" if MAC else ".local/share")
+REAL = {"data": DATA / "stopenmotion", "projects": HOME / ("Movies" if MAC else "Videos") / "stopenmotion"}
+COPIES = DATA / "stopenmotion-dev"
+BUILT = ROOT / "target/debug/stopenmotion"
+RUNS = ROOT / "target/dev/stopenmotion"
+SOURCE = {".rs", ".toml", ".html", ".js", ".css", ".ttf", ".png", ".svg"}
+
+
+def say(text):
+    print(f"\033[1m{time.strftime('%H:%M:%S')}  {text}\033[0m", flush=True)
+
+
+def source():
+    """What the app is made of, with when each file last changed."""
+    files = [ROOT / "Cargo.toml", ROOT / "Cargo.lock"]
+    for folder, folders, names in os.walk(ROOT / "crates"):
+        folders[:] = [f for f in folders if f not in ("target", "tests", "examples")]
+        files += [Path(folder) / n for n in names if Path(n).suffix in SOURCE]
+    found = {}
+    for file in files:
+        try:
+            found[file] = file.stat().st_mtime_ns
+        except FileNotFoundError:
+            pass
+    return found
+
+
+def build():
+    began = time.time()
+    say("Building…")
+    if subprocess.run(["cargo", "build", "-q", "-p", "stopenmotion"], cwd=ROOT).returncode:
+        say("The build failed. Waiting for the next change.")
+        return False
+    say(f"Built in {time.time() - began:.0f} s")
+    return True
+
+
+def copy_projects():
+    """Copies take no room on macOS until they are changed."""
+    if COPIES.exists():
+        return
+    say(f"Copying your projects to {COPIES}")
+    new = COPIES.with_name(COPIES.name + ".part")
+    shutil.rmtree(new, ignore_errors=True)
+    (new / "data").mkdir(parents=True)
+    if REAL["projects"].exists():
+        how = ["/bin/cp", "-cR"] if MAC else ["cp", "-R", "--reflink=auto"]
+        subprocess.run([*how, str(REAL["projects"]), str(new / "projects")], check=True)
+    settings = REAL["data"] / "settings.json"
+    if settings.exists():
+        kept = json.loads(settings.read_text())
+        # To the copies, never to the real ones.
+        inside = [Path(p) for p in kept.get("recent", []) if Path(p).parent == REAL["projects"]]
+        kept["recent"] = [str(COPIES / "projects" / p.name) for p in inside]
+        file = new / "data/settings.json"
+        file.touch(0o600)
+        file.write_text(json.dumps(kept))
+    new.rename(COPIES)
+
+
+class App:
+    def __init__(self, extra):
+        self.extra, self.process, self.address = extra, None, None
+
+    def ask(self, path, body=None, timeout=5):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.address + path, data=data)
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return json.loads(answer.read())
+
+    def state(self):
+        try:
+            return self.ask("/state")
+        except (OSError, ValueError):
+            return None
+
+    def start(self, was=None):
+        # Not the file cargo writes to, which may be replaced while it runs.
+        RUNS.parent.mkdir(parents=True, exist_ok=True)
+        new = RUNS.with_suffix(".new")
+        shutil.copy2(BUILT, new)
+        new.replace(RUNS)
+        args = [str(RUNS), "--control", "0", *self.extra]
+        if was:
+            window = was["window"]
+            if window["at"] and window["size"]:
+                args += ["--at", "{:.0f},{:.0f}".format(*window["at"]), "--size", "{:.0f}x{:.0f}".format(*window["size"])]
+            if not window["focused"]:
+                args.append("--background")
+            if (Path(was["dir"]) / "project.json").exists():
+                args.append(was["dir"])
+        # In a group of its own, or Ctrl-C would end it before it has saved.
+        self.process = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        for line in self.process.stdout:
+            if found := re.search(r"http://\S+", line):
+                self.address = found.group()
+                break
+        else:
+            return
+        if was:
+            back = [{"type": "ui", "ui": was["ui"]}, {"type": "goto", "pos": was["playhead"]["pos"]}]
+            if was["selected"] != "none":
+                back.append({"type": "select", "item": was["selected"]})
+            for action in back:
+                try:
+                    self.ask("/action?wait=0", action, 20)
+                except OSError:
+                    pass  # Something that the new build no longer has.
+
+    def busy(self, state):
+        """Why it cannot be closed now, if there is a reason."""
+        checks = {
+            "capturing": state["captures_pending"] or state["timer"] is not None or state["retaking"],
+            "recording": state["recording"],
+            "working": state["jobs"],
+            "playing": state["playing"],
+            "in a dialog": state["ui"]["dialog"],
+            "drawing a path": state["tool"] == "pen",
+            "editing": state["window"]["in_use"],
+        }
+        return next((why for why, true in checks.items() if true), None)
+
+    def running(self):
+        return self.process is not None and self.process.poll() is None
+
+    def quit(self):
+        """Lets it save. Whether it is gone."""
+        if not self.running():
+            return True
+        try:
+            self.ask("/quit", {})
+        except OSError:
+            self.process.terminate()
+        try:
+            self.process.wait(20)
+        except subprocess.TimeoutExpired:
+            say("The app does not close. Close it yourself; the new one starts then.")
+            self.process.wait()
+        return True
+
+
+def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        return print(__doc__)
+    extra = [a for a in sys.argv[1:] if a != "--real"]
+    real = "--real" in sys.argv
+    built = source()
+    while not build():
+        while source() == built:
+            time.sleep(0.4)
+        built = source()
+    if not real:
+        copy_projects()
+    app = App(extra + ([] if real else ["--data-dir", str(COPIES)]))
+    waiting = said = None
+    try:
+        app.start()
+        say("Watching for changes")
+        while True:
+            time.sleep(0.4)
+            if app.process.poll() == 0:
+                return say("The app was closed")
+            if app.process.returncode is not None and app.address:
+                say(f"The app crashed ({app.process.returncode}). It starts again after the next change.")
+                app.address = None
+            now = source()
+            if now != built:
+                # Until nothing has changed for a moment: edits come in groups.
+                time.sleep(0.8)
+                if source() != now:
+                    continue
+                built = now
+                before = BUILT.stat().st_mtime_ns
+                waiting = (build() and BUILT.stat().st_mtime_ns != before) or waiting
+                continue
+            if not waiting:
+                continue
+            was = app.state() if app.running() else None
+            if app.running():
+                why = "not answering" if was is None else app.busy(was)
+                if why:
+                    if why != said:
+                        say(f"The new build is ready. Waiting: {why}")
+                    said = why
+                    continue
+            app.quit()
+            app.start(was)
+            waiting = said = None
+            say("Reopened with the new build")
+    except KeyboardInterrupt:
+        print()
+        app.quit()
+
+
+main()

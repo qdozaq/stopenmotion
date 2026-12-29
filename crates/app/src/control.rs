@@ -119,6 +119,21 @@ pub struct Control {
     settled: u32,
 }
 
+/// Where the window is, in points of the screen, and whether someone is in the middle of something.
+fn window(ctx: &egui::Context) -> Value {
+    let zoom = ctx.zoom_factor();
+    let typing = ctx.text_edit_focused();
+    ctx.input(|i| {
+        let window = i.viewport();
+        json!({
+            "at": window.outer_rect.map(|r| [r.min.x * zoom, r.min.y * zoom]),
+            "size": window.inner_rect.map(|r| [r.width() * zoom, r.height() * zoom]),
+            "focused": window.focused,
+            "in_use": typing || i.pointer.any_down(),
+        })
+    })
+}
+
 impl Control {
     pub fn start(port: u16, ctx: &egui::Context) -> Result<(Control, SocketAddr), String> {
         let server = Server::http((Ipv4Addr::LOCALHOST, port))
@@ -157,7 +172,9 @@ impl Control {
             let id = self.requests;
             match ask {
                 Ask::State => {
-                    let _ = reply.send(Reply::Json(200, engine.state()));
+                    let mut state = engine.state();
+                    state["window"] = window(ctx);
+                    let _ = reply.send(Reply::Json(200, state));
                     continue;
                 }
                 Ask::Events(since) => {

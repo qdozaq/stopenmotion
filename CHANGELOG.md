@@ -6,6 +6,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **`scripts/dev`** runs a development version that reopens where you were a few seconds after each change to the source.
 - **Reference layers.** Video, images, audio and motion paths are layers in the timeline, as in After Effects. "Add layer" adds one; drag its head to arrange it, the top one is in front. `⌘]` and `⌘[` move the selected one.
 - **Motion paths are clips in the timeline** that show their easing. Drag one to change when it starts, or an end to change how many frames the move takes. A path that is not about the current frame is fainter.
 - **Drag the upper edge of the timeline** to make room for more layers. They scroll when there are more than fit.

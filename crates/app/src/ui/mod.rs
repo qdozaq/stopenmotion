@@ -170,7 +170,9 @@ impl App {
             let _ = self.engine.dispatch(action);
             ctx.request_repaint();
         }
-        let title = format!("{} — stopenmotion", self.engine.project.name);
+        // The one from scripts/dev is easily taken for the real one.
+        let app = if cfg!(debug_assertions) { "stopenmotion dev" } else { "stopenmotion" };
+        let title = format!("{} — {app}", self.engine.project.name);
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;

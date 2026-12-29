@@ -96,6 +96,16 @@ The selected layer, onion skinning, the shot and its markers. Every section coll
 - Drop files on the window: images become frames; video and audio become layers.
 - **Kiosk mode**, in Settings: viewer and four large buttons, for workshops.
 
+## Work on it
+
+```sh
+scripts/dev
+```
+
+runs the app, and builds and reopens it a few seconds after its source changes: at the same project, frame, layer and window place. It waits while you capture, record, export, type or drag, and when a build fails, the app that runs stays. Undo does not go back past a restart.
+
+It works on copies of your projects in `~/Library/Application Support/stopenmotion-dev`, made the first time; delete that folder to get new ones. `scripts/dev --real` works on the real ones. Started this way the app asks for the camera in the name of your terminal.
+
 ## Test it, or let an agent drive it
 
 The app can run without a window, with a simulated camera, controlled over HTTP on your own computer:

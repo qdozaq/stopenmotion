@@ -18,6 +18,8 @@ Usage: stopenmotion [OPTIONS] [PROJECT FOLDER]
   --headless         run without a window (needs --control); uses the simulated camera and
                      a temporary data folder unless told otherwise
   --size WxH         window size in points (default 1440x900)
+  --at X,Y           where on the screen the window goes, in points
+  --background       do not come to the front (macOS)
   --scale N          pixels per point in --headless (default 1)
   -h, --help
   -V, --version
@@ -30,6 +32,8 @@ struct Args {
     data_dir: Option<PathBuf>,
     control: Option<u16>,
     headless: bool,
+    at: Option<[f32; 2]>,
+    background: bool,
     config: headless::Config,
 }
 
@@ -51,6 +55,13 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, String>
                 let side = |s: &str| s.parse::<f32>().ok().filter(|v| (200.0..=8000.0).contains(v));
                 out.config.size = side(w).zip(side(h)).map(<[f32; 2]>::from).ok_or("--size looks like 1440x900")?;
             }
+            "--at" => {
+                let text = text()?;
+                let side = |s: &str| s.trim().parse::<f32>().ok().filter(|v| v.abs() < 100_000.0);
+                let at = text.split_once(',').and_then(|(x, y)| Some([side(x)?, side(y)?]));
+                out.at = Some(at.ok_or("--at looks like 100,60")?);
+            }
+            "--background" => out.background = true,
             "--scale" => {
                 let scale = text()?.parse().ok().filter(|v| (0.5..=4.0).contains(v));
                 out.config.scale = scale.ok_or("--scale needs a number from 0.5 to 4")?;
@@ -113,12 +124,25 @@ fn run(args: Args) -> Result<(), String> {
         return Ok(());
     }
 
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(args.config.size)
         .with_min_inner_size([900.0, 560.0])
         .with_title("stopenmotion")
         .with_drag_and_drop(true);
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    if let Some(at) = args.at {
+        viewport = viewport.with_position(at);
+    }
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    if args.background {
+        options.viewport = options.viewport.with_active(false);
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            options.event_loop_builder = Some(Box::new(|builder| {
+                builder.with_activate_ignoring_other_apps(false);
+            }));
+        }
+    }
     eframe::run_native("stopenmotion", options, Box::new(|cc| Ok(Box::new(start(&cc.egui_ctx)?))))
         .map_err(|e| e.to_string())
 }
