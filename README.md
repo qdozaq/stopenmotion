@@ -93,7 +93,8 @@ Viewer, timeline, layer, onion skinning, shot, markers and angles are panels, ar
 - **Move:** drag a panel by its tab or title, or a whole group by the bar at its top. The place under the pointer lights up: a line shows the seam it goes into, and a tint how much room it gets. That can be a side of another panel, among its tabs, between two panels of a stack, or, at the edge of the window, along all of that side. Esc cancels. Right-click a tab, title or bar for the same without dragging.
 - **Pop out:** drop it outside the window, or anywhere with ⌘ held down. It gets a window of its own, also on another screen. Closing that window puts the panel back.
 - **Resize:** drag the line between two panels. All panels adapt: at the bottom their rows stand in columns, in a narrow place labels go above the fields and buttons shrink.
-- **Stacks and tabs:** panels in a stack collapse from their titles. A group can be shown either way.
+- **Collapse:** double-click a tab or the bar of a group, or use the double arrow at its right. Only the titles stay: as a bar, or at the side as a narrow strip. The panels around it take the room. A click on a title opens the group again, as large as it was. A window of its own shrinks to its titles.
+- **Stacks and tabs:** single panels in a stack collapse from their titles. A group can be shown either way.
 - **Layout** at the top right saves the arrangement under a name, switches between saved ones, and opens closed panels. The button beside it hides all but the viewer and the timeline.
 
 ### Projects

@@ -115,7 +115,13 @@ pub struct Group {
     /// All of them one below the other, instead of behind each other.
     #[serde(default)]
     pub stacked: bool,
+    /// Only the titles are shown, and what is around it takes the room.
+    #[serde(default)]
+    pub collapsed: bool,
 }
+
+/// Height of a bar with titles, and width of an upright one.
+pub const BAR: f32 = 26.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Part {
@@ -163,7 +169,7 @@ pub struct Layout {
 }
 
 fn group(panels: &[Pane], stacked: bool) -> Node {
-    Node::Group(Group { panels: panels.to_vec(), front: None, stacked })
+    Node::Group(Group { panels: panels.to_vec(), front: None, stacked, collapsed: false })
 }
 
 impl Default for Panels {
@@ -186,6 +192,22 @@ impl Node {
 
     pub fn has(&self, among: &BTreeSet<Pane>) -> bool {
         self.panels().iter().any(|p| among.contains(p))
+    }
+
+    /// Whether nothing but titles is left of it.
+    pub fn is_collapsed(&self, shown: &BTreeSet<Pane>) -> bool {
+        match self {
+            Node::Group(g) => g.collapsed,
+            Node::Row(parts) | Node::Column(parts) => parts.iter().filter(|p| p.node.has(shown)).all(|p| p.node.is_collapsed(shown)),
+        }
+    }
+
+    /// The groups in it that have something to show, in order.
+    pub fn groups(&self, shown: &BTreeSet<Pane>) -> Vec<&Group> {
+        match self {
+            Node::Group(g) => Some(g).filter(|g| g.panels.iter().any(|p| shown.contains(p))).into_iter().collect(),
+            Node::Row(parts) | Node::Column(parts) => parts.iter().flat_map(|p| p.node.groups(shown)).collect(),
+        }
     }
 
     pub fn group_of(&self, pane: Pane) -> Option<&Group> {
@@ -306,7 +328,8 @@ impl Node {
             && let Some(i) = parts.iter().position(|p| matches!(&p.node, Node::Group(g) if g.panels.contains(&anchor)))
         {
             // Where something large is in the row, that gives the room. Else the two share it.
-            if !parts.iter().any(|p| p.node.fills()) {
+            let slim = matches!(&parts[i].node, Node::Group(g) if g.collapsed);
+            if !slim && !parts.iter().any(|p| p.node.fills()) {
                 parts[i].size = size;
             }
             parts.insert(if side.first() { i } else { i + 1 }, Part { size, node: new });
@@ -326,24 +349,30 @@ impl Node {
 
     /// The least width and height in which everything of it that is shown can be used.
     pub fn least(&self, shown: &BTreeSet<Pane>) -> [f32; 2] {
+        // What is collapsed is a strip across its row or column, whatever is in it.
+        let of = |part: &Part, across: [f32; 2]| if part.node.has(shown) && part.node.is_collapsed(shown) { across } else { part.node.least(shown) };
         match self {
+            Node::Group(g) if g.collapsed => [120.0, BAR],
             Node::Group(g) => g.panels.iter().filter(|p| shown.contains(p)).map(|p| p.least()).fold([0.0, 0.0], |a, b| [a[0].max(b[0]), a[1].max(b[1])]),
-            Node::Row(parts) => parts.iter().map(|p| p.node.least(shown)).fold([0.0, 0.0], |a, b| [a[0] + b[0], a[1].max(b[1])]),
-            Node::Column(parts) => parts.iter().map(|p| p.node.least(shown)).fold([0.0, 0.0], |a, b| [a[0].max(b[0]), a[1] + b[1]]),
+            Node::Row(parts) => parts.iter().map(|p| of(p, [BAR, 60.0])).fold([0.0, 0.0], |a, b| [a[0] + b[0], a[1].max(b[1])]),
+            Node::Column(parts) => parts.iter().map(|p| of(p, [120.0, BAR])).fold([0.0, 0.0], |a, b| [a[0].max(b[0]), a[1] + b[1]]),
         }
     }
 }
 
-/// Which of these parts takes what the others leave: the one with the viewer, or the timeline, or the last.
-fn flexible(parts: &[&Part], shown: &BTreeSet<Pane>) -> usize {
-    let with = |pane: Pane| parts.iter().position(|p| shown.contains(&pane) && p.node.group_of(pane).is_some());
-    with(Pane::Viewer).or_else(|| with(Pane::Timeline)).unwrap_or(parts.len().saturating_sub(1))
+/// Which of these parts takes what the others leave: the one with the viewer, or the timeline, or the last. Not
+/// one that is collapsed, unless all are.
+fn flexible(parts: &[&Part], collapsed: &[bool], shown: &BTreeSet<Pane>) -> usize {
+    let open = || (0..parts.len()).filter(|i| !collapsed[*i]);
+    let with = |pane: Pane| open().find(|i| shown.contains(&pane) && parts[*i].node.group_of(pane).is_some());
+    with(Pane::Viewer).or_else(|| with(Pane::Timeline)).or_else(|| open().last()).unwrap_or(parts.len().saturating_sub(1))
 }
 
 /// How a row or column divides its length among the parts that have something to show.
 pub struct Split {
     /// Their numbers.
     pub here: Vec<usize>,
+    pub collapsed: Vec<bool>,
     /// What each wants, and the least it can be.
     pub wanted: Vec<(f32, f32)>,
     pub flexible: usize,
@@ -353,10 +382,13 @@ pub struct Split {
 pub fn split(parts: &[Part], down: bool, total: f32, shown: &BTreeSet<Pane>) -> Split {
     let here: Vec<usize> = (0..parts.len()).filter(|i| parts[*i].node.has(shown)).collect();
     let some: Vec<_> = here.iter().map(|i| &parts[*i]).collect();
-    let wanted: Vec<_> = some.iter().map(|p| (p.size, p.node.least(shown)[down as usize])).collect();
-    let flexible = flexible(&some, shown);
-    let sizes = if here.is_empty() { Vec::new() } else { lengths(&wanted, flexible, total) };
-    Split { here, wanted, flexible, sizes }
+    let collapsed: Vec<bool> = some.iter().map(|p| p.node.is_collapsed(shown)).collect();
+    let wanted: Vec<_> =
+        some.iter().zip(&collapsed).map(|(p, slim)| if *slim { (BAR, BAR) } else { (p.size, p.node.least(shown)[down as usize]) }).collect();
+    let flexible = flexible(&some, &collapsed, shown);
+    // With nothing open, the rest stays empty.
+    let sizes = if collapsed.iter().all(|c| *c) { vec![BAR; here.len()] } else { lengths(&wanted, flexible, total) };
+    Split { here, collapsed, wanted, flexible, sizes }
 }
 
 /// How long each part becomes: `wanted` with the least it can be.
@@ -399,6 +431,7 @@ impl Panels {
     pub fn share(&self, pane: Pane, anchor: Pane, side: Side, length: f32) -> f32 {
         let (tree, usual) = (self.tree_of(anchor), pane.beside(side.down()));
         match tree.group_of(anchor) {
+            Some(g) if g.collapsed => usual,
             Some(g) if g.panels.iter().any(|p| p.fills()) => usual.min(length / 2.0),
             _ if tree.has_room_beside(anchor, side.down()) => usual,
             _ => length / 2.0,
@@ -409,7 +442,11 @@ impl Panels {
     pub fn move_to(&mut self, pane: Pane, all: bool, to: Place) -> Result<(), String> {
         let own = self.tree_of(pane).group_of(pane).ok_or("no such panel")?.clone();
         let moving = if all { own.panels.clone() } else { vec![pane] };
-        let new = |panels: &[Pane]| Node::Group(Group { panels: panels.to_vec(), front: own.front.filter(|_| all), stacked: all && own.stacked });
+        // A window of its own is there to be used.
+        let slim = all && own.collapsed && !matches!(to, Place::Window { .. });
+        let new = |panels: &[Pane]| {
+            Node::Group(Group { panels: panels.to_vec(), front: own.front.filter(|_| all), stacked: all && own.stacked, collapsed: slim })
+        };
         // Itself as the one to join means the group it is in.
         let anchor = |panels: &Panels, near: Pane| panels.tree_of(near).group_of(near).and_then(|g| g.panels.iter().copied().find(|p| !moving.contains(p)));
         match to {
@@ -426,7 +463,7 @@ impl Panels {
                 let group = self.tree_of_mut(anchor).group_of_mut(anchor).ok_or("no such group")?;
                 let at = before.and_then(|b| group.panels.iter().position(|p| *p == b)).unwrap_or(group.panels.len());
                 group.panels.splice(at..at, moving);
-                group.front = Some(pane);
+                (group.front, group.collapsed) = (Some(pane), false);
             }
             Place::Beside { panel, side, size } => {
                 let Some(anchor) = anchor(self, panel) else { return Ok(()) };
@@ -472,13 +509,19 @@ impl Panels {
         if on {
             self.hidden.remove(&pane);
             if let Some(group) = self.tree_of_mut(pane).group_of_mut(pane) {
-                group.front = Some(pane);
+                (group.front, group.collapsed) = (Some(pane), false);
             }
         } else if pane == Pane::Viewer {
             return Err("The viewer cannot be closed".into());
         } else {
             self.hidden.insert(pane);
         }
+        Ok(())
+    }
+
+    /// Leaves only the titles of a group, or opens it again.
+    pub fn collapse(&mut self, pane: Pane, on: bool) -> Result<(), String> {
+        self.tree_of_mut(pane).group_of_mut(pane).ok_or("no such group")?.collapsed = on;
         Ok(())
     }
 
@@ -619,6 +662,45 @@ mod tests {
         assert_eq!((size(&p, Markers)[1], size(&p, Shot)[1]), (280.0, 280.0));
         put(&mut p, Onion, Markers, Side::Top, 280.0);
         assert_eq!([Shot, Onion, Markers].map(|pane| size(&p, pane)[1]), [280.0, 140.0, 140.0]);
+    }
+
+    #[test]
+    fn what_is_collapsed_leaves_its_room_to_others() {
+        let shown: BTreeSet<Pane> = Pane::ALL.into_iter().filter(|p| *p != Angles).collect();
+        let size = |p: &Panels, pane| p.main.size_of(pane, [1440.0, 860.0], &shown).unwrap();
+        let start = Panels::default();
+        let mut p = start.clone();
+        p.collapse(Shot, true).unwrap();
+        assert_eq!((size(&p, Layer), size(&p, Viewer)), ([BAR, 560.0], [1440.0 - BAR, 560.0]));
+        p.collapse(Timeline, true).unwrap();
+        assert_eq!((size(&p, Timeline), size(&p, Viewer)), ([1440.0, BAR], [1440.0 - BAR, 860.0 - BAR]));
+        // The viewer too. The row it is in keeps its height, and the side panel takes the width.
+        p = start.clone();
+        p.collapse(Viewer, true).unwrap();
+        assert_eq!((size(&p, Viewer), size(&p, Layer), size(&p, Timeline)), ([BAR, 560.0], [1440.0 - BAR, 560.0], [1440.0, 300.0]));
+        // Opened again, all is as it was. Showing one of its panels opens it too.
+        p.show(Viewer, true).unwrap();
+        assert_eq!(size(&p, Layer), size(&start, Layer));
+        // Two above each other: one becomes a bar, and with both the column becomes a strip.
+        p = start.clone();
+        p.move_to(Markers, false, Place::Beside { panel: Layer, side: Side::Bottom, size: Some(200.0) }).unwrap();
+        p.collapse(Markers, true).unwrap();
+        assert_eq!((size(&p, Markers), size(&p, Layer)), ([294.0, BAR], [294.0, 560.0 - BAR]));
+        p.collapse(Layer, true).unwrap();
+        assert_eq!(size(&p, Viewer)[0], 1440.0 - BAR);
+        // What joins it opens it. A group that is moved stays as it is, except into a window.
+        p.move_to(Onion, true, Place::Edge { side: Side::Left }).unwrap();
+        assert!(p.main.group_of(Onion).unwrap().collapsed);
+        p.move_to(Markers, false, Place::With { panel: Onion, before: None }).unwrap();
+        assert!(!p.main.group_of(Onion).unwrap().collapsed);
+        p.collapse(Onion, true).unwrap();
+        p.move_to(Onion, true, Place::Window { at: None, size: None }).unwrap();
+        assert!(!p.windows[0].node.is_collapsed(&shown));
+        // All of them: nothing breaks.
+        p = start.clone();
+        Pane::ALL.into_iter().for_each(|pane| p.collapse(pane, true).unwrap());
+        assert_eq!(size(&p, Viewer)[1], BAR);
+        assert_eq!(serde_json::from_str::<Panels>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
     }
 
     #[test]

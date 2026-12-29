@@ -41,7 +41,7 @@ pub enum Action {
     /// Whether to warn when the camera has moved, the light has changed or a hand was in a frame. What was
     /// noticed is `noticed` in the state.
     SetWatch { on: bool },
-    /// Collapses or expands a section of stacked panels.
+    /// Collapses or expands one section within a stack of panels. For a whole panel or group: `collapse_panels`.
     CollapseSection {
         /// layer, onion, shot, markers or angles.
         section: String,
@@ -58,6 +58,9 @@ pub enum Action {
     },
     /// Opens a panel, in front of the others in its group, or closes it.
     ShowPanel { panel: Pane, on: bool },
+    /// Collapses a panel, with its whole group, to its title, so that others get the room; or expands it. Its size
+    /// is remembered.
+    CollapsePanels { panel: Pane, on: bool },
     /// Shows the panels of a group one below the other (stacked), or as tabs.
     StackPanels {
         /// Any panel in the group.
@@ -478,7 +481,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            MovePanel { .. } | ShowPanel { .. } | StackPanels { .. } | SizePanels { .. } | PlaceWindow { .. } | CloseWindow { .. }
+            MovePanel { .. } | ShowPanel { .. } | CollapsePanels { .. } | StackPanels { .. } | SizePanels { .. } | PlaceWindow { .. } | CloseWindow { .. }
                 | SaveLayout { .. } | UseLayout { .. } | DeleteLayout { .. } | CollapseSection { .. }
         )
     }
@@ -583,6 +586,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"move_panel","panel":"shot","to":{"edge":{"side":"left"}},"group":true},
 {"type":"show_panel","panel":"markers","on":false},
 {"type":"stack_panels","panel":"shot","on":false},
+{"type":"collapse_panels","panel":"timeline","on":true},
 {"type":"size_panels","path":[],"sizes":[480,420]},
 {"type":"place_window","window":1,"at":[100,100],"size":[300,400]},
 {"type":"close_window","window":1},

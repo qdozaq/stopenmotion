@@ -748,8 +748,20 @@ impl Engine {
             Action::ShowPanel { panel, on } => {
                 self.settings.panels.show(panel, on)?;
                 if on {
+                    if let Some((_, section)) = crate::ui::SECTIONS.iter().find(|s| s.0 == panel) {
+                        self.settings.collapsed.remove(*section);
+                    }
                     self.show_side_panels(panel);
                 }
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::CollapsePanels { panel, on } => {
+                let with_viewer = self.settings.panels.tree_of(panel).group_of(panel).is_some_and(|g| g.panels.contains(&Pane::Viewer));
+                if on && with_viewer && self.take.is_some() {
+                    // A microphone that listens has to be seen.
+                    return Err("Stop the recording first".into());
+                }
+                self.settings.panels.collapse(panel, on)?;
                 self.settings_dirty = Some(Instant::now());
             }
             Action::StackPanels { panel, on } => {
@@ -1081,7 +1093,11 @@ impl Engine {
                 });
                 return self.import_overlay(source, sound, words, Trim { start, duration }, at);
             }
-            Action::StartRecording => return self.start_recording(),
+            Action::StartRecording => {
+                self.start_recording()?;
+                // Its line has to be seen.
+                self.settings.panels.show(Pane::Viewer, true)?;
+            }
             Action::StopRecording { keep } => return self.stop_recording(keep),
             Action::FindWords { id } => {
                 let clip = self.project.overlay(id).filter(|o| o.is_sound());

@@ -11,13 +11,14 @@ use crate::panels::{self, Group, Node, Pane, Panels, Place, Side};
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, Context, CursorIcon, FontId, Frame, Id, Key, LayerId, Layout, Margin, Order, Panel, Pos2, Rect,
-    Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportClass, ViewportId, pos2, vec2,
+    Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 /// Height of the bar with the tabs, by which a group is moved.
-const TABS: f32 = 26.0;
+const TABS: f32 = panels::BAR;
 /// How far from the edge of the main window a panel goes along all of it.
 const EDGE: f32 = 18.0;
 /// Of the line that shows where a panel goes.
@@ -39,7 +40,21 @@ pub struct Dock {
     /// Where it would go, from the pass before.
     aim: Option<Aim>,
     /// Where windows were when they opened. Telling the system where they are now would hold them there.
-    opened: BTreeMap<u64, (Option<[f32; 2]>, [f32; 2])>,
+    opened: BTreeMap<u64, Opened>,
+    /// When a collapsed group was opened by a click, whose second one must not close it again.
+    expanded: Option<Instant>,
+    /// One of a stack that was just opened, to bring it into sight.
+    reveal: Option<Pane>,
+    /// Whether the viewer was drawn in this pass.
+    viewer: bool,
+}
+
+struct Opened {
+    at: Option<[f32; 2]>,
+    size: [f32; 2],
+    collapsed: bool,
+    /// When that changed: until the window has followed, its size means nothing.
+    since: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +72,8 @@ struct Zone {
     window: Option<u64>,
     area: Rect,
     stacked: bool,
+    /// Collapsed, and whether upright.
+    slim: Option<bool>,
     /// The panels in it that are shown, and where their tabs or sections are.
     panels: Vec<(Pane, Rect)>,
 }
@@ -132,16 +149,18 @@ impl Dock {
             let room = part_of(zone, side, size[side.down() as usize]);
             Some(Aim { window, place: Some(place), zone, line: part_of(zone, side, LINE), room })
         };
-        // Along a whole side of the window.
+        let zone = self.zones.iter().find(|z| z.window == window && z.area.contains(at));
+        // Along a whole side of the window. A collapsed group there is hardly wider than that.
+        let near_edge = if zone.is_some_and(|z| z.slim.is_some()) { 6.0 } else { EDGE };
         if window.is_none() {
             let near = [at.x - whole.left(), whole.right() - at.x, at.y - whole.top(), whole.bottom() - at.y];
-            let edge = Side::ALL.into_iter().zip(near).filter(|(_, d)| *d < EDGE);
+            let edge = Side::ALL.into_iter().zip(near).filter(|(_, d)| *d < near_edge);
             if let Some(aim) = edge.into_iter().find_map(|(side, _)| at_side(Place::Edge { side }, side, whole)) {
                 return Some(aim);
             }
         }
 
-        let zone = self.zones.iter().find(|z| z.window == window && z.area.contains(at))?;
+        let zone = zone?;
         let anchor = zone.panels.first()?.0;
         let own = zone.panels.iter().any(|(p, _)| *p == pane);
         if own && (all || zone.panels.len() == 1) {
@@ -158,6 +177,12 @@ impl Dock {
         let after = |pane: Pane| zone.panels.iter().map(|p| p.0).skip_while(|p| *p != pane).nth(1);
         let has_big = zone.panels.iter().any(|(p, _)| p.fills());
 
+        if zone.slim == Some(true) {
+            let next = zone.panels.iter().find(|(_, r)| at.y < r.center().y);
+            let y = next.map(|(_, r)| r.top()).or(zone.panels.last().map(|(_, r)| r.bottom())).unwrap_or(area.top());
+            let line = Rect::from_x_y_ranges(area.x_range(), y - LINE / 2.0..=y + LINE / 2.0);
+            return into(next.map(|n| n.0), line, Rect::NOTHING).or(refused);
+        }
         if zone.stacked {
             let near = [(Side::Left, at.x - area.left()), (Side::Right, area.right() - at.x), (Side::Bottom, area.bottom() - at.y)];
             let beside = near.into_iter().find(|(side, d)| *d < if side.down() { 24.0 } else { (area.width() * 0.2).min(56.0) });
@@ -173,10 +198,11 @@ impl Dock {
         }
         let seam = |x: f32| Rect::from_x_y_ranges(x - LINE / 2.0..=x + LINE / 2.0, area.top()..=area.top() + TABS);
         // Among the tabs.
-        if at.y < body.top() {
+        if at.y < body.top() || zone.slim.is_some() {
             let next = zone.panels.iter().find(|(_, r)| at.x < r.center().x);
             let x = next.map(|(_, r)| r.left()).or(zone.panels.last().map(|(_, r)| r.right())).unwrap_or(area.left());
-            return into(next.map(|n| n.0), seam(x.max(area.left() + LINE / 2.0)), body).or(refused);
+            let room = if zone.slim.is_some() { Rect::NOTHING } else { body };
+            return into(next.map(|n| n.0), seam(x.max(area.left() + LINE / 2.0)), room).or(refused);
         }
         // At the nearest side. In the middle it joins the group, but nothing covers the picture or the timeline.
         let (x, y) = ((at.x - body.left()) / body.width(), (at.y - body.top()) / body.height());
@@ -199,6 +225,20 @@ const TAB_FONT: FontId = FontId::proportional(12.0);
 
 fn tab_width(ui: &Ui, pane: Pane) -> f32 {
     ui.painter().layout_no_wrap(pane.title().to_owned(), TAB_FONT, TEXT).size().x + 22.0
+}
+
+fn small_button(symbol: &str) -> Button<'_> {
+    Button::new(RichText::new(symbol).size(16.0).color(WEAK)).frame(false).min_size(vec2(24.0, 24.0))
+}
+
+/// The way a group goes when it is collapsed to this side, or comes back.
+fn arrow(away: Side, back: bool) -> &'static str {
+    match (away, back) {
+        (Side::Left, false) | (Side::Right, true) => icon::CARET_DOUBLE_LEFT,
+        (Side::Right, false) | (Side::Left, true) => icon::CARET_DOUBLE_RIGHT,
+        (Side::Top, false) | (Side::Bottom, true) => icon::CARET_DOUBLE_UP,
+        (Side::Bottom, false) | (Side::Top, true) => icon::CARET_DOUBLE_DOWN,
+    }
 }
 
 /// The strip along one side.
@@ -242,7 +282,7 @@ impl App {
     pub(super) fn docks(&mut self, ui: &mut Ui, out: &mut Actions) {
         self.dock.zones.clear();
         self.dock.windows.clear();
-        self.dock.held = false;
+        (self.dock.held, self.dock.viewer) = (false, false);
         self.own_windows(ui.ctx(), out);
 
         let area = ui.available_rect_before_wrap();
@@ -250,7 +290,11 @@ impl App {
         ui.painter().rect_filled(area, 0.0, theme::BACKDROP);
         let shown = docked(&self.engine);
         let tree = self.engine.settings.panels.main.clone();
-        self.node(ui, area, &tree, None, &mut Vec::new(), &shown, out);
+        self.node(ui, area, &tree, Side::Top, None, &mut Vec::new(), &shown, out);
+        if !self.dock.viewer {
+            // They are in the viewer else, and an export has to be seen.
+            self.messages(ui, out);
+        }
         self.paint_drag(ui.ctx(), None);
 
         self.dock.aim = self.dock.aim(&self.engine.settings.panels, &useful(&self.engine));
@@ -272,12 +316,20 @@ impl App {
         let windows: Vec<_> = self.engine.settings.panels.windows.iter().filter(|w| w.node.has(&shown)).cloned().collect();
         self.dock.opened.retain(|id, _| windows.iter().any(|w| w.id == *id));
         for window in windows {
-            let (at, size) = *self.dock.opened.entry(window.id).or_insert((window.at, window.size));
+            let collapsed = window.node.is_collapsed(&shown);
+            let wanted = if collapsed { [window.size[0], TABS] } else { window.size };
+            let new = Opened { at: window.at, size: wanted, collapsed, since: Instant::now() };
+            let opened = self.dock.opened.entry(window.id).or_insert(new);
+            let follow = opened.collapsed != collapsed;
+            if follow {
+                (opened.collapsed, opened.since) = (collapsed, Instant::now());
+            }
+            let (at, size, settled) = (opened.at, opened.size, opened.since.elapsed().as_secs_f32() > 1.0);
             let titles: Vec<_> = window.node.panels().into_iter().filter(|p| shown.contains(p)).map(Pane::title).collect();
             let mut builder = ViewportBuilder::default()
                 .with_title(titles.join(", "))
                 .with_inner_size(size)
-                .with_min_inner_size(window.node.least(&shown))
+                .with_min_inner_size(if collapsed { [160.0, TABS] } else { window.node.least(&shown) })
                 .with_drag_and_drop(true);
             if let Some(at) = at {
                 builder = builder.with_position(at);
@@ -298,11 +350,18 @@ impl App {
                 let area = ui.available_rect_before_wrap();
                 ui.painter().rect_filled(area, 0.0, theme::PANEL);
                 self.dock.windows.push((Some(window.id), area.translate(origin(&ctx))));
-                self.node(ui, area, &window.node, Some(window.id), &mut Vec::new(), &shown, out);
+                if collapsed {
+                    self.slim(ui, area.with_max_y(area.top() + TABS), &window.node, false, Side::Top, Some(window.id), &shown, out);
+                } else {
+                    self.node(ui, area, &window.node, Side::Top, Some(window.id), &mut Vec::new(), &shown, out);
+                }
                 ui.advance_cursor_after_rect(area);
                 self.paint_drag(&ctx, Some(window.id));
                 if inside {
                     return;
+                }
+                if follow {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(wanted.into()));
                 }
                 self.show_focus(&ctx);
                 self.show_cursor(&ctx);
@@ -312,7 +371,13 @@ impl App {
                 } else if let (Some(outer), Some(inner)) = (info.outer_rect, info.inner_rect)
                     && !info.minimized.unwrap_or(false)
                 {
-                    let (at, size) = (outer.min.round(), inner.size().round());
+                    // While it is collapsed it keeps the height it will have again.
+                    let size = match (settled, collapsed) {
+                        (false, _) => window.size.into(),
+                        (true, true) => vec2(inner.width().round(), window.size[1]),
+                        (true, false) => inner.size().round(),
+                    };
+                    let at = outer.min.round();
                     let known = window.at.is_some_and(|a| Pos2::from(a).distance(at) < 1.0) && (Vec2::from(window.size) - size).length() < 1.0;
                     if !known && size.min_elem() > 50.0 {
                         out.push(Action::PlaceWindow { window: window.id, at: Some(at.into()), size: size.into() });
@@ -324,23 +389,40 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn node(
-        &mut self, ui: &mut Ui, area: Rect, node: &Node, window: Option<u64>, path: &mut Vec<usize>, shown: &BTreeSet<Pane>, out: &mut Actions,
+        &mut self, ui: &mut Ui, area: Rect, node: &Node, away: Side, window: Option<u64>, path: &mut Vec<usize>, shown: &BTreeSet<Pane>,
+        out: &mut Actions,
     ) {
         let (parts, down) = match node {
-            Node::Group(group) => return self.group(ui, area, group, window, shown, out),
+            Node::Group(group) if group.collapsed => {
+                return self.slim(ui, area.with_max_y(area.top() + TABS), node, false, away, window, shown, out);
+            }
+            Node::Group(group) => return self.group(ui, area, group, away, window, shown, out),
             Node::Row(parts) => (parts, false),
             Node::Column(parts) => (parts, true),
         };
         let total = if down { area.height() } else { area.width() };
-        let panels::Split { here, wanted, flexible, sizes } = panels::split(parts, down, total, shown);
+        let panels::Split { here, collapsed, wanted, flexible, sizes } = panels::split(parts, down, total, shown);
         let mut from = if down { area.top() } else { area.left() };
         let mut edges = Vec::new();
         for (n, size) in sizes.iter().enumerate() {
             let rect = if down { Rect::from_x_y_ranges(area.x_range(), from..=from + size) } else { Rect::from_x_y_ranges(from..=from + size, area.y_range()) };
             from += size;
-            path.push(here[n]);
-            self.node(ui, rect, &parts[here[n]].node, window, path, shown, out);
-            path.pop();
+            let node = &parts[here[n]].node;
+            // To where it goes when it is collapsed.
+            let to_start = n < flexible || n == flexible && n + 1 < sizes.len();
+            let away = match (down, to_start) {
+                (true, true) => Side::Top,
+                (true, false) => Side::Bottom,
+                (false, true) => Side::Left,
+                (false, false) => Side::Right,
+            };
+            if collapsed[n] {
+                self.slim(ui, rect, node, !down, away, window, shown, out);
+            } else {
+                path.push(here[n]);
+                self.node(ui, rect, node, away, window, path, shown, out);
+                path.pop();
+            }
             if n + 1 < sizes.len() {
                 edges.push(from);
             }
@@ -352,8 +434,12 @@ impl App {
                 let across = along - half..=along + half;
                 if down { Rect::from_x_y_ranges(cross, across) } else { Rect::from_x_y_ranges(across, cross) }
             };
-            // The one that changes; the flexible one takes the rest.
-            let changes = if n < flexible { n } else { n + 1 };
+            // The one that changes; the flexible one takes the rest. What is collapsed between them moves along.
+            let open = |i: &usize| !collapsed[*i];
+            let Some(changes) = (if n < flexible { (0..=n).rev().find(open) } else { (n + 1..sizes.len()).find(open) }) else {
+                ui.painter().rect_filled(strip(0.5), 0.0, theme::LINE);
+                continue;
+            };
             let titles = parts[here[changes]].node.panels().into_iter().find(|p| shown.contains(p)).map_or("", Pane::title);
             let r = ui.interact(strip(4.0), ui.scope_id().with(("edge", window, &*path, here[n])), Sense::drag());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Resize {titles}")));
@@ -368,13 +454,13 @@ impl App {
             {
                 let p = if down { p.y } else { p.x };
                 let start = |n: usize| sizes[..n].iter().sum::<f32>() + if down { area.top() } else { area.left() };
-                let wish = if changes == n { p - start(n) } else { start(n + 1) + sizes[n + 1] - p };
+                let wish = if changes <= n { p - start(changes) - (start(n + 1) - start(changes + 1)) } else { start(changes + 1) - p - (start(changes) - start(n + 1)) };
                 let most = sizes[changes] + sizes[flexible] - wanted[flexible].1;
                 let new = wish.clamp(wanted[changes].1, most.max(wanted[changes].1)).round();
                 if (new - sizes[changes]).abs() >= 1.0 {
                     // All of them as they are seen, not as they would be with more room.
                     let mut all: Vec<f32> = parts.iter().map(|p| p.size).collect();
-                    for (n, i) in here.iter().enumerate().filter(|(n, _)| *n != flexible) {
+                    for (n, i) in here.iter().enumerate().filter(|(n, _)| *n != flexible && !collapsed[*n]) {
                         all[*i] = sizes[n];
                     }
                     all[here[changes]] = new;
@@ -384,7 +470,113 @@ impl App {
         }
     }
 
-    fn group(&mut self, ui: &mut Ui, area: Rect, group: &Group, window: Option<u64>, shown: &BTreeSet<Pane>, out: &mut Actions) {
+    /// What is collapsed: a bar with the titles of all its groups, or upright a strip. A click opens it again.
+    #[allow(clippy::too_many_arguments)]
+    fn slim(&mut self, ui: &mut Ui, area: Rect, node: &Node, upright: bool, away: Side, window: Option<u64>, shown: &BTreeSet<Pane>, out: &mut Actions) {
+        let groups = node.groups(shown);
+        let share = if upright { vec2(0.0, area.height()) } else { vec2(area.width(), 0.0) } / groups.len().max(1) as f32;
+        for (i, group) in groups.into_iter().enumerate() {
+            let size = if upright { vec2(area.width(), share.y) } else { vec2(share.x, area.height()) };
+            let rect = Rect::from_min_size(area.min + share * i as f32, size);
+            self.slim_group(ui, rect, group, upright, away, window, shown, out);
+            if i > 0 {
+                let line = if upright { rect.with_max_y(rect.top() + 1.0) } else { rect.with_max_x(rect.left() + 1.0) };
+                ui.painter().rect_filled(line, 0.0, theme::LINE);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn slim_group(&mut self, ui: &mut Ui, area: Rect, group: &Group, upright: bool, away: Side, window: Option<u64>, shown: &BTreeSet<Pane>, out: &mut Actions) {
+        let (all, Some(first)) = front(group, shown) else { return };
+        let origin = origin(ui.ctx());
+        let salt = ("group", if group.stacked { all[0] } else { first });
+        let mut ui = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(area).layout(Layout::top_down(Align::Min)));
+        ui.set_clip_rect(area.intersect(ui.clip_rect()));
+        let several = all.len() > 1;
+        let grip = ui.interact(area, ui.scope_id().with("bar"), Sense::CLICK | Sense::DRAG);
+        grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} group", all[0].title())));
+        let lit = grip.hovered() && !self.dock.dragging();
+        ui.painter().rect_filled(area, 0.0, if lit { theme::LINE } else { theme::SUNKEN });
+        if lit {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        self.dock.grab(&grip, first, several, origin);
+        grip.context_menu(|ui| self.pane_menu(ui, first, several, group, window, out));
+
+        // The button that opens it is where the one was that closed it, or as near as can be.
+        let button = if upright { area.with_max_y(area.top() + TABS) } else { area.with_min_x(area.right() - 60.0) };
+        let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(button.shrink2(vec2(if upright { 1.0 } else { 4.0 }, 0.0))).layout(Layout::right_to_left(Align::Center)));
+        tools.spacing_mut().item_spacing.x = 2.0;
+        if !upright {
+            self.menu_button(&mut tools, first, group, window, out);
+        }
+        let expand = tools.add(small_button(arrow(away, true))).on_hover_text("Expand").accessible_name(format!("{} group: expand", all[0].title()));
+        if expand.clicked() || grip.clicked() {
+            self.dock.expanded = Some(Instant::now());
+            out.push(Action::CollapsePanels { panel: first, on: false });
+        }
+        grip.on_hover_text("Click to expand, drag to move");
+
+        let room = if upright { area.with_min_y(button.bottom()) } else { area.with_max_x(tools.min_rect().left()) };
+        let lengths: Vec<f32> = all.iter().map(|p| tab_width(&ui, *p)).collect();
+        let length = if upright { room.height() } else { room.width() };
+        let squeeze = (length / lengths.iter().sum::<f32>()).min(1.0);
+        let mut zone = Zone { window, area: area.translate(origin), stacked: false, slim: Some(upright), panels: Vec::new() };
+        let mut from = 0.0;
+        for (pane, length) in all.iter().zip(lengths.iter().map(|l| l * squeeze)) {
+            let rect = if upright {
+                Rect::from_min_size(room.min + vec2(0.0, from), vec2(room.width(), length))
+            } else {
+                Rect::from_min_size(room.min + vec2(from, 0.0), vec2(length, room.height()))
+            };
+            from += length;
+            let r = ui.interact(rect, ui.scope_id().with(("title", pane)), Sense::click_and_drag());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, false, format!("{} panel", pane.title())));
+            if r.hovered() {
+                ui.painter().rect_filled(rect, 0.0, theme::RAISED);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let color = if r.hovered() { TEXT } else { WEAK };
+            let mut job = egui::text::LayoutJob::simple_singleline(pane.title().to_owned(), TAB_FONT, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((length - 12.0).max(8.0));
+            let text = ui.painter().layout_job(job);
+            let size = text.size();
+            if upright {
+                // Read from top to bottom, as on the back of a book.
+                let at = pos2(rect.center().x + size.y / 2.0, rect.center().y - size.x / 2.0);
+                ui.painter().add(egui::epaint::TextShape::new(at, text, color).with_angle(std::f32::consts::FRAC_PI_2));
+            } else {
+                ui.painter().galley(rect.center() - size / 2.0, text, color);
+            }
+            if r.clicked() {
+                (self.dock.expanded, self.dock.reveal) = (Some(Instant::now()), Some(*pane));
+                out.push(Action::ShowPanel { panel: *pane, on: true });
+            }
+            self.dock.grab(&r, *pane, false, origin);
+            r.context_menu(|ui| self.pane_menu(ui, *pane, false, group, window, out));
+            r.on_hover_text(format!("{}. Click to expand, drag to move.", pane.title()));
+            zone.panels.push((*pane, rect.translate(origin)));
+        }
+        self.dock.zones.push(zone);
+    }
+
+    fn menu_button(&self, tools: &mut Ui, first: Pane, group: &Group, window: Option<u64>, out: &mut Actions) {
+        let name = if group.stacked { "Panel group menu".to_owned() } else { format!("{} panel menu", first.title()) };
+        MenuButton::from_button(small_button(icon::DOTS_THREE_VERTICAL))
+            .ui(tools, |ui| self.pane_menu(ui, first, group.stacked, group, window, out))
+            .0
+            .on_hover_text("Panel menu")
+            .accessible_name(name);
+    }
+
+    /// Whether a double click collapses a group. Not the one that has just opened it.
+    fn closes(&self, r: &Response) -> bool {
+        r.double_clicked() && self.dock.expanded.is_none_or(|at| at.elapsed().as_secs_f32() > 0.6)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn group(&mut self, ui: &mut Ui, area: Rect, group: &Group, away: Side, window: Option<u64>, shown: &BTreeSet<Pane>, out: &mut Actions) {
         let (all, Some(first)) = front(group, shown) else { return };
         let origin = origin(ui.ctx());
         let clip = area.intersect(ui.clip_rect());
@@ -393,7 +585,7 @@ impl App {
         let mut ui = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(area).layout(Layout::top_down(Align::Min)));
         ui.set_clip_rect(clip);
         ui.painter().rect_filled(area, 0.0, theme::PANEL);
-        let mut zone = Zone { window, area: area.translate(origin), stacked: group.stacked, panels: Vec::new() };
+        let mut zone = Zone { window, area: area.translate(origin), stacked: group.stacked, slim: None, panels: Vec::new() };
 
         // Under the tabs: what is free of it moves the whole group. Everything it does is in its menu too, so it
         // is no control that one could go to with the keyboard.
@@ -410,18 +602,16 @@ impl App {
         grip.context_menu(|ui| self.pane_menu(ui, first, several, group, window, out));
         let mut tools = ui.new_child(UiBuilder::new().id_salt("tools").max_rect(bar.shrink2(vec2(4.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
         tools.spacing_mut().item_spacing.x = 2.0;
-        let menu = Button::new(RichText::new(icon::DOTS_THREE_VERTICAL).size(16.0).color(WEAK)).frame(false).min_size(vec2(24.0, 24.0));
-        let name = if group.stacked { "Panel group menu".to_owned() } else { format!("{} panel menu", first.title()) };
-        MenuButton::from_button(menu)
-            .ui(&mut tools, |ui| self.pane_menu(ui, first, group.stacked, group, window, out))
-            .0
-            .on_hover_text("Panel menu")
-            .accessible_name(name);
+        self.menu_button(&mut tools, first, group, window, out);
+        let collapse = tools.add(small_button(arrow(away, false))).on_hover_text("Collapse to the title. Double-clicking the title does the same.");
+        if collapse.accessible_name(format!("{} group: collapse", all[0].title())).clicked() || self.closes(&grip) {
+            out.push(Action::CollapsePanels { panel: first, on: true });
+        }
 
         if group.stacked {
             let at = bar.left_center() + vec2(9.0, 0.0);
             ui.painter().text(at, Align2::LEFT_CENTER, icon::DOTS_SIX, FontId::proportional(16.0), if lit { TEXT } else { WEAK });
-            grip.on_hover_text("Drag to move these panels together. Drag a title to move one.");
+            grip.on_hover_text("Drag to move these panels together, double-click to collapse them. Drag a title to move one.");
             let inner = area.with_min_y(bar.bottom()).shrink2(vec2(10.0, 2.0));
             ui.scope_builder(UiBuilder::new().id_salt("stack").max_rect(inner), |ui| {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -449,13 +639,13 @@ impl App {
             return;
         }
         if lit {
-            grip.on_hover_text(if several { "Drag to move these panels together" } else { "Drag to move the panel" });
+            grip.on_hover_text(if several { "Drag to move these panels together, double-click to collapse them" } else { "Drag to move the panel, double-click to collapse it" });
         }
 
         // The buttons of the panel are beside the tabs, or below them if they would hide one.
         let widths: Vec<f32> = all.iter().map(|p| tab_width(&ui, *p)).collect();
         let needed: f32 = widths.iter().sum();
-        let below = several && area.width() < needed + 130.0;
+        let below = several && area.width() < needed + 156.0;
         if !below {
             inspector::buttons(&mut tools, &self.engine, first, out);
         }
@@ -499,14 +689,16 @@ impl App {
         }
         let at = rect.center() - text.size() / 2.0;
         ui.painter().galley(at, text, TEXT);
-        if r.clicked() {
+        if self.closes(&r) {
+            out.push(Action::CollapsePanels { panel: pane, on: true });
+        } else if r.clicked() {
             out.push(Action::ShowPanel { panel: pane, on: true });
         }
         if r.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         self.dock.grab(&r, pane, false, origin);
-        r.on_hover_text(format!("{}. Drag to move the panel, right-click for more.", pane.title()))
+        r.on_hover_text(format!("{}. Drag to move, double-click to collapse, right-click for more.", pane.title()))
     }
 
     /// One panel of a stack: a title that opens and closes it, with room for buttons at its right end,
@@ -548,7 +740,8 @@ impl App {
         }
         r.context_menu(|ui| self.pane_menu(ui, pane, false, group, window, out));
         r.on_hover_text(format!("{verb}. Drag to move the panel, right-click for more."));
-        if inspector::just_chosen(ui, &self.engine, pane, out) {
+        let reveal = self.dock.reveal.take_if(|p| *p == pane).is_some();
+        if inspector::just_chosen(ui, &self.engine, pane, out) || reveal {
             ui.scroll_to_rect_animation(rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
         }
         if open {
@@ -561,6 +754,7 @@ impl App {
         let frame = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6));
         match pane {
             Pane::Viewer => {
+                self.dock.viewer = true;
                 Panel::bottom("now").frame(frame).exact_size(now::height(&self.engine, ui.max_rect().width())).resizable(false).show(ui, |ui| {
                     self.now.show(ui, &self.engine, out);
                 });
@@ -624,6 +818,14 @@ impl App {
             if ui.button(name).clicked() {
                 out.push(Action::StackPanels { panel: pane, on: !group.stacked });
             }
+        }
+        let name = match (group.collapsed, several) {
+            (true, _) => "Expand",
+            (false, true) => "Collapse group",
+            (false, false) => "Collapse panel",
+        };
+        if ui.button(name).clicked() {
+            out.push(Action::CollapsePanels { panel: pane, on: !group.collapsed });
         }
         ui.separator();
         let close: Vec<Pane> = if all { group.panels.clone() } else { vec![pane] };

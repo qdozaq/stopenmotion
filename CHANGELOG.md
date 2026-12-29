@@ -6,6 +6,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Panels and groups collapse to their titles,** as in Photoshop: double-click a tab or the bar, or the double arrow. Others take the room, and a click on a title brings the panel back as large as it was. Layouts remember it.
 - **Landing zones for panels.** While you drag one, the place under the pointer lights up, with a line at the seam it goes into and a tint for the room it gets. Every place leads somewhere; where there is no room, it says so.
 - **Whole groups can be dragged** by the bar at their top.
 - **All panels are responsive,** from 200 points to the whole width of the window: rows and sections in columns, angles beside each other, the timeline and the line under the viewer in two rows.
@@ -35,6 +36,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### Fixed
 
+- Notices and running exports are seen when the viewer is not.
 - The side panel looked as if it could be resized, but could not. What is in it now follows its width.
 - An action with a misspelled field is refused, with the names that exist. The field was ignored before.
 - An image dropped on the "Add layers" window became a frame. Now it is added as a layer.

@@ -2526,3 +2526,53 @@ fn wherever_panels_are_dropped_all_of_them_stay_usable() {
     }
     assert!(layouts.len() > 40, "{}", layouts.len());
 }
+
+#[test]
+fn panels_collapse_to_their_titles_and_others_take_the_room() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6 }));
+    let shows = |app: &App, label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.5);
+    let viewer = rect_of(&app, "Viewer");
+    // The side panels become a strip, and the viewer goes up to it.
+    app.input(json!({ "click": "Layer group: collapse" }));
+    let wide = rect_of(&app, "Viewer");
+    assert!((wide[2] - 1414.0).abs() < 2.0 && !shows(&app, "Onion opacity") && shows(&app, "Shot panel"), "{wide:?}");
+    // The timeline becomes a bar, with a double click.
+    // Or with the click before it, it is a triple one.
+    std::thread::sleep(Duration::from_millis(900));
+    app.input(json!({ "double_click": "Timeline panel" }));
+    let large = rect_of(&app, "Viewer");
+    assert!(large[3] > viewer[3] + 200.0 && !shows(&app, "Scrubber"), "{large:?}");
+    // Capturing goes on as before, and so it is after a restart.
+    assert_eq!(frames(&app.input(json!({ "key": "Space" }))), 7);
+    let app = App::start_in(app.quit());
+    assert!(near(rect_of(&app, "Viewer"), large));
+    // A title opens the group, and that section of it too.
+    app.act(json!({ "type": "collapse_section", "section": "shot", "on": true }));
+    app.input(json!({ "click": "Shot panel" }));
+    assert!(shows(&app, "Shoot on 2s") && shows(&app, "Onion opacity"));
+    // A double click there opens it as well, and does not close it again.
+    // Or with the click before it, it is a triple one.
+    std::thread::sleep(Duration::from_millis(900));
+    app.input(json!({ "double_click": "Timeline panel" }));
+    assert!(shows(&app, "Scrubber"));
+    assert!(near(rect_of(&app, "Viewer"), viewer), "as large as before");
+
+    // Something can be dropped on a collapsed one, which opens it.
+    app.act(json!([{ "type": "move_panel", "panel": "shot", "to": { "edge": { "side": "left" } } }, { "type": "collapse_panels", "panel": "layer", "on": true }]));
+    let at = middle(rect_of(&app, "Markers panel"));
+    let state = app.input(json!({ "drag": { "from": middle(rect_of(&app, "Shot panel")), "to": [at[0] - 5.0, at[1] - 10.0] } }));
+    assert!(state["settings"]["panels"]["main"].to_string().contains(r#"["layer","onion","shot","markers"]"#));
+    assert!(shows(&app, "Collapse Shot"));
+    // With the viewer collapsed, what the app has to say is still seen.
+    app.act(json!({ "type": "collapse_panels", "panel": "viewer", "on": true }));
+    assert!(!shows(&app, "Frame number") && !shows(&app, "Viewer"));
+    app.fail(json!({ "type": "goto_frame", "frame": 99 }));
+    assert!(shows(&app, "Dismiss"));
+    for panel in ["timeline", "layer"] {
+        app.act(json!({ "type": "collapse_panels", "panel": panel, "on": true }));
+    }
+    app.input(json!({ "click": "Viewer panel" }));
+    assert!(shows(&app, "Viewer"));
+}
