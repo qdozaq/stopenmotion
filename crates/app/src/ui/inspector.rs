@@ -1,8 +1,8 @@
-//! The side panel: onion skin, motion paths and references.
+//! The side panel: the chosen layer, onion skin, how one films, and markers.
 
 use super::theme::{self, ACCENT, WEAK, icon_button};
 use super::{Actions, section};
-use crate::action::{Action, Dialog, Selected, Tool, UiState};
+use crate::action::{Action, Selected};
 use crate::engine::{Engine, count};
 use eframe::egui::{
     self, Align, Color32, CursorIcon, DragValue, Id, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
@@ -13,40 +13,31 @@ use stopenmotion_core::guide::MAX_TICKS;
 use super::dialogs::shape_box;
 use stopenmotion_core::pt::pt;
 use stopenmotion_speech as speech;
-use stopenmotion_core::{Easing, Guide, Onion, Overlay, Slot, Timing};
+use stopenmotion_core::{Easing, Kind, Onion, Overlay, Slot, Timing};
 
 const LABEL: f32 = 78.0;
 /// Of what is in the panel.
 const WIDTH: f32 = 262.0;
 
 pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+    // A layer that was just chosen is at the top.
+    let last = Id::unique("last chosen");
+    let new = ui.data(|d| d.get_temp::<Selected>(last)).unwrap_or_default() != engine.selected;
+    ui.data_mut(|d| d.insert_temp(last, engine.selected));
+    let mut area = ScrollArea::vertical().auto_shrink(false);
+    if new && engine.selected != Selected::None {
+        area = area.vertical_scroll_offset(0.0);
+        if engine.settings.collapsed.contains("layer") {
+            out.push(Action::CollapseSection { section: "layer".into(), on: false });
+        }
+    }
+    area.show(ui, |ui| {
         // Room for the scroll bar, whether it is there or not, or all would move when it comes.
         ui.set_width(WIDTH);
-        // What was just chosen, in the picture or the timeline, is brought into sight below.
-        let last = Id::unique("last chosen");
-        let chosen = Some(engine.selected).filter(|s| ui.data(|d| d.get_temp::<Selected>(last)) != Some(*s));
-        let home = match chosen {
-            Some(Selected::Guide(_)) => Some("paths"),
-            Some(Selected::Overlay(_)) => Some("references"),
-            _ => None,
-        };
-        if let Some(section) = home.filter(|s| engine.settings.collapsed.contains(*s)) {
-            // Its settings are wanted. It is brought into sight once the section is open.
-            out.push(Action::CollapseSection { section: section.into(), on: false });
-        } else {
-            ui.data_mut(|d| {
-                d.insert_temp(last, engine.selected);
-                d.insert_temp(Id::unique("just chosen"), chosen.is_some());
-            });
-        }
+        layer(ui, engine, out);
         onion(ui, engine, out);
         ui.separator();
         picture(ui, engine, out);
-        ui.separator();
-        overlays(ui, engine, out);
-        ui.separator();
-        guides(ui, engine, out);
         pins(ui, engine, out);
     });
 }
@@ -158,8 +149,6 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     }
     brightness(ui, engine, out);
 }
-
-const RECORD: &str = "Records a voice-over during playback, from the playhead or from the start, after a count of three";
 
 fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     tipped_row(ui, label, "", |ui, _| add(ui));
@@ -298,83 +287,47 @@ fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     });
 }
 
-fn guides(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    let project = &engine.project;
-    let open = section(ui, engine, "paths", "Motion paths", out, |ui, out| {
-        if eye(ui, project.show_guides, "motion paths") {
-            out.push(Action::ShowGuides { on: !project.show_guides });
+/// The chosen layer: what there is to set depends on what kind it is.
+fn layer(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let Selected::Overlay(id) = engine.selected else { return };
+    let Some(overlay) = engine.project.overlay(id) else { return };
+    let mut edited = overlay.clone();
+    let open = section(ui, engine, "layer", super::layers::kind(overlay).1, out, |ui, out| {
+        if icon_button(ui, icon::TRASH, "Delete layer", false, !overlay.locked).clicked() {
+            out.push(Action::DeleteOverlay { id });
         }
-        if icon_button(ui, icon::PLUS, "Draw a new path", engine.tool == Tool::Pen, true).clicked() {
-            out.push(Action::SetTool { tool: Tool::Pen });
+        let (symbol, verb) = if overlay.locked { (icon::LOCK_SIMPLE, "Unlock layer") } else { (icon::LOCK_SIMPLE_OPEN, "Lock layer") };
+        if icon_button(ui, symbol, verb, overlay.locked, true).clicked() {
+            edited.locked = !edited.locked;
+        }
+        let toggle = if overlay.is_sound() { speaker } else { eye };
+        if toggle(ui, overlay.visible, "layer") {
+            edited.visible = !edited.visible;
         }
     });
-    if !open {
-        return;
-    }
-    let mut here = project.guides.iter().filter(|g| g.angle == project.view).peekable();
-    if here.peek().is_none() {
-        ui.weak("Press B to draw a path.");
-        return;
-    }
-    for guide in here {
-        let chosen = engine.selected == Selected::Guide(guide.id);
-        let mut edited = guide.clone();
-        ui.push_id(guide.id, |ui| {
-            item(ui, chosen, &mut edited.name, eye, &mut edited.visible, &mut edited.locked, |clicked, delete| {
-                if clicked {
-                    out.push(Action::Select { item: toggled(chosen, Selected::Guide(guide.id)) });
+    if open {
+        ui.push_id(id, |ui| {
+            row(ui, "Name", |ui| drop(name_field(ui, &mut edited.name, 168.0)));
+            ui.add_enabled_ui(!overlay.locked, |ui| match overlay.kind {
+                Kind::Path => path_fields(ui, engine, &mut edited),
+                Kind::Sound => {
+                    timing_fields(ui, engine, &mut edited, out);
+                    sound_fields(ui, engine, &mut edited, out);
+                    split(ui, engine, overlay, out);
                 }
-                if delete {
-                    out.push(Action::DeleteGuide { id: guide.id });
+                Kind::Picture => {
+                    transform_fields(ui, engine, &mut edited);
+                    timing_fields(ui, engine, &mut edited, out);
+                    split(ui, engine, overlay, out);
                 }
             });
-            if chosen {
-                guide_fields(ui, engine, &mut edited);
-            }
         });
-        if edited != *guide {
-            out.push(Action::PutGuide { guide: edited });
-        }
+        ui.add_space(4.0);
     }
-}
-
-fn toggled(chosen: bool, item: Selected) -> Selected {
-    if chosen { Selected::None } else { item }
-}
-
-/// One line in a list of paths, sounds or references. The name of the chosen one can be typed there.
-#[allow(clippy::too_many_arguments)]
-fn item(
-    ui: &mut Ui, chosen: bool, name: &mut String, toggle: fn(&mut Ui, bool, &str) -> bool, visible: &mut bool,
-    locked: &mut bool, mut act: impl FnMut(bool, bool),
-) {
-    let shown = name.clone();
-    // Kept flush right, so that the icons of all sections stand below each other.
-    let size = vec2(ui.available_width(), 26.0);
-    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let delete = icon_button(ui, icon::TRASH, &format!("Delete {shown}"), false, true).clicked();
-        let (symbol, verb) = if *locked { (icon::LOCK_SIMPLE, "Unlock") } else { (icon::LOCK_SIMPLE_OPEN, "Lock") };
-        if icon_button(ui, symbol, &format!("{verb} {shown}"), *locked, true).clicked() {
-            *locked = !*locked;
-        }
-        if toggle(ui, *visible, &shown) {
-            *visible = !*visible;
-        }
-        let width = ui.available_width() - 4.0;
-        if chosen {
-            let r = name_field(ui, name, width);
-            if ui.data(|d| d.get_temp(Id::unique("just chosen")).unwrap_or(false)) {
-                // With room for its settings.
-                let room = r.rect.with_max_y(r.rect.bottom() + 340.0);
-                ui.scroll_to_rect_animation(room, None, egui::style::ScrollAnimation::none());
-            }
-            act(false, delete);
-        } else {
-            let r = left_button(ui, &shown, width);
-            act(r.clicked(), delete);
-        }
-    });
+    ui.separator();
+    if edited != *overlay {
+        out.push(Action::PutOverlay { overlay: edited });
+    }
 }
 
 /// A name in a list, at the left as all text in the panel.
@@ -395,7 +348,7 @@ fn name_field(ui: &mut Ui, name: &mut String, width: f32) -> egui::Response {
     // Typed into a copy, because on the way to a new name it may be empty for a moment.
     let id = ui.scope_id().with("name");
     let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.clone());
-    let field = egui::TextEdit::singleline(&mut text).desired_width(width - 10.0).char_limit(60).background_color(theme::CHOSEN);
+    let field = egui::TextEdit::singleline(&mut text).desired_width(width - 10.0).char_limit(60);
     let r = ui.add(field).accessible_name("Name");
     if r.changed() && !text.trim().is_empty() {
         *name = text.trim().to_owned();
@@ -412,13 +365,29 @@ fn name_field(ui: &mut Ui, name: &mut String, width: f32) -> egui::Response {
     r
 }
 
-fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
-    let tip = "Length of the move in frames, one tick per frame, both ends included.";
-    tipped_row(ui, "Frames", tip, |ui, tip| {
-        ui.add(DragValue::new(&mut g.ticks).range(2..=MAX_TICKS).speed(0.2))
+fn start_field(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+    let tip = "Timeline frame where the layer starts. Below 1, it starts before the film does.";
+    tipped_row(ui, "Start", tip, |ui, tip| {
+        let mut frame = o.start + 1;
+        let field = DragValue::new(&mut frame).speed(0.2).prefix("frame ");
+        if ui.add(field).on_hover_text(tip).accessible_name("Start frame").changed() {
+            o.start = frame - 1;
+        }
+        if ui.small_button("Playhead").on_hover_text("Start at the current frame").accessible_name("Start at playhead").clicked() {
+            o.start = engine.project.time_of(engine.slot()) as i64;
+        }
+    });
+}
+
+fn path_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+    start_field(ui, engine, o);
+    let Some(path) = &mut o.path else { return };
+    let tip = "Length of the move in frames, one tick per frame, both ends included. You can also drag its ends in the timeline.";
+    tipped_row(ui, "Duration", tip, |ui, tip| {
+        ui.add(DragValue::new(&mut path.ticks).range(2..=MAX_TICKS).speed(0.2).suffix(" frames"))
             .on_hover_text(tip)
-            .accessible_name("Frames on path");
-        let seconds = g.ticks as f64 / engine.project.fps;
+            .accessible_name("Duration");
+        let seconds = path.ticks as f64 / engine.project.fps;
         ui.weak(format!("{seconds:.2} s"));
     });
     let every = engine.project.per_picture;
@@ -426,52 +395,32 @@ fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
         ui.weak(format!("Shooting on {every}s: the long ticks are your exposures."));
     }
     row(ui, "Easing", |ui| {
-        egui::ComboBox::from_id_salt("easing").width(158.0).selected_text(g.easing.name()).show_ui(ui, |ui| {
+        let easing = &mut path.easing;
+        egui::ComboBox::from_id_salt("easing").width(158.0).selected_text(easing.name()).show_ui(ui, |ui| {
             for preset in Easing::PRESETS {
-                ui.selectable_value(&mut g.easing, preset, preset.name());
+                ui.selectable_value(easing, preset, preset.name());
             }
-            let custom = matches!(g.easing, Easing::Custom(_));
+            let custom = matches!(easing, Easing::Custom(_));
             if ui.selectable_label(custom, "Custom Bézier").clicked() && !custom {
-                g.easing = Easing::Custom(g.easing.as_custom());
+                *easing = Easing::Custom(easing.as_custom());
             }
-        });
+        }).response.accessible_name("Easing");
     });
-    curve_editor(ui, &mut g.easing);
-    let tip = "Frame of the first tick. The tick for the current frame is highlighted.";
-    tipped_row(ui, "Start frame", tip, |ui, tip| {
-        let mut frame = g.start + 1;
-        if ui
-            .add(DragValue::new(&mut frame).speed(0.2).prefix("frame "))
-            .on_hover_text(tip)
-            .accessible_name("Start frame")
-            .changed()
-        {
-            g.start = frame - 1;
-        }
-        if ui.small_button("Now").on_hover_text("Start at the current frame").clicked() {
-            g.start = engine.project.time_of(engine.slot()) as i64;
-        }
-    });
-    let tip = format!(
-        "Length of the ticks, {:.0}% of the frame height. Display only.",
-        g.tick_length * 100.0
-    );
+    curve_editor(ui, &mut path.easing);
+    let tip = format!("Length of the ticks, {:.0}% of the frame height. Display only.", path.tick_length * 100.0);
     tipped_row(ui, "Tick size", &tip, |ui, tip| {
-        ui.add(Slider::new(&mut g.tick_length, 0.01..=0.3).show_value(false))
-            .on_hover_text(tip)
-            .accessible_name("Tick size");
+        ui.add(Slider::new(&mut path.tick_length, 0.01..=0.3).show_value(false)).on_hover_text(tip).accessible_name("Tick size");
     });
     row(ui, "Color", |ui| {
-        ui.color_edit_button_srgb(&mut g.color);
+        ui.color_edit_button_srgb(&mut path.color);
         if ui.button("Reverse path").on_hover_text("Swaps the start and the end").clicked() {
-            g.anchors.reverse();
-            for a in &mut g.anchors {
+            path.anchors.reverse();
+            for a in &mut path.anchors {
                 std::mem::swap(&mut a.h_in, &mut a.h_out);
             }
         }
     });
     ui.weak("Double-click: add point. Alt-click: corner / smooth.");
-    ui.add_space(6.0);
 }
 
 /// Distance against time, with two handles to shape it.
@@ -508,68 +457,10 @@ fn curve_editor(ui: &mut Ui, easing: &mut Easing) {
     painter.text(plot.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "progress", font, WEAK);
 }
 
-fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    let project = &engine.project;
-    let open = section(ui, engine, "references", "References", out, |ui, out| {
-        if eye(ui, project.show_overlays, "references") {
-            out.push(Action::ShowOverlays { on: !project.show_overlays });
-        }
-        if icon_button(ui, icon::PLUS, "Add references", false, true).clicked() {
-            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
-        }
-        let record = icon_button(ui, icon::MICROPHONE, "Record voice-over", engine.recording().is_some(), engine.recording().is_none());
-        if record.on_hover_text(RECORD).clicked() {
-            out.push(Action::StartRecording);
-        }
-    });
-    if !open {
-        return;
-    }
-    let mut here = project.front_first().into_iter().filter(|o| project.shows(o)).peekable();
-    if here.peek().is_none() {
-        ui.weak("Video, images or audio to animate against.");
-    }
-    for overlay in here {
-        let chosen = engine.selected == Selected::Overlay(overlay.id);
-        let mut edited = overlay.clone();
-        ui.push_id(overlay.id, |ui| {
-            let toggle = if overlay.is_sound() { speaker } else { eye };
-            item(ui, chosen, &mut edited.name, toggle, &mut edited.visible, &mut edited.locked, |clicked, delete| {
-                if clicked {
-                    out.push(Action::Select { item: toggled(chosen, Selected::Overlay(overlay.id)) });
-                }
-                if delete {
-                    out.push(Action::DeleteOverlay { id: overlay.id });
-                }
-            });
-            if chosen {
-                overlay_fields(ui, engine, &mut edited, out);
-            }
-        });
-        if edited != *overlay {
-            out.push(Action::PutOverlay { overlay: edited });
-        }
-    }
-}
-
-fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
+/// When it plays, and how fast.
+fn timing_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
     let fps = engine.project.fps;
-    if o.is_sound() {
-        sound_fields(ui, engine, o, out);
-    } else {
-        placement_fields(ui, engine, o);
-    }
-    let tip = "Timeline frame where the clip starts. Below 1, it starts before the film does.";
-    tipped_row(ui, "Start frame", tip, |ui, tip| {
-        let mut frame = o.start + 1;
-        let field = DragValue::new(&mut frame).speed(0.2).prefix("frame ");
-        if ui.add(field).on_hover_text(tip).accessible_name("Start frame").changed() {
-            o.start = frame - 1;
-        }
-        if ui.small_button("Now").on_hover_text("Start at the current frame").clicked() {
-            o.start = engine.project.time_of(engine.slot()) as i64;
-        }
-    });
+    start_field(ui, engine, o);
     let sound = o.is_sound();
     if o.count > 1 {
         let tip = match o.timing {
@@ -636,39 +527,7 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
             ui.checkbox(&mut o.looped, "Repeat at the end");
         });
     }
-    let time = engine.project.time_of(engine.slot());
-    let inside = o.end(fps).is_none_or(|end| (time as i64) < end) && time as i64 > o.start && !o.locked;
-    let cut = egui::Button::new(format!("{}  Split at frame {}", icon::SCISSORS, time + 1)).shortcut_text("C");
-    if ui
-        .add_enabled(inside, cut)
-        .on_hover_text("Splits the clip before the current frame")
-        .on_disabled_hover_text("Move the playhead inside the clip to split it")
-        .accessible_name("Split clip")
-        .clicked()
-    {
-        out.push(Action::CutOverlay { id: Some(o.id), at: Some(time) });
-    }
-    if !sound {
-        more_fields(ui, engine, o);
-    }
-    ui.add_space(6.0);
-}
-
-/// What is seldom needed of a video or picture.
-fn more_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
-    let open = Id::unique("more about references");
-    let mut more = ui.data(|d| d.get_temp(open).unwrap_or(false));
-    let arrow = if more { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-    let button = egui::Button::new(RichText::new(format!("{arrow}  More")).color(WEAK)).frame(false);
-    if ui.add(button).accessible_name("More about this reference").clicked() {
-        more = !more;
-        ui.data_mut(|d| d.insert_temp(open, more));
-    }
-    if !more {
-        return;
-    }
-    exact_placement(ui, engine, o);
-    if o.count < 2 {
+    if sound || o.count < 2 {
         return;
     }
     row(ui, "Timing", |ui| {
@@ -699,21 +558,27 @@ fn more_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
     });
 }
 
-fn placement_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
-    let tip = "Opacity of the reference. Not exported.";
-    tipped_row(ui, "Opacity", tip, |ui, tip| {
-        ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Reference opacity");
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(LABEL + 8.0);
-        if ui.button("Reset transform").on_hover_text("Centered, scaled to fit, no rotation").clicked() {
-            (o.center, o.scale, o.rotation) = (pt(engine.project.aspect() / 2.0, 0.5), pt(1.0, 1.0), 0.0);
-        }
-    });
+fn split(ui: &mut Ui, engine: &Engine, o: &Overlay, out: &mut Actions) {
+    let time = engine.project.time_of(engine.slot());
+    let inside = o.end(engine.project.fps).is_none_or(|end| (time as i64) < end) && time as i64 > o.start;
+    let cut = egui::Button::new(format!("{}  Split at frame {}", icon::SCISSORS, time + 1)).shortcut_text("C");
+    if ui
+        .add_enabled(inside, cut)
+        .on_hover_text("Splits the clip before the current frame")
+        .on_disabled_hover_text("Move the playhead inside the clip to split it")
+        .accessible_name("Split clip")
+        .clicked()
+    {
+        out.push(Action::CutOverlay { id: Some(o.id), at: Some(time) });
+    }
 }
 
 /// In numbers, what can also be dragged in the picture.
-fn exact_placement(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+fn transform_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+    let tip = "Opacity over the frame. Not exported.";
+    tipped_row(ui, "Opacity", tip, |ui, tip| {
+        ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Layer opacity");
+    });
     let middle = engine.project.aspect() / 2.0;
     let tip = "Offset from the center, in percent of the frame height. You can also drag it in the viewer.";
     tipped_row(ui, "Position", tip, |ui, tip| {
@@ -744,6 +609,10 @@ fn exact_placement(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
         ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
             .on_hover_text(tip)
             .accessible_name("Rotation");
+        let reset = ui.small_button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
+        if reset.accessible_name("Reset transform").clicked() {
+            (o.center, o.scale, o.rotation) = (pt(middle, 0.5), pt(1.0, 1.0), 0.0);
+        }
     });
 }
 

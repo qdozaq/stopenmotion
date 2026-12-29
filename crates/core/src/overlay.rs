@@ -1,6 +1,8 @@
-//! Clips in the timeline: references to animate along with, which are videos or pictures laid over
-//! the picture and never part of the film, and the sounds that are.
+//! Clips on the layers of the timeline: videos, pictures and motion paths to animate along with, which
+//! are laid over the picture and never part of the film, and the sounds, which can be.
 
+use crate::MotionPath;
+use crate::guide::MAX_TICKS;
 use crate::pt::{Pt, pt};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,8 @@ pub enum Kind {
     Picture,
     /// Heard, not seen. Its `count` and `fps` are in units of [`SOUND_UNITS`] a second.
     Sound,
+    /// A motion path, with a tick for each frame it lasts.
+    Path,
 }
 
 /// How many "frames" a second of sound has. Fine enough for any cut to be exact to the ear.
@@ -67,7 +71,10 @@ pub struct Overlay {
     pub loop_from: f64,
     /// Looped only: how many project frames it lasts; None = for ever.
     pub length: Option<i64>,
-    /// Its row in the timeline. Row 0 is at the top, and in front in the picture.
+    /// Of a path only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<MotionPath>,
+    /// Its layer in the timeline. Row 0 is at the top, and in front in the picture.
     pub row: usize,
 }
 
@@ -99,6 +106,7 @@ impl Default for Overlay {
             source_out: 0.0,
             loop_from: 0.0,
             length: None,
+            path: None,
             row: 0,
         }
     }
@@ -113,9 +121,21 @@ impl Overlay {
     pub fn is_sound(&self) -> bool {
         self.kind == Kind::Sound
     }
-    /// Whether it is part of the film, unlike a reference.
+    pub fn is_path(&self) -> bool {
+        self.kind == Kind::Path
+    }
+    pub fn is_picture(&self) -> bool {
+        self.kind == Kind::Picture
+    }
+    /// Whether it can be part of the film. The rest is only seen while one works.
     pub fn in_film(&self) -> bool {
-        self.kind != Kind::Picture
+        self.is_sound()
+    }
+
+    /// The tick of a path to line the object up with at project frame `at`.
+    pub fn tick_for(&self, at: usize) -> Option<usize> {
+        let i = at as i64 - self.start;
+        (0..self.path.as_ref()?.ticks as i64).contains(&i).then_some(i as usize)
     }
 
     /// Seconds of the source that go by per second of the film.
@@ -186,6 +206,9 @@ impl Overlay {
 
     /// Project frames that one pass through its part of the source takes.
     pub fn pass(&self, project_fps: f64) -> i64 {
+        if let Some(path) = &self.path {
+            return path.ticks.max(1) as i64;
+        }
         let (from, to) = self.used();
         frames((to - from) / self.step(project_fps))
     }
@@ -202,6 +225,10 @@ impl Overlay {
 
     /// Changes the speed so that one pass takes `frames` project frames.
     pub fn fit_pass(&mut self, frames: i64, project_fps: f64) {
+        if let Some(path) = &mut self.path {
+            path.ticks = frames.clamp(2, MAX_TICKS as i64) as u32;
+            return;
+        }
         let (from, to) = self.used();
         let step = (to - from) / frames.max(1) as f64;
         self.timing = match self.timing {
@@ -211,10 +238,11 @@ impl Overlay {
     }
 
     /// Cuts it in two. It keeps what comes before project frame `at`; the rest is returned, and
-    /// shows exactly what it showed before. None if `at` is not inside it.
+    /// shows exactly what it showed before. None if `at` is not inside it, and for a path: its
+    /// easing is that of the whole move.
     pub fn cut(&mut self, at: i64, project_fps: f64) -> Option<Overlay> {
         let before = at - self.start;
-        if before <= 0 || self.duration(project_fps).is_some_and(|d| before >= d) {
+        if self.is_path() || before <= 0 || self.duration(project_fps).is_some_and(|d| before >= d) {
             return None;
         }
         let rest = self.starting_at(at, project_fps);
@@ -229,6 +257,15 @@ impl Overlay {
     /// Moves its start or end, showing more or less of the source while the rest stays where it is.
     /// Goes as far as there is source, and never below one frame.
     pub fn trim(&mut self, start: Option<i64>, end: Option<i64>, project_fps: f64) {
+        if self.is_path() {
+            // The same move in more or fewer frames.
+            let last = self.start + self.pass(project_fps);
+            let start = start.unwrap_or(self.start).clamp(last - MAX_TICKS as i64, last - 2);
+            let end = end.unwrap_or(last);
+            self.fit_pass(end - start, project_fps);
+            self.start = start;
+            return;
+        }
         let step = self.step(project_fps);
         let (from, _) = self.used();
         if let Some(mut start) = start {

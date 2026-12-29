@@ -1,11 +1,12 @@
 //! The project: its frames in playing order, and everything drawn around them.
 
-use crate::{Angle, Guide, Onion, Overlay, Pictures};
+use crate::{Angle, Onion, Overlay, Pictures};
 use serde::{Deserialize, Serialize};
 
-/// 2 has angles. Projects without any are still saved as 1, which older versions can open.
+/// 2 has angles, 4 has motion paths as layers. Projects without are still saved as 1, which older
+/// versions can open.
 /// 3 had titles for a few days: such a project is left alone rather than opened without them.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 4;
 pub const MIN_FPS: f64 = 1.0;
 pub const MAX_FPS: f64 = 60.0;
 
@@ -80,8 +81,6 @@ pub struct Project {
     pub shape_moves: bool,
     /// Lines that divide the picture in thirds.
     pub show_grid: bool,
-    pub show_guides: bool,
-    pub guides: Vec<Guide>,
     pub show_overlays: bool,
     pub overlays: Vec<Overlay>,
     /// Pictures that were in the film, and where, to put them back.
@@ -134,8 +133,6 @@ impl Default for Project {
             shape_at: 0.5,
             shape_moves: false,
             show_grid: false,
-            show_guides: true,
-            guides: Vec::new(),
             show_overlays: true,
             overlays: Vec::new(),
             taken_out: Vec::new(),
@@ -352,7 +349,7 @@ impl Project {
         }
     }
 
-    /// The frame number guides and overlays go by. Live counts as the frame about to be taken.
+    /// The frame number that layers go by. Live counts as the frame about to be taken.
     pub fn time_of(&self, slot: Slot) -> usize {
         match slot {
             Slot::Live => self.live_at,
@@ -446,9 +443,6 @@ impl Project {
         Some(if before > live { before - 1 } else { before })
     }
 
-    pub fn guide(&self, id: u64) -> Option<&Guide> {
-        self.guides.iter().find(|g| g.id == id)
-    }
     pub fn overlay(&self, id: u64) -> Option<&Overlay> {
         self.overlays.iter().find(|o| o.id == id)
     }
@@ -474,9 +468,6 @@ impl Project {
         self.onion.after = self.onion.after.min(20);
         self.sanitize_angles();
         self.taken_out.retain(|t| t.pictures.values().all(|file| crate::store::is_plain(file)));
-        for g in &mut self.guides {
-            sanitize_guide(g);
-        }
         for o in &mut self.overlays {
             sanitize_overlay(o);
         }
@@ -484,7 +475,7 @@ impl Project {
         const TOO_BIG: u64 = 1 << 53;
         let ids = || {
             let frames = self.frames.iter().map(|f| f.id);
-            frames.chain(self.angles.iter().map(|a| a.id)).chain(self.guides.iter().map(|g| g.id)).chain(self.overlays.iter().map(|o| o.id))
+            frames.chain(self.angles.iter().map(|a| a.id)).chain(self.overlays.iter().map(|o| o.id))
         };
         let used = ids().filter(|id| *id < TOO_BIG).max().unwrap_or(0);
         let mut next = if self.next_id < TOO_BIG { self.next_id.max(used + 1) } else { used + 1 };
@@ -494,7 +485,6 @@ impl Project {
             .frames
             .iter_mut()
             .map(|f| &mut f.id)
-            .chain(self.guides.iter_mut().map(|g| &mut g.id))
             .chain(self.overlays.iter_mut().map(|o| &mut o.id));
         for id in all {
             if *id == 0 || *id >= TOO_BIG || !seen.insert(*id) {
@@ -511,20 +501,25 @@ impl Project {
 /// Keeps sums of frame numbers from overflowing.
 const FAR: i64 = 1_000_000;
 
-pub fn sanitize_guide(g: &mut Guide) {
-    g.start = g.start.clamp(-FAR, FAR);
-    if let crate::Easing::Custom(c) = &mut g.easing {
+fn sanitize_path(path: &mut crate::MotionPath) {
+    if let crate::Easing::Custom(c) = &mut path.easing {
         for v in c {
             *v = if v.is_finite() { v.clamp(-10.0, 10.0) } else { 0.5 };
         }
     }
-    g.ticks = g.ticks.clamp(2, crate::guide::MAX_TICKS);
-    g.tick_length = if g.tick_length.is_finite() { g.tick_length.clamp(0.0, 2.0) } else { 0.05 };
-    g.anchors.retain(|a| [a.p, a.h_in, a.h_out].iter().all(|p| p.x.abs() < 100.0 && p.y.abs() < 100.0));
+    path.ticks = path.ticks.clamp(2, crate::guide::MAX_TICKS);
+    path.tick_length = if path.tick_length.is_finite() { path.tick_length.clamp(0.0, 2.0) } else { 0.05 };
+    path.anchors.retain(|a| [a.p, a.h_in, a.h_out].iter().all(|p| p.x.abs() < 100.0 && p.y.abs() < 100.0));
 }
 
 pub fn sanitize_overlay(o: &mut Overlay) {
     use crate::Timing;
+    if o.is_path() {
+        sanitize_path(o.path.get_or_insert_default());
+        (o.looped, o.length) = (false, None);
+    } else {
+        o.path = None;
+    }
     o.start = o.start.clamp(-FAR, FAR);
     o.count = o.count.min(10_000_000);
     let or = |v: f32, or: f32| if v.is_finite() { v } else { or };
@@ -696,16 +691,13 @@ mod tests {
         p.next_id = u64::MAX;
         p.frames[0].id = u64::MAX;
         p.range = Some([0, usize::MAX]);
-        p.guides.push(Guide {
-            start: i64::MIN,
-            easing: crate::Easing::Custom([f32::INFINITY, 0.0, 1.0, 1.0]),
-            ..Default::default()
-        });
+        let path = crate::MotionPath { ticks: u32::MAX, easing: crate::Easing::Custom([f32::INFINITY, 0.0, 1.0, 1.0]), ..Default::default() };
+        p.overlays.push(Overlay { start: i64::MIN, kind: crate::Kind::Path, path: Some(path), ..Default::default() });
         p.overlays.push(Overlay { start: i64::MAX, count: usize::MAX, ..Default::default() });
         p.sanitize();
         assert!(p.next_id < 10 && p.range.is_none());
-        assert_eq!(p.guides[0].tick_for(3), None);
-        assert_eq!(p.overlays[0].source_index(3, 12.0), None);
+        assert_eq!(p.overlays[0].tick_for(3), None);
+        assert_eq!(p.overlays[1].source_index(3, 12.0), None);
         assert!(p.last_pos() <= 100_000);
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
@@ -811,16 +803,16 @@ mod tests {
         p.live_at = 40;
         p.range = Some([1, 9]);
         p.frames[1].id = p.frames[0].id;
-        p.guides.push(Guide { ticks: 0, ..Default::default() });
         p.overlays.push(Overlay { opacity: f32::INFINITY, ..Default::default() });
+        p.overlays.push(Overlay { kind: crate::Kind::Path, ..Default::default() });
         p.next_id = 0;
         p.sanitize();
         assert_eq!((p.fps, p.live_at, p.range), (12.0, 2, None));
         let mut ids =
-            [p.frames[0].id, p.frames[1].id, p.guides[0].id, p.overlays[0].id, p.next_id].to_vec();
+            [p.frames[0].id, p.frames[1].id, p.overlays[1].id, p.overlays[0].id, p.next_id].to_vec();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 5);
-        assert_eq!(p.overlays[0].opacity, 0.5);
+        assert_eq!((p.overlays[0].opacity, p.overlays[1].duration(12.0)), (0.5, Some(12)));
     }
 }

@@ -2,7 +2,7 @@
 
 use super::Actions;
 use super::canvas::paint_fitted;
-use super::clips::{self, Clips};
+use super::layers::{self, HEAD, Layers};
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK, icon_button};
 use crate::action::{Action, UiState};
 use crate::engine::{Engine, count};
@@ -20,9 +20,9 @@ const RULER: f32 = 22.0;
 const CELL: f32 = 66.0;
 pub const GAP: f32 = 2.0;
 
-/// The whole panel. It depends on how many rows of references there are.
-pub fn height() -> f32 {
-    BAR + RULER + CELL + clips::height() + 14.0
+/// The whole panel. Only the user changes it, by dragging its upper edge.
+pub fn height(engine: &Engine, window: f32) -> f32 {
+    BAR + RULER + CELL + layers::height(engine, window) + 14.0
 }
 
 #[derive(Default)]
@@ -32,7 +32,7 @@ pub struct Timeline {
     drag: Option<Drag>,
     /// Frame a context menu was opened on.
     menu: usize,
-    clips: Clips,
+    layers: Layers,
     /// The whole film is to be made to fit.
     fit: bool,
 }
@@ -59,7 +59,7 @@ impl Timeline {
         let area = ui.max_rect();
         if std::mem::take(&mut self.fit) {
             let slots = (engine.project.frames.len() + 1).max(1) as f32;
-            let zoom = ((area.width() - 24.0) / slots).clamp(12.0, 108.0);
+            let zoom = ((area.width() - HEAD - 24.0) / slots).clamp(12.0, 108.0);
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
         let bar = Rect::from_min_size(area.min, vec2(area.width(), BAR));
@@ -70,10 +70,30 @@ impl Timeline {
         });
         let strip = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
         ui.painter().rect_filled(strip, 0.0, theme::SUNKEN);
-        ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| self.strip(ui, engine, images, out));
+        let heads = Rect::from_min_max(strip.min, pos2(strip.left() + HEAD, strip.bottom()));
+        // Without the scroll bar under the frames.
+        let layers = Rect::from_min_max(strip.min + vec2(0.0, RULER + CELL), strip.max - vec2(0.0, 14.0));
+        self.layers.scroll(ui, layers, engine);
+        ui.scope_builder(UiBuilder::new().max_rect(strip.with_min_x(heads.right())), |ui| {
+            ui.set_clip_rect(strip.with_min_x(heads.right()));
+            self.strip(ui, layers.height(), engine, images, out);
+        });
+        ui.painter().rect_filled(heads, 0.0, theme::PANEL);
+        ui.painter().vline(heads.right(), heads.y_range(), Stroke::new(1.0, theme::LINE));
+        let title = Rect::from_min_size(heads.min, vec2(HEAD, RULER)).shrink2(vec2(8.0, 0.0));
+        ui.scope_builder(UiBuilder::new().max_rect(title).layout(Layout::left_to_right(Align::Center)), |ui| {
+            self.layers.title(ui, engine, out);
+        });
+        let frames = Rect::from_min_size(heads.min + vec2(0.0, RULER), vec2(HEAD, CELL));
+        let at = frames.left_center() + vec2(10.0, -3.0);
+        ui.painter().text(at, Align2::LEFT_CENTER, icon::CAMERA, FontId::proportional(15.0), WEAK);
+        ui.painter().text(at + vec2(24.0, 0.0), Align2::LEFT_CENTER, "Frames", FontId::proportional(13.0), TEXT);
+        ui.painter().hline(heads.x_range(), layers.top(), Stroke::new(1.0, theme::LINE));
+        self.layers.heads(ui, layers.with_max_x(heads.right() - 1.0), engine, out);
+        resize(ui, area, engine, out);
     }
 
-    fn strip(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
+    fn strip(&mut self, ui: &mut Ui, rows: f32, engine: &Engine, images: &mut Images, out: &mut Actions) {
         let project = &engine.project;
         let slots = project.last_pos() + 1;
         let cell = engine.ui.timeline_zoom;
@@ -83,7 +103,6 @@ impl Timeline {
             // Room to drag a clip to past the end.
             width += ui.available_width() * 0.4;
         }
-        let rows = clips::height();
         ScrollArea::horizontal().auto_shrink(false).id_salt(engine.epoch).show_viewport(ui, |ui, visible| {
             let (rect, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), RULER + CELL + rows), Sense::hover());
             let left = rect.left() + PAD;
@@ -202,8 +221,8 @@ impl Timeline {
             self.scrub(ui, &on_ruler, engine, &x_of, &pos_at, out);
             self.frames(ui, &on_cells, engine, cells, &x_of, &pos_at, out);
             let below = Rect::from_min_max(cells.left_bottom(), rect.max);
-            self.clips.show(ui, below, left, cell, engine, images, out);
-            let dragging = self.drag.is_some() || self.clips.dragging();
+            self.layers.show(ui, below, left, cell, engine, images, out);
+            let dragging = self.drag.is_some() || self.layers.dragging();
 
             // Keep the playhead in sight when it moves, but let the user scroll away from it.
             let now = Some((engine.epoch, engine.pos, cell.to_bits() ^ ui.pixels_per_point().to_bits()));
@@ -514,6 +533,22 @@ pub fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect:
     }
     let uv = Rect::from_center_size(pos2(0.5, 0.5), vec2(part, 1.0));
     painter.image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+/// The upper edge of the panel, to make room for more layers.
+fn resize(ui: &Ui, area: Rect, engine: &Engine, out: &mut Actions) {
+    let edge = Rect::from_center_size(area.center_top(), vec2(area.width(), 6.0));
+    let r = ui.interact(edge, ui.scope_id().with("height"), Sense::drag());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Timeline height"));
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        ui.painter().hline(area.x_range(), area.top() + 1.0, Stroke::new(2.0, ACCENT));
+    }
+    if r.dragged() && r.drag_delta().y != 0.0 {
+        // From what is seen, not from a height that the window had no room for.
+        let now = layers::height(engine, ui.ctx().content_rect().height());
+        out.push(Action::Ui { ui: UiState { layers_height: now - r.drag_delta().y, ..engine.ui.clone() } });
+    }
 }
 
 /// The time a picture stays up after its first frame, as one piece with it.

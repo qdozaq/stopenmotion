@@ -120,7 +120,6 @@ impl Project {
                 self.remove(i, i);
             }
         }
-        self.guides.retain(|g| g.angle != id);
         self.overlays.retain(|o| o.in_film() || o.angle != id);
         self.close_rows();
         if self.view == id {
@@ -163,7 +162,6 @@ impl Project {
         if !ids.contains(&self.view) {
             self.view = 0;
         }
-        self.guides.iter_mut().filter(|g| !ids.contains(&g.angle)).for_each(|g| g.angle = 0);
         self.overlays.iter_mut().filter(|o| !ids.contains(&o.angle)).for_each(|o| o.angle = 0);
     }
 }
@@ -171,7 +169,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Guide, Kind};
+    use crate::Kind;
 
     fn shot(pictures: &[(u64, &str)]) -> Pictures {
         pictures.iter().map(|(a, f)| (*a, (*f).to_owned())).collect()
@@ -209,14 +207,15 @@ mod tests {
         let mut p = Project::default();
         let b = p.add_angle(None, None).unwrap();
         p.insert_shots(0, [shot(&[(0, "a"), (b, "b")]), shot(&[(b, "only")])]);
-        p.guides = vec![Guide { id: 50, angle: b, ..Default::default() }, Guide { id: 51, ..Default::default() }];
         p.overlays = vec![
             Overlay { id: 60, angle: b, count: 5, ..Default::default() },
             Overlay { id: 61, angle: b, count: 5, row: 1, kind: Kind::Sound, ..Default::default() },
+            Overlay { id: 50, angle: b, row: 2, kind: Kind::Path, path: Some(Default::default()), ..Default::default() },
+            Overlay { id: 51, row: 3, kind: Kind::Path, path: Some(Default::default()), ..Default::default() },
         ];
         assert!(!p.remove_angle(0) && p.remove_angle(b) && !p.remove_angle(b));
         assert_eq!((p.frames.len(), p.live_at, p.view), (1, 1, 0));
-        assert_eq!((p.guides[0].id, p.guides.len(), p.overlays[0].id, p.overlays[0].row), (51, 1, 61, 0));
+        assert_eq!(p.overlays.iter().map(|o| (o.id, o.row)).collect::<Vec<_>>(), [(61, 0), (51, 1)]);
     }
 
     #[test]
@@ -224,9 +223,9 @@ mod tests {
         let mut p = Project { view: 77, ..Default::default() };
         p.angles = vec![Angle { id: 3, width: 0, ..Default::default() }, Angle { id: 3, ..Default::default() }, Angle::default()];
         p.insert_shots(0, [shot(&[(0, "a"), (3, "b"), (8, "x")])]);
-        p.guides = vec![Guide { id: 5, angle: 9, ..Default::default() }];
+        p.overlays = vec![Overlay { id: 5, angle: 9, kind: Kind::Path, ..Default::default() }];
         p.sanitize();
-        assert_eq!((p.angles.len(), p.angles[0].width, p.view, p.guides[0].angle), (1, 16, 0, 0));
+        assert_eq!((p.angles.len(), p.angles[0].width, p.view, p.overlays[0].angle), (1, 16, 0, 0));
         assert_eq!(p.frames[0].pictures(), shot(&[(0, "a"), (3, "b")]));
         assert!(p.new_id() > 3);
         while p.add_angle(None, None).is_some() {}

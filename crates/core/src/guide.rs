@@ -116,38 +116,24 @@ impl Anchor {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Guide {
-    pub id: u64,
-    /// The angle it is drawn over.
-    pub angle: u64,
-    pub name: String,
-    pub visible: bool,
-    pub locked: bool,
+pub struct MotionPath {
     pub color: [u8; 3],
     pub anchors: Vec<Anchor>,
-    /// Number of ticks, both ends included.
+    /// Number of ticks, both ends included: one for each frame that the layer lasts.
     pub ticks: u32,
     pub easing: Easing,
     /// Length of a tick in canvas units.
     pub tick_length: f32,
-    /// Project frame (from 0) the first tick belongs to; later ticks follow one per frame.
-    pub start: i64,
 }
 
-impl Default for Guide {
+impl Default for MotionPath {
     fn default() -> Self {
-        Guide {
-            id: 0,
-            angle: 0,
-            name: String::new(),
-            visible: true,
-            locked: false,
+        MotionPath {
             color: [255, 196, 61],
             anchors: Vec::new(),
             ticks: 12,
             easing: Easing::Linear,
             tick_length: 0.05,
-            start: 0,
         }
     }
 }
@@ -161,7 +147,7 @@ pub struct Tick {
     pub normal: Pt,
 }
 
-impl Guide {
+impl MotionPath {
     pub fn path(&self) -> Path {
         Path::new(&self.anchors)
     }
@@ -178,12 +164,6 @@ impl Guide {
                 Tick { p, normal: tangent.perp() }
             })
             .collect()
-    }
-
-    /// The tick to line the object up with at project frame `at`.
-    pub fn tick_for(&self, at: usize) -> Option<usize> {
-        let i = at as i64 - self.start;
-        (0..self.ticks.clamp(2, MAX_TICKS) as i64).contains(&i).then_some(i as usize)
     }
 
     /// Splits the segment at `t` without changing its shape, adding an anchor there.
@@ -292,16 +272,16 @@ fn derivative(c: &[Pt; 4], t: f32) -> Pt {
 mod tests {
     use super::*;
 
-    fn line(easing: Easing, ticks: u32) -> Guide {
-        Guide {
+    fn line(easing: Easing, ticks: u32) -> MotionPath {
+        MotionPath {
             anchors: vec![Anchor::corner(pt(0.0, 0.5)), Anchor::corner(pt(1.0, 0.5))],
             easing,
             ticks,
             ..Default::default()
         }
     }
-    fn curve() -> Guide {
-        Guide {
+    fn curve() -> MotionPath {
+        MotionPath {
             anchors: vec![
                 Anchor { p: pt(0.1, 0.9), h_out: pt(0.0, -0.9), ..Default::default() },
                 Anchor { p: pt(1.5, 0.8), h_in: pt(-0.2, -0.6), h_out: pt(0.1, 0.3) },
@@ -310,7 +290,7 @@ mod tests {
             ..Default::default()
         }
     }
-    fn gaps(g: &Guide) -> Vec<f32> {
+    fn gaps(g: &MotionPath) -> Vec<f32> {
         g.tick_marks().windows(2).map(|w| (w[1].p - w[0].p).len()).collect()
     }
 
@@ -323,7 +303,7 @@ mod tests {
 
     #[test]
     fn linear_spacing_is_by_distance_even_on_a_bent_path() {
-        let g = Guide { ticks: 200, ..curve() };
+        let g = MotionPath { ticks: 200, ..curve() };
         let gaps = gaps(&g);
         let mean = gaps.iter().sum::<f32>() / gaps.len() as f32;
         assert!(gaps.iter().all(|x| (x - mean).abs() < mean * 0.03), "{gaps:?}");
@@ -366,7 +346,7 @@ mod tests {
 
     #[test]
     fn ticks_stand_across_the_path_and_touch_both_ends() {
-        let g = Guide { ticks: 20, ..curve() };
+        let g = MotionPath { ticks: 20, ..curve() };
         let marks = g.tick_marks();
         assert!((marks[0].p - g.anchors[0].p).len() < 1e-4);
         assert!((marks[19].p - g.anchors[2].p).len() < 1e-4);
@@ -379,8 +359,8 @@ mod tests {
 
     #[test]
     fn degenerate_paths_are_safe() {
-        assert!(Guide::default().tick_marks().is_empty());
-        let dot = Guide { anchors: vec![Anchor::corner(pt(0.2, 0.2)); 3], ..Default::default() };
+        assert!(MotionPath::default().tick_marks().is_empty());
+        let dot = MotionPath { anchors: vec![Anchor::corner(pt(0.2, 0.2)); 3], ..Default::default() };
         assert!(dot.tick_marks().iter().all(|m| m.normal.x.is_finite() && m.p.x.is_finite()));
         assert_eq!(line(Easing::Linear, 0).tick_marks().len(), 2);
     }
@@ -403,11 +383,5 @@ mod tests {
         let (segment, t, d) = curve().path().nearest(pt(1.7, 0.25)).unwrap();
         assert_eq!(segment, 1);
         assert!(t > 0.8 && d < 0.05);
-    }
-
-    #[test]
-    fn tick_follows_the_playhead() {
-        let g = Guide { start: 4, ..line(Easing::Linear, 3) };
-        assert_eq!([3, 4, 6, 7].map(|f| g.tick_for(f)), [None, Some(0), Some(2), None]);
     }
 }

@@ -12,7 +12,7 @@ pub mod rows;
 pub mod store;
 
 pub use angles::{Angle, Pictures};
-pub use guide::{Anchor, Easing, Guide};
+pub use guide::{Anchor, Easing, MotionPath};
 pub use onion::Onion;
 pub use overlay::{Kind, Overlay, Timing};
 pub use project::{Frame, Project, Slot, TakenOut};

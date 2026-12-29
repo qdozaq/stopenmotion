@@ -1,4 +1,4 @@
-//! The picture, with onion skins, overlays and guides on it, and the tools to edit those.
+//! The picture, with onion skins and layers on it, and the tools to edit those.
 
 use super::theme::{self, ACCENT, LIVE, WEAK};
 use super::Actions;
@@ -13,7 +13,7 @@ use eframe::egui::{
 use std::time::Duration;
 use stopenmotion_camera::Status;
 use stopenmotion_core::pt::pt;
-use stopenmotion_core::{Anchor, Guide, Overlay, Pt, Slot};
+use stopenmotion_core::{Anchor, Kind, MotionPath, Overlay, Pt, Slot};
 
 /// How near the pointer must be to grab something, in points.
 const GRAB: f32 = 9.0;
@@ -24,7 +24,7 @@ pub struct Canvas {
     drag: Option<Drag>,
     /// The path being drawn with the pen.
     draft: Vec<Anchor>,
-    /// Anchor last clicked: (guide id, index).
+    /// Anchor last clicked: (id of the path, index).
     anchor: Option<(u64, usize)>,
     /// The last picture shown, to hold on to while the next one loads.
     held: Option<TextureHandle>,
@@ -35,9 +35,9 @@ pub struct Canvas {
 
 /// What is being dragged, with how it was when the drag began.
 enum Drag {
-    Anchor { guide: Guide, index: usize },
-    Handle { guide: Guide, index: usize, out: bool },
-    Guide { guide: Guide, from: Pt },
+    Anchor { layer: Overlay, index: usize },
+    Handle { layer: Overlay, index: usize, out: bool },
+    Path { layer: Overlay, from: Pt },
     Move { overlay: Overlay, from: Pt },
     Scale { overlay: Overlay, from: Pt },
     Rotate { overlay: Overlay, from: Pt },
@@ -106,8 +106,19 @@ impl Canvas {
             paint_skins(&picture, view.rect, engine, images);
         }
         if engine.project.show_overlays && !engine.pictures_only() {
-            for overlay in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o)) {
-                paint_overlay(&picture, view, engine, images, overlay);
+            let time = engine.project.time_of(engine.slot());
+            for layer in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o)) {
+                match &layer.path {
+                    Some(path) => {
+                        // Others are about other moments.
+                        let now = layer.tick_for(time);
+                        let faint = now.is_none() && engine.selected != Selected::Overlay(layer.id);
+                        let mut painter = painter.clone();
+                        painter.multiply_opacity(if faint { 0.4 } else { 1.0 });
+                        paint_ticks(&painter, view, path, now, engine.project.per_picture);
+                    }
+                    None => paint_overlay(&picture, view, engine, images, layer),
+                }
             }
         }
         if let Some(gone) = engine.shutter_at.map(|at| at.elapsed()).filter(|g| *g < FLASH) {
@@ -122,12 +133,6 @@ impl Canvas {
         }
 
         let playing = engine.playing();
-        let time = engine.project.time_of(engine.slot());
-        if engine.project.show_guides && !engine.pictures_only() {
-            for guide in engine.project.guides.iter().filter(|g| g.visible && g.angle == engine.project.view) {
-                paint_guide(&painter, view, guide, guide.tick_for(time), engine.project.per_picture);
-            }
-        }
         if let Some(at) = engine.timer_at.filter(|_| engine.slot() == Slot::Live).or(engine.speak_at()) {
             countdown(&painter, view.rect, at);
             ui.ctx().request_repaint_after(Duration::from_millis(50));
@@ -234,15 +239,15 @@ impl Canvas {
 
     fn paint_selection(&self, painter: &Painter, view: View, engine: &Engine) {
         match engine.selected {
-            Selected::Guide(id) if engine.project.show_guides => {
-                let Some(guide) = engine.project.guide(id).filter(|g| g.visible && !g.locked) else { return };
-                let current = self.anchor.filter(|(g, _)| *g == id).map(|(_, i)| i);
-                paint_anchors(painter, view, &guide.anchors, current, false);
-            }
             Selected::Overlay(id) if engine.project.show_overlays => {
+                if let Some((layer, path)) = editable_path(engine, id) {
+                    let current = self.anchor.filter(|(of, _)| *of == layer.id).map(|(_, i)| i);
+                    paint_anchors(painter, view, &path.anchors, current, false);
+                    return;
+                }
                 // Around nothing they would only be in the way.
                 let time = engine.project.time_of(engine.slot());
-                let shown = |o: &&Overlay| laid_over(engine, o) && o.source_index(time, engine.project.fps).is_some();
+                let shown = |o: &&Overlay| o.is_picture() && laid_over(engine, o) && o.source_index(time, engine.project.fps).is_some();
                 let Some(overlay) = engine.project.overlay(id).filter(shown) else { return };
                 let corners = overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c));
                 let color = if overlay.locked { WEAK } else { ACCENT };
@@ -296,8 +301,7 @@ impl Canvas {
             if let Some(p) = pointer.filter(|_| !down) {
                 anchors.push(Anchor::corner(view.to_canvas(p)));
             }
-            let guide = Guide { anchors, ..Default::default() };
-            paint_path(painter, view, &guide);
+            paint_path(painter, view, &MotionPath { anchors, ..Default::default() });
             paint_anchors(painter, view, &self.draft, self.draft.len().checked_sub(1), true);
         }
         let hint = match self.draft.len() {
@@ -314,7 +318,8 @@ impl Canvas {
             return;
         }
         let start = engine.project.time_of(engine.slot()) as i64;
-        out.push(Action::PutGuide { guide: Guide { anchors, start, ..Default::default() } });
+        let path = Some(MotionPath { anchors, ..Default::default() });
+        out.push(Action::PutOverlay { overlay: Overlay { kind: Kind::Path, start, path, ..Default::default() } });
         out.push(Action::SetTool { tool: Tool::Select });
     }
 
@@ -341,18 +346,16 @@ impl Canvas {
             return true;
         }
         // With one point of a path picked, Delete removes that point.
-        if let (Key::Delete | Key::Backspace, Selected::Guide(id), Some((of, index))) =
+        if let (Key::Delete | Key::Backspace, Selected::Overlay(id), Some((of, index))) =
             (key, engine.selected, self.anchor)
             && of == id
             && engine.picked.is_none()
-            && let Some(guide) = engine.project.guide(id).filter(|g| g.visible && !g.locked)
-            && guide.anchors.len() > 2
-            && index < guide.anchors.len()
+            && let Some((layer, path)) = editable_path(engine, id)
+            && path.anchors.len() > 2
+            && index < path.anchors.len()
         {
-            let mut guide = guide.clone();
-            guide.anchors.remove(index);
             self.anchor = None;
-            out.push(Action::PutGuide { guide });
+            out.push(changed(layer, |path| _ = path.anchors.remove(index)));
             return true;
         }
         false
@@ -384,7 +387,7 @@ impl Canvas {
         if self.drag.is_none() {
             let cursor = match &under {
                 Some(Drag::Anchor { .. } | Drag::Handle { .. }) => CursorIcon::Crosshair,
-                Some(Drag::Guide { .. } | Drag::Move { .. }) => CursorIcon::Move,
+                Some(Drag::Path { .. } | Drag::Move { .. }) => CursorIcon::Move,
                 Some(Drag::Scale { overlay, .. }) => {
                     let d = pointer - view.to_screen(overlay.center);
                     if d.x * d.y > 0.0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw }
@@ -399,23 +402,21 @@ impl Canvas {
         }
         match under {
             // On the line itself; on a point there is one already.
-            Some(Drag::Guide { mut guide, .. }) if response.double_clicked() => {
-                if let Some((_, segment, t)) = path_at(view, pointer, engine) {
-                    guide.insert_anchor(segment, t);
-                    self.anchor = Some((guide.id, segment + 1));
-                    out.push(Action::PutGuide { guide });
+            Some(Drag::Path { layer, .. }) if response.double_clicked() => {
+                if let Some((segment, t)) = near_path(view, pointer, engine, &layer) {
+                    self.anchor = Some((layer.id, segment + 1));
+                    out.push(changed(&layer, |path| path.insert_anchor(segment, t)));
                 }
             }
             // Alt-click switches a point between a corner and a curve.
-            Some(Drag::Anchor { mut guide, index }) if modifiers.alt => {
-                toggle_corner(&mut guide, index);
-                out.push(Action::PutGuide { guide });
+            Some(Drag::Anchor { layer, index }) if modifiers.alt => {
+                out.push(changed(&layer, |path| toggle_corner(path, index)));
             }
             Some(Drag::Part { .. }) => {
                 let time = engine.project.time_of(engine.slot());
                 let here = view.to_canvas(pointer);
                 let on = |o: &&Overlay| {
-                    laid_over(engine, o) && !o.locked && o.source_index(time, engine.project.fps).is_some() && o.contains(here, engine.project.aspect())
+                    o.is_picture() && laid_over(engine, o) && !o.locked && o.source_index(time, engine.project.fps).is_some() && o.contains(here, engine.project.aspect())
                 };
                 let item = engine.project.front_first().into_iter().find(on).map_or(Selected::None, |o| Selected::Overlay(o.id));
                 self.anchor = None;
@@ -447,18 +448,17 @@ fn laid_over(engine: &Engine, overlay: &Overlay) -> bool {
 fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     let p = &engine.project;
     let here = view.to_canvas(at);
-    let editable = |g: &&Guide| p.show_guides && g.visible && !g.locked && g.angle == p.view;
-    if let Selected::Guide(id) = engine.selected
-        && let Some(guide) = p.guide(id).filter(editable)
+    if let Selected::Overlay(id) = engine.selected
+        && let Some((layer, path)) = editable_path(engine, id)
     {
         // The nearest of its points and handles, a point winning a tie: a handle may be very short.
         let mut near: Vec<(f32, Drag)> = Vec::new();
-        for (index, a) in guide.anchors.iter().enumerate() {
-            near.push((view.to_screen(a.p).distance(at), Drag::Anchor { guide: guide.clone(), index }));
-            for (out, handle, used) in [(true, a.h_out, index + 1 < guide.anchors.len()), (false, a.h_in, index > 0)] {
+        for (index, a) in path.anchors.iter().enumerate() {
+            near.push((view.to_screen(a.p).distance(at), Drag::Anchor { layer: layer.clone(), index }));
+            for (out, handle, used) in [(true, a.h_out, index + 1 < path.anchors.len()), (false, a.h_in, index > 0)] {
                 if used && handle != Pt::default() {
                     let distance = view.to_screen(a.p + handle).distance(at);
-                    near.push((distance, Drag::Handle { guide: guide.clone(), index, out }));
+                    near.push((distance, Drag::Handle { layer: layer.clone(), index, out }));
                 }
             }
         }
@@ -466,11 +466,15 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
         if let Some((_, drag)) = nearest.filter(|(distance, _)| *distance <= GRAB) {
             return Some(drag);
         }
+        // The line of the chosen one, whatever is in front of it.
+        if near_path(view, at, engine, layer).is_some() {
+            return Some(Drag::Path { layer: layer.clone(), from: here });
+        }
     }
     let usable = |o: &&Overlay| p.show_overlays && !o.locked && laid_over(engine, o);
     let now = p.time_of(engine.slot());
     if let Selected::Overlay(id) = engine.selected
-        && let Some(o) = p.overlay(id).filter(usable).filter(|o| o.source_index(now, p.fps).is_some())
+        && let Some(o) = p.overlay(id).filter(usable).filter(|o| o.is_picture() && o.source_index(now, p.fps).is_some())
     {
         if rotate_knob(view, o, p.aspect()).distance(at) <= GRAB {
             return Some(Drag::Rotate { overlay: o.clone(), from: here });
@@ -479,17 +483,17 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
             return Some(Drag::Scale { overlay: o.clone(), from: here });
         }
     }
-    for guide in p.guides.iter().rev().filter(editable) {
-        if let Some(index) = guide.anchors.iter().position(|a| view.near(a.p, at)) {
-            return Some(Drag::Anchor { guide: guide.clone(), index });
-        }
+    // Paths are thin, so they are found through a picture that lies on them.
+    let layers: Vec<&Overlay> = p.front_first().into_iter().filter(usable).collect();
+    let points = |o: &&Overlay| o.path.as_ref()?.anchors.iter().position(|a| view.near(a.p, at));
+    if let Some((layer, index)) = layers.iter().find_map(|o| Some((*o, points(o)?))) {
+        return Some(Drag::Anchor { layer: layer.clone(), index });
     }
-    if let Some((guide, ..)) = path_at(view, at, engine) {
-        return Some(Drag::Guide { guide: guide.clone(), from: here });
+    if let Some(layer) = layers.iter().find(|o| near_path(view, at, engine, o).is_some()) {
+        return Some(Drag::Path { layer: (*layer).clone(), from: here });
     }
     let time = p.time_of(engine.slot());
-    let shows = |o: &&Overlay| o.source_index(time, p.fps).is_some();
-    let overlay = p.front_first().into_iter().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()));
+    let overlay = layers.into_iter().find(|o| o.is_picture() && o.source_index(time, p.fps).is_some() && o.contains(here, p.aspect()));
     // The bright part is what one takes hold of, unless a reference was chosen before.
     let chosen = |o: &Overlay| engine.selected == Selected::Overlay(o.id);
     if let Some(overlay) = overlay.filter(|o| p.shape.is_none() || chosen(o)) {
@@ -511,8 +515,8 @@ impl Drag {
     fn item(&self) -> Selected {
         match self {
             Drag::Part { .. } => Selected::None,
-            Drag::Anchor { guide, .. } | Drag::Handle { guide, .. } | Drag::Guide { guide, .. } => {
-                Selected::Guide(guide.id)
+            Drag::Anchor { layer, .. } | Drag::Handle { layer, .. } | Drag::Path { layer, .. } => {
+                Selected::Overlay(layer.id)
             }
             Drag::Move { overlay, .. } | Drag::Scale { overlay, .. } | Drag::Rotate { overlay, .. } => {
                 Selected::Overlay(overlay.id)
@@ -523,7 +527,7 @@ impl Drag {
     /// The point of a path it is about, if any.
     fn anchor(&self) -> Option<(u64, usize)> {
         match self {
-            Drag::Anchor { guide, index } | Drag::Handle { guide, index, .. } => Some((guide.id, *index)),
+            Drag::Anchor { layer, index } | Drag::Handle { layer, index, .. } => Some((layer.id, *index)),
             _ => None,
         }
     }
@@ -540,14 +544,9 @@ impl Drag {
                 // The middle is what most people want, so it holds on a little.
                 Action::SetShape { shape: Some(*shape), at: if (to - 0.5).abs() < 0.03 { 0.5 } else { to } }
             }
-            Drag::Anchor { guide, index } => {
-                let mut guide = guide.clone();
-                guide.anchors[*index].p = to;
-                Action::PutGuide { guide }
-            }
-            Drag::Handle { guide, index, out } => {
-                let mut guide = guide.clone();
-                let a = &mut guide.anchors[*index];
+            Drag::Anchor { layer, index } => changed(layer, |path| path.anchors[*index].p = to),
+            Drag::Handle { layer, index, out } => changed(layer, |path| {
+                let a = &mut path.anchors[*index];
                 let handle = to - a.p;
                 let (this, other) = if *out { (&mut a.h_out, &mut a.h_in) } else { (&mut a.h_in, &mut a.h_out) };
                 *this = handle;
@@ -557,15 +556,12 @@ impl Drag {
                 {
                     *other = -direction * other.len();
                 }
-                Action::PutGuide { guide }
-            }
-            Drag::Guide { guide, from } => {
-                let mut guide = guide.clone();
-                for a in &mut guide.anchors {
+            }),
+            Drag::Path { layer, from } => changed(layer, |path| {
+                for a in &mut path.anchors {
                     a.p = a.p + (to - *from);
                 }
-                Action::PutGuide { guide }
-            }
+            }),
             Drag::Move { overlay, from } => {
                 Action::PutOverlay { overlay: Overlay { center: overlay.center + (to - *from), ..overlay.clone() } }
             }
@@ -589,11 +585,24 @@ impl Drag {
     }
 }
 
-fn toggle_corner(guide: &mut Guide, index: usize) {
-    let anchors = &guide.anchors;
+/// The path on a layer that is to be seen and may be changed.
+fn editable_path(engine: &Engine, id: u64) -> Option<(&Overlay, &MotionPath)> {
+    let layer = engine.project.overlay(id).filter(|o| engine.project.show_overlays && !o.locked && laid_over(engine, o))?;
+    Some((layer, layer.path.as_ref()?))
+}
+
+/// The layer with a change to its path.
+fn changed(layer: &Overlay, change: impl FnOnce(&mut MotionPath)) -> Action {
+    let mut overlay = layer.clone();
+    overlay.path.as_mut().map(change);
+    Action::PutOverlay { overlay }
+}
+
+fn toggle_corner(path: &mut MotionPath, index: usize) {
+    let anchors = &path.anchors;
     let here = anchors[index];
     let flat = here.h_in == Pt::default() && here.h_out == Pt::default();
-    guide.anchors[index] = if flat {
+    path.anchors[index] = if flat {
         let before = anchors[index.saturating_sub(1)].p;
         let after = anchors[(index + 1).min(anchors.len() - 1)].p;
         Anchor::smooth(here.p, (after - before) * 0.25)
@@ -602,12 +611,11 @@ fn toggle_corner(guide: &mut Guide, index: usize) {
     };
 }
 
-fn path_at(view: View, at: Pos2, engine: &Engine) -> Option<(&Guide, usize, f32)> {
-    let p = &engine.project;
-    p.guides.iter().rev().filter(|g| p.show_guides && g.visible && !g.locked && g.angle == p.view).find_map(|g| {
-        let (segment, t, distance) = g.path().nearest(view.to_canvas(at))?;
-        (distance * view.rect.height() <= GRAB * 0.8).then_some((g, segment, t))
-    })
+/// Which segment of the layer's path is right here, and where on it.
+fn near_path(view: View, at: Pos2, engine: &Engine, layer: &Overlay) -> Option<(usize, f32)> {
+    let (_, path) = editable_path(engine, layer.id)?;
+    let (segment, t, distance) = path.path().nearest(view.to_canvas(at))?;
+    (distance * view.rect.height() <= GRAB * 0.8).then_some((segment, t))
 }
 
 fn rotate_knob(view: View, overlay: &Overlay, aspect: f32) -> Pos2 {
@@ -756,24 +764,24 @@ fn outlined(painter: &Painter, points: Vec<Pos2>, width: f32, color: Color32) {
     painter.line(points, Stroke::new(width, color));
 }
 
-fn paint_path(painter: &Painter, view: View, guide: &Guide) {
-    let [r, g, b] = guide.color;
-    let points: Vec<Pos2> = guide.path().points().map(|p| view.to_screen(p)).collect();
+fn paint_path(painter: &Painter, view: View, path: &MotionPath) {
+    let [r, g, b] = path.color;
+    let points: Vec<Pos2> = path.path().points().map(|p| view.to_screen(p)).collect();
     if points.len() > 1 {
         outlined(painter, points, 1.5, Color32::from_rgb(r, g, b));
     }
 }
 
 /// `every`: for how many frames a picture is up. The marks between two pictures are shorter.
-fn paint_guide(painter: &Painter, view: View, guide: &Guide, current: Option<usize>, every: usize) {
-    let [r, g, b] = guide.color;
+fn paint_ticks(painter: &Painter, view: View, path: &MotionPath, current: Option<usize>, every: usize) {
+    let [r, g, b] = path.color;
     let color = Color32::from_rgb(r, g, b);
-    paint_path(painter, view, guide);
-    let marks = guide.tick_marks();
+    paint_path(painter, view, path);
+    let marks = path.tick_marks();
     for (i, mark) in marks.iter().enumerate() {
         let now = current == Some(i);
         let long = if now { 1.5 } else if i % every.max(1) == 0 { 1.0 } else { 0.35 };
-        let half = mark.normal * (guide.tick_length / 2.0 * long);
+        let half = mark.normal * (path.tick_length / 2.0 * long);
         let ends = vec![view.to_screen(mark.p - half), view.to_screen(mark.p + half)];
         outlined(painter, ends, if now { 3.0 } else { 1.5 }, if now { Color32::WHITE } else { color });
     }
@@ -781,7 +789,7 @@ fn paint_guide(painter: &Painter, view: View, guide: &Guide, current: Option<usi
         let at = view.to_screen(mark.p);
         painter.circle(at, 5.0, color, Stroke::new(2.0, Color32::WHITE));
         let label = format!("{}", current.unwrap_or(0) + 1);
-        let side = mark.normal * (guide.tick_length * 0.75) * if mark.normal.y > 0.0 { -1.0 } else { 1.0 };
+        let side = mark.normal * (path.tick_length * 0.75) * if mark.normal.y > 0.0 { -1.0 } else { 1.0 };
         let text_at = view.to_screen(mark.p + side) + vec2(0.0, -9.0);
         let font = FontId::proportional(12.0);
         painter.text(text_at + vec2(1.0, 1.0), Align2::CENTER_CENTER, &label, font.clone(), Color32::BLACK);

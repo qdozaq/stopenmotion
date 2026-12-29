@@ -655,7 +655,6 @@ impl Engine {
         self.recalled = None;
         let here = match self.selected {
             Selected::None => true,
-            Selected::Guide(id) => self.project.guide(id).is_some_and(|g| g.angle == self.project.view),
             Selected::Overlay(id) => self.project.overlay(id).is_some_and(|o| self.project.shows(o)),
         };
         if !here {

@@ -38,7 +38,13 @@ pub fn overlays_dir(dir: &Path) -> PathBuf {
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let version = if project.angles.is_empty() { 1 } else { 2 };
+    let version = if project.overlays.iter().any(|o| o.is_path()) {
+        4
+    } else if project.angles.is_empty() {
+        1
+    } else {
+        2
+    };
     let json = serde_json::to_vec_pretty(&Project { version, ..project.clone() }).map_err(io::Error::other)?;
     write_atomic(&dir.join(FILE), &json)
 }
@@ -63,6 +69,35 @@ pub struct Loaded {
     pub missing: Vec<String>,
 }
 
+/// Motion paths used to be in a list of their own, in front of everything, the last one foremost.
+fn guides_to_layers(json: &mut serde_json::Value) {
+    let shown = json["show_guides"] != false;
+    let Some(serde_json::Value::Array(guides)) = json.as_object_mut().and_then(|p| p.remove("guides")) else { return };
+    if guides.is_empty() {
+        return;
+    }
+    let Some(layers) = json["overlays"].as_array().cloned().or_else(|| json.get("overlays").is_none().then(Vec::new)) else { return };
+    let n = guides.len() as u64;
+    let paths = guides.into_iter().enumerate().map(|(i, mut path)| {
+        let mut layer = serde_json::json!({ "kind": "path", "row": n - 1 - i as u64 });
+        for key in ["id", "name", "angle", "visible", "locked", "start"] {
+            if let Some(value) = path.as_object_mut().and_then(|p| p.remove(key)) {
+                layer[key] = value;
+            }
+        }
+        if !shown {
+            layer["visible"] = false.into();
+        }
+        layer["path"] = path;
+        layer
+    });
+    let below = layers.into_iter().map(|mut layer| {
+        layer["row"] = (layer["row"].as_u64().unwrap_or(0) + n).into();
+        layer
+    });
+    json["overlays"] = below.chain(paths).collect();
+}
+
 pub fn load(dir: &Path) -> Result<Loaded, String> {
     let path = dir.join(FILE);
     let text = fs::read_to_string(&path).map_err(|e| match e.kind() {
@@ -71,12 +106,13 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     })?;
     let damaged = |e: serde_json::Error| format!("{} is damaged: {e}", path.display());
     // First, because a later version may hold things that cannot be read here.
-    let json: serde_json::Value = serde_json::from_str(&text).map_err(damaged)?;
-    if json["version"].as_u64().is_some_and(|v| v > crate::project::VERSION.into()) {
+    let mut json: serde_json::Value = serde_json::from_str(&text).map_err(damaged)?;
+    if json["version"].as_u64().is_some_and(|v| v == 3 || v > crate::project::VERSION.into()) {
         return Err("This project was made with another version of stopenmotion, and uses something this one does not have".into());
     }
+    guides_to_layers(&mut json);
     let mut project: Project = serde_json::from_value(json).map_err(damaged)?;
-    project.overlays.retain(|o| is_plain(&o.dir) && is_plain(&o.ext));
+    project.overlays.retain(|o| o.is_path() || is_plain(&o.dir) && is_plain(&o.ext));
     project.sanitize();
     for i in (0..project.frames.len()).rev() {
         let frame = &mut project.frames[i];
@@ -145,22 +181,41 @@ fn list(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Guide, Overlay};
+    use crate::{Kind, Overlay};
 
     #[test]
     fn round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = Project { name: "Løve \"1\"".into(), ..Default::default() };
         p.insert(0, ["000001.png".into()]);
-        p.guides.push(Guide { id: 7, ..Default::default() });
+        p.overlays.push(Overlay { id: 7, kind: Kind::Path, path: Some(Default::default()), ..Default::default() });
         p.overlays.push(Overlay { id: 8, dir: "8".into(), ..Default::default() });
         p.sanitize();
         save(dir.path(), &p).unwrap();
         fs::write(frames_dir(dir.path()).join("000001.png"), b"x").unwrap();
         let back = load(dir.path()).unwrap();
-        assert_eq!(back.project, p);
+        assert_eq!(back.project, Project { version: 4, ..p });
         assert!(back.missing.is_empty());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary files left");
+    }
+
+    #[test]
+    fn paths_from_before_they_were_layers_go_in_front() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"version":1,"show_guides":SHOWN,"overlays":[{"id":3,"name":"Walk","dir":"3","count":9,"row":0}],
+            "guides":[{"id":1,"name":"A","visible":true,"start":4,"ticks":20,"easing":"cubic_in","anchors":[{"p":[0.1,0.2]},{"p":[1.0,0.2]}]},{"id":2,"name":"B","locked":true}]}"#;
+        fs::write(dir.path().join(FILE), old.replace("SHOWN", "true")).unwrap();
+        let p = load(dir.path()).unwrap().project;
+        let layers: Vec<_> = p.front_first().iter().map(|o| (o.id, o.name.as_str(), o.kind, o.visible, o.locked)).collect();
+        assert_eq!(layers, [(2, "B", Kind::Path, true, true), (1, "A", Kind::Path, true, false), (3, "Walk", Kind::Picture, true, false)]);
+        let a = p.overlay(1).unwrap();
+        let path = a.path.as_ref().unwrap();
+        assert_eq!((a.start, a.end(12.0), path.easing, path.anchors.len()), (4, Some(24), crate::Easing::CubicIn, 2));
+        // It is saved as a version that older apps know they cannot read.
+        save(dir.path(), &p).unwrap();
+        assert_eq!(load(dir.path()).unwrap().project, Project { version: 4, ..p });
+        fs::write(dir.path().join(FILE), old.replace("SHOWN", "false")).unwrap();
+        assert!(!load(dir.path()).unwrap().project.overlay(1).unwrap().visible);
     }
 
     #[test]

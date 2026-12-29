@@ -25,7 +25,8 @@ Paul, who will be using it, asked for a professional tool. The features stay; ho
 
 - **Plain words for beginners are gone.** "Steady" is linear, "Slow start" is quadratic ease-in, "Even out brightness" is deflicker, a pin is a marker, "Take again" is retake.
 - **The readout counts frames,** as the timeline, clips and in and out points do. When something is held it also shows the exposure. This replaces "a picture is what you take; a frame is a unit of time".
-- **Audio is a reference like video and images:** one list, one Add dialog, the same controls. Only the export treats it differently, with "Include audio", because a film needs its sound.
+- **Everything one animates against is a layer:** video, images, audio and motion paths, added and arranged in the timeline. Only the export treats audio differently, with "Include audio", because a film needs its sound.
+- **The timeline is where one chooses, the side panel is where one sets.** The panel never lists layers. It shows the selected one, with the properties of its kind.
 - **Sections of the inspector collapse,** each by itself, and stay that way.
 - **Titles, text overlays and subtitles are gone.** Titles are made in the editing program afterwards. What is said about them below is history.
 - **The simple view is now kiosk mode.**

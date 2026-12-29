@@ -36,7 +36,7 @@ Choose one in the camera menu at the top. New ones appear there by themselves a 
 
 "Add another angle" in the camera menu adds a camera. From then on every capture takes a frame from each of them, and a strip at the left shows what each one sees. The first angle can be a DSLR, the second a phone, the third a webcam; there can be up to nine.
 
-- Click an angle, or press its number, to look at it. The live view, onion skin, timeline, motion paths and visual references are those of that angle. Audio is shared.
+- Click an angle, or press its number, to look at it. The live view, onion skin, timeline, motion paths and visual layers are those of that angle. Audio is shared.
 - A frame holds a picture from each angle, so moving, deleting and taking frames again keeps the angles in step.
 - If a camera is not ready nothing is taken, and the app says which one it is: once you have moved your puppet, a missing angle cannot be made up for. Choose "No camera" for an angle to go on without it.
 - Export writes a file for each angle, all of the same length, ready to cut between in a video editor. Where an angle has no picture, the one before stays up.
@@ -54,7 +54,7 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 - **Flip (F):** hold to see the last frame, tap to flip automatically.
 - **Play last second (Enter)** runs into the live view, to check the next increment.
 - **Intervalometer:** captures at a fixed interval.
-- **Motion paths (B):** click to add points, drag to pull out Bézier handles. Ticks along the path show each increment. Easing is linear, quadratic or cubic (in, out, in-out), or a custom Bézier curve you edit in the graph.
+- **Motion paths (B)** are layers. Click to add points, drag to pull out Bézier handles. Ticks along the path show each increment. Easing is linear, quadratic or cubic (in, out, in-out), or a custom Bézier curve you edit in the graph.
 - **Thirds grid (D)** and **aspect ratio:** 16:9, 9:16, 1:1, 4:5, 4:3 and 2.39:1. "Animate crop" keyframes the crop. Source frames stay whole.
 - **Monitor view (Z):** viewer only, with a readout you can read from the set.
 - **Warnings** when the camera or the light has changed since the last frame. Settings turns them off.
@@ -71,23 +71,29 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 - **Deflicker (E)** evens out exposure in playback and export. Source files are never changed.
 - **Deleted frames**, in the project menu, restores what you deleted or retook, also weeks later.
 
-### References
+### Layers
 
-Video, images, audio and YouTube links share one list, one Add button and the same controls: start frame, speed, duration, loop, lock and split (C). They are clips in the timeline: drag to move, drag an end to trim.
+What you animate against is on layers under the frames: video, images, audio and motion paths. **Add layer** at the left of the timeline, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
 
-- **Video and images** lie over the viewer. Drag to move, corners to scale (Alt for x and y separately), the knob to rotate. They are never exported.
-- **Audio** shows as a waveform. "Include audio" in the export dialog decides whether it goes into the film. The microphone records a voice-over during playback; macOS asks once for access.
+- **Arrange:** drag a head up or down. The top layer is in front. `⌘]` and `⌘[` move the selected one, and its menu brings it to the front or sends it to the back.
+- **Place:** drag a clip to move it in time, an end to trim it. `C` splits it at the playhead.
+- **Edit:** select a layer, in the timeline or in the viewer, and its properties are at the top of the inspector:
+  - **Video and image:** opacity, position, scale, rotation, and for video speed, duration, loop and frame rate. In the viewer, drag to move, corners to scale (Alt for x and y separately), the knob to rotate.
+  - **Audio:** start, speed, duration, loop, volume and transcript.
+  - **Motion path:** start, duration, easing, tick size and color. The clip shows the easing. Dragging an end changes how many frames the move takes.
+- Drag the upper edge of the timeline for more room. `R` hides all visual layers.
+- Only audio can be in the film: "Include audio" in the export dialog decides. The microphone records a voice-over during playback; macOS asks once for access.
 - **Transcribe** marks each word on the timeline for lip sync. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
 
 ### Inspector
 
-Every section of the panel on the right collapses from its title, and the app remembers which are closed. Selecting a clip or a path opens its section.
+The selected layer, onion skinning, the shot and its markers. Every section collapses from its title, and the app remembers which are closed.
 
 ### Projects
 
 - **Projects** at the top left shows all of them. They save themselves in `~/Movies/stopenmotion`. A project is a folder with `project.json`, `frames/` and `overlays/`. Deleted frames stay on disk in `frames/`.
 - **Export (X):** H.264 MP4, ProRes 422 HQ MOV, GIF, or an image sequence. It never replaces a file.
-- Drop files on the window: images become frames; video and audio become references.
+- Drop files on the window: images become frames; video and audio become layers.
 - **Kiosk mode**, in Settings: viewer and four large buttons, for workshops.
 
 ## Test it, or let an agent drive it

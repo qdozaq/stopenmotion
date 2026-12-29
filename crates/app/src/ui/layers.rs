@@ -1,33 +1,41 @@
-//! The references in the timeline: rows of clips under the pictures, to move, trim and cut.
+//! The layers in the timeline: videos, images, sounds and motion paths under the frames. At the left a
+//! head for each, to choose, arrange, hide and lock it; at the right its clips, to move, trim and cut.
 
 use super::Actions;
-use super::theme::{self, ACCENT, TEXT};
+use super::theme::{self, ACCENT, TEXT, WEAK};
 use super::timeline::{GAP, paint_thumb};
-use crate::action::{Action, Selected};
+use crate::action::{Action, Dialog, Selected, Tool, UiState};
 use crate::engine::{Engine, count};
 use crate::images::{Images, Size};
 use eframe::egui::epaint::Mesh;
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, pos2, vec2,
+    self, Align, Align2, Button, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
-use stopenmotion_core::{Overlay, Project};
+use stopenmotion_core::{Kind, MotionPath, Overlay, Project};
 
-/// Of sounds: the words above the waveform.
-const SOUND_ROW: f32 = 56.0;
+/// Of the heads.
+pub const HEAD: f32 = 196.0;
+const ROW: f32 = 30.0;
+/// With room for the words above the waveform.
+const SPOKEN_ROW: f32 = 50.0;
 const WORDS: f32 = 17.0;
+/// Under the last layer, to drop one there.
 const SPACE: f32 = 4.0;
-/// Always this high, or the picture and Take picture would move with everything that is added. More
-/// rows than fit get lower ones.
-const MOST: f32 = 84.0;
 const EDGE: f32 = 7.0;
 
 #[derive(Default)]
-pub struct Clips {
+pub struct Layers {
     drag: Option<Drag>,
+    /// The layer whose head is being dragged to another place.
+    arranging: Option<usize>,
     /// The clip and time the context menu was opened on.
     menu: Option<(u64, usize)>,
+    /// How far down they are scrolled.
+    scroll: f32,
+    /// What was chosen last, to bring it into sight once.
+    seen: Selected,
 }
 
 #[derive(Clone, Copy)]
@@ -44,30 +52,47 @@ enum Part {
     End,
 }
 
-/// They always fit in `MOST`. The words are what one animates to, so sounds with words get their room
-/// first, then other sounds, and the rest is for videos and pictures.
-fn row_heights(project: &Project, spoken: impl Fn(&Overlay) -> bool) -> Vec<f32> {
-    let rows = project.rows();
-    let any = |row: usize, is: &dyn Fn(&Overlay) -> bool| project.overlays.iter().any(|o| o.row == row && is(o));
-    let (sounds, others): (Vec<usize>, Vec<usize>) = (0..rows).partition(|row| any(*row, &Overlay::is_sound));
-    let (words, wordless): (Vec<usize>, Vec<usize>) = sounds.iter().partition(|row| any(**row, &spoken));
-    let least = (MOST / rows.max(1) as f32).min(12.0);
-    let mut heights = vec![least; rows];
-    let mut left = MOST - least * rows as f32;
-    for upto in [42.0, SOUND_ROW] {
-        for row in words.iter().chain(&wordless) {
-            let more = left.min(upto - heights[*row]).max(0.0);
-            heights[*row] += more;
-            left -= more;
-        }
-    }
-    let rest = if others.is_empty() { &sounds } else { &others };
-    rest.iter().for_each(|row| heights[*row] += left / rest.len() as f32);
-    heights
+/// How high they are: as the user has made them, but some of the picture always stays.
+pub fn height(engine: &Engine, window: f32) -> f32 {
+    engine.ui.layers_height.min(window - 460.0).max(60.0)
 }
 
-pub fn height() -> f32 {
-    MOST + SPACE
+fn spoken(engine: &Engine, o: &Overlay) -> bool {
+    engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty())
+}
+
+/// Top and bottom of each layer, from the top of the first.
+fn rows(engine: &Engine) -> Vec<(f32, f32)> {
+    let project = &engine.project;
+    let mut top = 0.0;
+    (0..project.rows())
+        .map(|row| {
+            let tall = project.overlays.iter().any(|o| o.row == row && spoken(engine, o));
+            top += if tall { SPOKEN_ROW } else { ROW };
+            (top - if tall { SPOKEN_ROW } else { ROW }, top)
+        })
+        .collect()
+}
+
+/// What kind of layer it is, as the user calls it.
+pub fn kind(o: &Overlay) -> (&'static str, &'static str) {
+    match o.kind {
+        Kind::Sound => (icon::WAVEFORM, "Audio"),
+        Kind::Path => (icon::BEZIER_CURVE, "Motion path"),
+        Kind::Picture if o.count > 1 => (icon::FILM_STRIP, "Video"),
+        Kind::Picture => (icon::IMAGE, "Image"),
+    }
+}
+
+/// The clip that stands for its layer: the chosen one, the one at the playhead, or the first.
+fn front(engine: &Engine, row: usize) -> Option<&Overlay> {
+    let project = &engine.project;
+    let time = project.time_of(engine.slot()) as i64;
+    let clips = || project.front_first().into_iter().filter(move |o| o.row == row);
+    clips()
+        .find(|o| engine.selected == Selected::Overlay(o.id))
+        .or_else(|| clips().find(|o| o.start <= time && o.end(project.fps).is_none_or(|end| time < end)))
+        .or_else(|| clips().next())
 }
 
 /// Where things are on screen.
@@ -81,18 +106,9 @@ struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    fn new(engine: &Engine, area: Rect, left: f32, cell: f32) -> Layout<'_> {
-        let project = &engine.project;
-        let mut top = area.top();
-        let spoken = |o: &Overlay| engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty());
-        let rows = row_heights(project, spoken)
-            .into_iter()
-            .map(|height| {
-                top += height;
-                (top - height, top)
-            })
-            .collect();
-        Layout { project, left, cell, rows }
+    fn new(engine: &Engine, top: f32, left: f32, cell: f32) -> Layout<'_> {
+        let rows = rows(engine).into_iter().map(|(from, to)| (top + from, top + to)).collect();
+        Layout { project: &engine.project, left, cell, rows }
     }
 
     fn x(&self, pos: i64) -> f32 {
@@ -156,9 +172,154 @@ impl Layout<'_> {
     }
 }
 
-impl Clips {
+impl Layers {
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// Call before the rest: scrolls when the wheel turns over `area`, and to what was just chosen.
+    pub fn scroll(&mut self, ui: &mut Ui, area: Rect, engine: &Engine) {
+        let rows = rows(engine);
+        let all = rows.last().map_or(0.0, |r| r.1) + SPACE;
+        let most = (all - area.height()).max(0.0);
+        if most > 0.0 && ui.rect_contains_pointer(area) {
+            ui.input_mut(|i| {
+                let by = i.smooth_scroll_delta;
+                if by.y.abs() > by.x.abs() {
+                    self.scroll -= by.y;
+                    // Or the frames would go sideways as well.
+                    i.smooth_scroll_delta.y = 0.0;
+                }
+            });
+        }
+        if self.seen != engine.selected {
+            self.seen = engine.selected;
+            if let Selected::Overlay(id) = engine.selected
+                && let Some((top, bottom)) = engine.project.overlay(id).and_then(|o| rows.get(o.row))
+            {
+                self.scroll = self.scroll.min(*top).max(bottom - area.height());
+            }
+        }
+        self.scroll = self.scroll.clamp(0.0, most);
+    }
+
+    /// The line above the heads: adds layers, and shows or hides all of them.
+    pub fn title(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+        ui.spacing_mut().button_padding = vec2(7.0, 1.0);
+        ui.spacing_mut().interact_size.y = 20.0;
+        let busy = engine.recording().is_some();
+        let add = ui.menu_button(format!("{}  Add layer", icon::PLUS), |ui| {
+            ui.set_min_width(190.0);
+            if ui.button(format!("{}  Video, image or audio…", icon::FILM_STRIP)).accessible_name("Video, image or audio…").clicked() {
+                out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
+            }
+            let path = Button::new(format!("{}  Motion path", icon::BEZIER_CURVE)).shortcut_text("B");
+            if ui.add(path).accessible_name("Motion path").clicked() {
+                out.push(Action::SetTool { tool: Tool::Pen });
+            }
+            let voice = Button::new(format!("{}  Voice-over", icon::MICROPHONE));
+            let tip = "Records during playback, from the playhead or from the start, after a count of three";
+            if ui.add_enabled(!busy, voice).on_hover_text(tip).accessible_name("Record voice-over").clicked() {
+                out.push(Action::StartRecording);
+            }
+        });
+        add.response.accessible_name("Add layer");
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let on = engine.project.show_overlays;
+            let (symbol, verb) = if on { (icon::EYE, "Hide") } else { (icon::EYE_SLASH, "Show") };
+            let all = Button::new(RichText::new(symbol).size(15.0).color(if on { TEXT } else { ACCENT })).fill(Color32::TRANSPARENT);
+            let tip = format!("{verb} all visual layers (R)");
+            if ui.add(all).on_hover_text(&tip).accessible_name(tip).clicked() {
+                out.push(Action::ShowOverlays { on: !on });
+            }
+        });
+    }
+
+    /// The heads, one for each layer.
+    pub fn heads(&mut self, ui: &mut Ui, area: Rect, engine: &Engine, out: &mut Actions) {
+        let project = &engine.project;
+        let rows: Vec<(f32, f32)> = rows(engine).into_iter().map(|(a, b)| (area.top() - self.scroll + a, area.top() - self.scroll + b)).collect();
+        let sight = area.intersect(ui.clip_rect());
+        for (row, (top, bottom)) in rows.iter().copied().enumerate() {
+            let rect = Rect::from_x_y_ranges(area.x_range(), top..=bottom);
+            let Some(clip) = front(engine, row).filter(|_| rect.intersects(sight)) else { continue };
+            let chosen = engine.selected == Selected::Overlay(clip.id);
+            let mut head = ui.new_child(UiBuilder::new().id_salt(("head", clip.id)).max_rect(rect.shrink2(vec2(6.0, 0.0))).layout(egui::Layout::right_to_left(Align::Center)));
+            head.set_clip_rect(sight);
+            let r = head.interact(rect, head.scope_id().with("layer"), Sense::click_and_drag());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, format!("Layer {}", clip.name)));
+            let painter = head.painter().clone();
+            let fill = if chosen { theme::CHOSEN } else if r.hovered() { theme::RAISED } else { theme::PANEL };
+            painter.rect_filled(rect.shrink2(vec2(0.0, 0.5)), 0.0, fill);
+            painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::LINE));
+
+            head.spacing_mut().item_spacing.x = 0.0;
+            head.spacing_mut().button_padding = vec2(4.0, 2.0);
+            let small = |ui: &mut Ui, symbol: &str, name: String, lit: bool| {
+                let text = RichText::new(symbol).size(15.0).color(if lit { ACCENT } else { TEXT });
+                ui.add(Button::new(text).fill(Color32::TRANSPARENT).min_size(vec2(25.0, 24.0))).on_hover_text(&name).accessible_name(name).clicked()
+            };
+            let (symbol, verb) = if clip.locked { (icon::LOCK_SIMPLE, "Unlock") } else { (icon::LOCK_SIMPLE_OPEN, "Lock") };
+            if small(&mut head, symbol, format!("{verb} {}", clip.name), clip.locked) {
+                out.push(Action::SetLayer { row, visible: None, locked: Some(!clip.locked) });
+            }
+            let (symbol, verb) = match (clip.is_sound(), clip.visible) {
+                (true, true) => (icon::SPEAKER_HIGH, "Mute"),
+                (true, false) => (icon::SPEAKER_SLASH, "Unmute"),
+                (false, true) => (icon::EYE, "Hide"),
+                (false, false) => (icon::EYE_SLASH, "Show"),
+            };
+            if small(&mut head, symbol, format!("{verb} {}", clip.name), !clip.visible) {
+                out.push(Action::SetLayer { row, visible: Some(!clip.visible), locked: None });
+            }
+            let shown = clip.visible && project.shows(clip) && (clip.is_sound() || project.show_overlays);
+            let color = if shown { TEXT } else { WEAK.gamma_multiply(0.7) };
+            let left = rect.left() + 10.0;
+            painter.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, kind(clip).0, FontId::proportional(15.0), if shown { WEAK } else { color });
+            let name = if engine.finding_words(clip) { "Transcribing…".to_owned() } else { super::in_order(&clip.name) };
+            let room = Rect::from_x_y_ranges(left + 24.0..=head.cursor().right() - 4.0, rect.y_range());
+            painter.with_clip_rect(room.intersect(sight)).text(room.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
+
+            if r.clicked() || r.drag_started_by(PointerButton::Primary) || r.secondary_clicked() {
+                out.push(Action::Select { item: Selected::Overlay(clip.id) });
+            }
+            if r.drag_started_by(PointerButton::Primary) {
+                self.arranging = Some(row);
+            }
+            r.context_menu(|ui| {
+                ui.set_min_width(190.0);
+                ui.weak(&clip.name);
+                arrange(ui, project, row, out);
+                ui.separator();
+                if ui.add_enabled(!clip.locked, Button::new("Delete")).clicked() {
+                    out.push(Action::DeleteOverlay { id: clip.id });
+                }
+            });
+            r.on_hover_text(format!("{}: {}\nDrag to reorder. The top layer is in front.", kind(clip).1, clip.name));
+        }
+        self.arrange_by_drag(ui, &rows, sight, out);
+    }
+
+    fn arrange_by_drag(&mut self, ui: &Ui, rows: &[(f32, f32)], sight: Rect, out: &mut Actions) {
+        let Some(from) = self.arranging.filter(|from| *from < rows.len()) else {
+            self.arranging = None;
+            return;
+        };
+        let (at, released, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_released(), i.pointer.primary_down()));
+        if let Some(at) = at {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            // The gap nearest the pointer, then what that makes of the layer's place.
+            let gap = rows.iter().position(|(a, b)| at.y < (a + b) / 2.0).unwrap_or(rows.len());
+            let to = if gap > from { gap - 1 } else { gap };
+            let y = rows.get(gap).map_or(rows[rows.len() - 1].1, |r| r.0);
+            ui.painter().with_clip_rect(sight.expand(2.0)).hline(sight.x_range(), y, Stroke::new(3.0, ACCENT));
+            if released && to != from {
+                out.push(Action::MoveLayer { row: from, to });
+            }
+        }
+        if !down {
+            self.arranging = None;
+        }
     }
 
     /// `left` is where the first slot begins, `cell` how wide one is.
@@ -169,36 +330,46 @@ impl Clips {
         let project = &engine.project;
         if project.overlays.is_empty() {
             self.drag = None;
-            // It is there from the start, or the picture would shrink with the first sound.
             let place = Rect::from_x_y_ranges(ui.clip_rect().x_range(), area.y_range()).shrink2(vec2(12.0, 6.0));
             ui.painter().rect_stroke(place, 6.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-            let text = "Drop audio or reference video here";
-            ui.painter().text(place.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme::WEAK.gamma_multiply(0.8));
+            let text = "No layers. Drop video or audio here.";
+            ui.painter().text(place.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), WEAK.gamma_multiply(0.8));
             return;
         }
-        let layout = Layout::new(engine, area, left, cell);
+        let layout = Layout::new(engine, area.top() - self.scroll, left, cell);
         let r = ui.interact(area, ui.scope_id().with("clips"), Sense::click_and_drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Reference clips"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Layer clips"));
 
-        let painter = ui.painter_at(area.expand2(vec2(0.0, 2.0)).intersect(ui.clip_rect()));
+        let painter = ui.painter_at(area.intersect(ui.clip_rect()));
         let here = Rect::from_x_y_ranges(
             layout.x(engine.pos as i64)..=layout.x(engine.pos as i64 + 1) - GAP,
             area.y_range(),
         );
         painter.rect_filled(here, 0.0, Color32::from_white_alpha(14));
+        for (_, bottom) in &layout.rows {
+            painter.hline(painter.clip_rect().x_range(), *bottom, Stroke::new(1.0, theme::LINE.gamma_multiply(0.6)));
+        }
         for clip in project.front_first() {
             let rect = layout.clip_rect(clip);
             if !rect.intersects(painter.clip_rect()) {
                 continue;
             }
-            if clip.is_sound() {
-                paint_sound(&painter, &layout, rect, clip, engine);
-            } else {
-                paint_pictures(&painter, &layout, rect, clip, engine, images);
+            match &clip.path {
+                Some(path) => paint_easing(&painter, &layout, rect, clip, path),
+                None if clip.is_sound() => paint_sound(&painter, &layout, rect, clip, engine),
+                None => paint_pictures(&painter, &layout, rect, clip, engine, images),
             }
             paint_frame(&painter, rect, clip, engine);
         }
         painter.vline(here.left(), area.y_range(), Stroke::new(1.5, Color32::WHITE));
+        let all = layout.rows.last().map_or(0.0, |r| r.1) - layout.rows.first().map_or(0.0, |r| r.0) + SPACE;
+        if all > area.height() {
+            // How much there is, and where in it one is.
+            let part = area.height() / all;
+            let top = area.top() + self.scroll * part;
+            let bar = Rect::from_min_size(pos2(painter.clip_rect().right() - 6.0, top), vec2(4.0, area.height() * part));
+            painter.rect_filled(bar, 2.0, Color32::from_white_alpha(70));
+        }
 
         self.drag(ui, &r, &layout, &painter, out);
         if r.clicked()
@@ -313,17 +484,18 @@ impl Clips {
             let cut = |ui: &mut Ui, text: String, at: usize| {
                 ui.add_enabled(inside(at), egui::Button::new(format!("{}  {text}", icon::SCISSORS))).clicked()
             };
-            if cut(ui, format!("Split at frame {}", at + 1), at) {
+            if !clip.is_path() && cut(ui, format!("Split at frame {}", at + 1), at) {
                 out.push(Action::CutOverlay { id: Some(id), at: Some(at) });
             }
             let playhead = project.time_of(engine.slot());
-            if playhead != at && cut(ui, format!("Split at playhead, frame {}", playhead + 1), playhead) {
+            if !clip.is_path() && playhead != at && cut(ui, format!("Split at playhead, frame {}", playhead + 1), playhead) {
                 out.push(Action::CutOverlay { id: Some(id), at: Some(playhead) });
             }
             let start = egui::Button::new(format!("Move its start to frame {}", playhead + 1));
             if ui.add_enabled(!clip.locked && clip.start != playhead as i64, start).clicked() {
                 out.push(Action::MoveOverlay { id, start: playhead as i64, row: None });
             }
+            arrange(ui, project, clip.row, out);
             ui.separator();
             let hide = match (clip.is_sound(), clip.visible) {
                 (true, true) => "Mute",
@@ -344,6 +516,25 @@ impl Clips {
     }
 }
 
+/// The entries of a menu that move a layer in front of others or behind them.
+fn arrange(ui: &mut Ui, project: &Project, row: usize, out: &mut Actions) {
+    let last = project.rows() - 1;
+    if last == 0 {
+        return;
+    }
+    ui.separator();
+    for (name, key, to) in [
+        ("Bring to front", "", 0),
+        ("Bring forward", "⌘]", row.saturating_sub(1)),
+        ("Send backward", "⌘[", (row + 1).min(last)),
+        ("Send to back", "", last),
+    ] {
+        if ui.add_enabled(to != row, Button::new(name).shortcut_text(key)).clicked() {
+            out.push(Action::MoveLayer { row, to });
+        }
+    }
+}
+
 /// The word being said at a moment, with when it starts. A pause belongs to the word before it.
 fn word_at(engine: &Engine, clip: &Overlay, time: f64) -> Option<(String, f64)> {
     let sound = engine.sound(clip).filter(|_| clip.is_sound())?;
@@ -360,9 +551,11 @@ fn describe(clip: &Overlay, fps: f64, said: Option<(String, f64)>) -> String {
         None => format!("From frame {from} on"),
     };
     let help = if clip.locked {
-        "Locked. Right-click to unlock it."
+        "Locked"
+    } else if clip.is_path() {
+        "Drag to move. Drag an end to change how many frames the move takes."
     } else {
-        "Drag to move, also between rows (the top row is in front). Drag an end to trim. C splits at the playhead."
+        "Drag to move, also to another layer. Drag an end to trim. C splits at the playhead."
     };
     let said = said.map_or(String::new(), |(word, start)| {
         format!("“{word}” starts at frame {}\n\n", start.floor() as i64 + 1)
@@ -410,6 +603,25 @@ fn paint_pictures(
     }
 }
 
+/// How far along the path one is at each frame: the easing, with a dot for each tick.
+fn paint_easing(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, path: &MotionPath) {
+    let [r, g, b] = path.color;
+    let color = Color32::from_rgb(r, g, b);
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(44, 38, 28));
+    let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let room = rect.shrink2(vec2(0.0, 6.0));
+    let points: Vec<Pos2> = (0..path.ticks)
+        .map(|i| {
+            let along = path.easing.at(i as f32 / (path.ticks - 1).max(1) as f32).clamp(0.0, 1.0);
+            pos2(layout.start_x(clip.start + i as i64) + (layout.cell - GAP) / 2.0, room.bottom() - along * room.height())
+        })
+        .collect();
+    if layout.cell > 7.0 {
+        points.iter().for_each(|p| _ = inside.circle_filled(*p, 2.5, color));
+    }
+    inside.line(points, Stroke::new(1.5, color.gamma_multiply(0.7)));
+}
+
 /// The waveform, and above it the words, each with a mark where it starts.
 fn paint_sound(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, engine: &Engine) {
     let inside = painter.with_clip_rect(rect.shrink(1.0).intersect(painter.clip_rect()));
@@ -453,7 +665,7 @@ fn paint_sound(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, e
     }
 }
 
-/// What all clips have: a border, the name, and how they are set.
+/// What all clips have: a border, and their name if there are several.
 fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
     let sight = painter.clip_rect();
     let inside = painter.with_clip_rect(rect.intersect(sight));
@@ -471,45 +683,10 @@ fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
             painter.rect_filled(grip, 1.5, ACCENT);
         }
     }
-    if rect.width() > 40.0 {
-        let mark = match (clip.locked, shown) {
-            (true, _) => format!("{}  ", icon::LOCK_SIMPLE),
-            (_, false) => format!("{}  ", if clip.is_sound() { icon::SPEAKER_SLASH } else { icon::EYE_SLASH }),
-            _ if engine.finding_words(clip) => "Transcribing ".to_owned(),
-            _ => String::new(),
-        };
+    // The head has the name of its layer. Where that was cut, each part has its own.
+    if rect.width() > 40.0 && engine.project.overlays.iter().any(|o| o.row == clip.row && o.id != clip.id) {
         // Stays in sight while part of the clip does.
         let y = if clip.is_sound() { rect.bottom() - 10.0 } else { rect.center().y };
-        let at = pos2(rect.left().max(sight.left()) + 12.0, y);
-        label(&inside, at, &format!("{mark}{}", clip.name), TEXT);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use stopenmotion_core::Kind;
-
-    #[test]
-    fn rows_always_fit_and_words_stay_readable() {
-        // S a sound with words, m one without, r a reference.
-        let heights = |rows: &str| {
-            let clip = |(row, c): (usize, char)| Overlay {
-                row,
-                kind: if c == 'r' { Kind::Picture } else { Kind::Sound },
-                name: c.into(),
-                ..Default::default()
-            };
-            let project = Project { overlays: rows.chars().enumerate().map(clip).collect(), ..Default::default() };
-            row_heights(&project, |o| o.name == "S")
-        };
-        for rows in ["r", "S", "m", "rS", "rrrS", "Sm", "rSm", "mmS", "rrmmS", "SSS", "rrrrrrrrrS"] {
-            let all = heights(rows);
-            assert!((all.iter().sum::<f32>() - MOST).abs() < 0.01 && all.iter().all(|h| *h > 5.0), "{rows} {all:?}");
-        }
-        for rows in ["rS", "rrrS", "mmS", "rrmS", "mS"] {
-            assert!(*heights(rows).last().unwrap() > 2.0 * WORDS, "{rows} {:?}", heights(rows));
-        }
-        assert_eq!(heights("rS"), [28.0, 56.0]);
+        label(&inside, pos2(rect.left().max(sight.left()) + 12.0, y), &clip.name, TEXT);
     }
 }

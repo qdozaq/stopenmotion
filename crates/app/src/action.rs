@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use stopenmotion_core::{Guide, Onion, Overlay};
+use stopenmotion_core::{Onion, Overlay};
 use stopenmotion_media::Format;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,7 +29,7 @@ pub enum Action {
     /// Whether the app keeps an eye on the set: did the camera move, did the light change, was a
     /// hand in the picture?
     SetWatch { on: bool },
-    /// Closes or opens a section of the inspector: onion, shot, references, paths or markers.
+    /// Closes or opens a section of the inspector: layer, onion, shot or markers.
     CollapseSection { section: String, on: bool },
     /// For the angle that is shown. `id: null` turns the camera off.
     SelectCamera { id: Option<String> },
@@ -114,10 +114,7 @@ pub enum Action {
     SetOnion { onion: Onion },
     /// Smooths out flicker when playing and exporting. The pictures themselves stay as they are.
     SetEvenBrightness { on: bool },
-    ShowGuides { on: bool },
-    /// Adds the guide, or replaces the one with the same id. Id 0 = new.
-    PutGuide { guide: Guide },
-    DeleteGuide { id: u64 },
+    /// Shows or hides all layers that are not heard: videos, images and motion paths.
     ShowOverlays { on: bool },
     /// A video, image or sound file, folder of images, or http(s) URL. Times are seconds into it.
     ImportOverlay {
@@ -136,8 +133,19 @@ pub enum Action {
         #[serde(default)]
         at: Option<usize>,
     },
-    /// Replaces the overlay with the same id. The part of the source it uses and its row stay.
+    /// Replaces the clip with the same id. The part of the source it uses and its layer stay.
+    /// With id 0 and kind `path` it adds a motion path.
     PutOverlay { overlay: Overlay },
+    /// Moves a whole layer to where layer `to` is. 0 = the one in front.
+    MoveLayer { row: usize, to: usize },
+    /// Shows, hides, mutes, locks or unlocks a whole layer. Null = as it is.
+    SetLayer {
+        row: usize,
+        #[serde(default)]
+        visible: Option<bool>,
+        #[serde(default)]
+        locked: Option<bool>,
+    },
     /// Moves a clip to start at project frame `start`, in timeline row `row` (null = its own; one
     /// past the last = a new one). It goes to the nearest place that is free.
     MoveOverlay {
@@ -251,7 +259,6 @@ pub enum Action {
 pub enum Selected {
     #[default]
     None,
-    Guide(u64),
     Overlay(u64),
 }
 
@@ -293,11 +300,13 @@ pub struct UiState {
     pub big: bool,
     /// Width of a frame in the timeline, in points.
     pub timeline_zoom: f32,
+    /// Height of the layers in the timeline, in points.
+    pub layers_height: f32,
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        UiState { dialog: None, dev_tools: false, inspector: true, simple: false, big: false, timeline_zoom: 108.0 }
+        UiState { dialog: None, dev_tools: false, inspector: true, simple: false, big: false, timeline_zoom: 108.0, layers_height: 124.0 }
     }
 }
 
@@ -403,10 +412,11 @@ pub const EXAMPLES: &str = r#"[
 {"type":"show_grid","on":true},
 {"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},
 {"type":"set_even_brightness","on":true},
-{"type":"show_guides","on":true},
-{"type":"put_guide","guide":{"name":"Arc","anchors":[{"p":[0.2,0.8],"h_out":[0.2,-0.5]},{"p":[1.5,0.8],"h_in":[-0.2,-0.5]}],"ticks":12,"easing":"cubic_in_out"}},
-{"type":"put_guide","guide":{"anchors":[{"p":[0.2,0.5]},{"p":[1.5,0.5]}],"easing":{"custom":[0.4,0.0,0.2,1.0]}}},
-{"type":"delete_guide","id":5},
+{"type":"put_overlay","overlay":{"kind":"path","name":"Arc","start":4,"path":{"anchors":[{"p":[0.2,0.8],"h_out":[0.2,-0.5]},{"p":[1.5,0.8],"h_in":[-0.2,-0.5]}],"ticks":12,"easing":"cubic_in_out"}}},
+{"type":"put_overlay","overlay":{"kind":"path","path":{"anchors":[{"p":[0.2,0.5]},{"p":[1.5,0.5]}],"easing":{"custom":[0.4,0.0,0.2,1.0]}}}},
+{"type":"move_layer","row":2,"to":0},
+{"type":"set_layer","row":0,"visible":false},
+{"type":"select","item":{"overlay":6}},
 {"type":"show_overlays","on":true},
 {"type":"import_overlay","source":"/path/to/video.mp4","start":1.5,"duration":10},
 {"type":"import_overlay","source":"/path/to/voice.m4a","words":true,"at":0},
@@ -420,7 +430,6 @@ pub const EXAMPLES: &str = r#"[
 {"type":"stop_recording","keep":true},
 {"type":"set_speech_model","id":"none"},
 {"type":"delete_overlay","id":6},
-{"type":"select","item":{"guide":5}},
 {"type":"set_tool","tool":"pen"},
 {"type":"new_project","name":"The red goat"},
 {"type":"set_start","like_this":true},

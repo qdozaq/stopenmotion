@@ -434,7 +434,7 @@ impl Dialogs {
     /// Adds something to animate along with: videos, pictures or sounds.
     fn reference(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
         let r = &mut self.reference;
-        ui.heading("Add references");
+        ui.heading("Add layers");
         ui.weak("Video, images or audio. Only audio can be exported with the film.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {

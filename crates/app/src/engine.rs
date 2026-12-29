@@ -22,9 +22,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use stopenmotion_camera::{self as camera, CameraInfo, Cameras, Invitation, Status, Stream, Taken};
-use stopenmotion_core::project::{MAX_FPS, MIN_FPS, sanitize_guide, sanitize_overlay};
+use stopenmotion_core::project::{MAX_FPS, MIN_FPS, sanitize_overlay};
 use stopenmotion_core::overlay::SOUND_UNITS;
-use stopenmotion_core::{Angle, Frame, Guide, Kind, Overlay, Pictures, Project, Slot, pt::pt, store};
+use stopenmotion_core::{Angle, Frame, Kind, Overlay, Pictures, Project, Slot, pt::pt, store};
 use stopenmotion_media::{self as media, ExportSpec, Progress, Trim};
 use stopenmotion_sound::{Clip, Player, Playing};
 use stopenmotion_speech as speech;
@@ -66,7 +66,6 @@ struct Edit {
     live_at: usize,
     range: Option<[usize; 2]>,
     shape_moves: bool,
-    guides: Vec<Guide>,
     overlays: Vec<Overlay>,
 }
 
@@ -297,6 +296,7 @@ impl Engine {
                 inspector: settings.inspector,
                 simple: settings.simple,
                 timeline_zoom: settings.timeline_zoom,
+                layers_height: settings.layers_height,
                 ..Default::default()
             },
             log: EventLog::new(Some(&places.data.join("logs"))),
@@ -939,41 +939,6 @@ impl Engine {
                 self.project.even_brightness = on;
                 self.changed();
             }
-            Action::ShowGuides { on } => {
-                self.project.show_guides = on;
-                self.changed();
-            }
-            Action::PutGuide { mut guide } => {
-                sanitize_guide(&mut guide);
-                if guide.id == 0 {
-                    self.edit("new guide");
-                    guide.id = self.project.new_id();
-                    guide.angle = self.project.view;
-                    if guide.name.is_empty() {
-                        guide.name = format!("Path {}", self.project.guides.len() + 1);
-                    }
-                    self.selected = Selected::Guide(guide.id);
-                    self.project.show_guides = true;
-                    self.project.guides.push(guide);
-                } else {
-                    let i = self.project.guides.iter().position(|g| g.id == guide.id);
-                    let i = i.ok_or("There is no such guide")?;
-                    guide.angle = self.project.guides[i].angle;
-                    if self.project.guides[i] != guide {
-                        self.edit(&format!("guide {}", guide.id));
-                        self.project.guides[i] = guide;
-                    }
-                }
-            }
-            Action::DeleteGuide { id } => {
-                if self.project.guide(id).ok_or("There is no such guide")?.locked {
-                    return Err("That path is locked. Unlock it first.".into());
-                }
-                self.edit("delete guide");
-                let name = self.project.guide(id).map_or("Path".into(), |g| g.name.clone());
-                self.project.guides.retain(|g| g.id != id);
-                self.offer_undo("guide deleted", format!("{name} deleted"));
-            }
             Action::ShowOverlays { on } => {
                 self.project.show_overlays = on;
                 self.changed();
@@ -1004,8 +969,21 @@ impl Engine {
             }
             Action::PutOverlay { mut overlay } => {
                 sanitize_overlay(&mut overlay);
+                if overlay.id == 0 && overlay.is_path() {
+                    self.edit("new overlay");
+                    let number = self.project.overlays.iter().filter(|o| o.is_path()).count() + 1;
+                    overlay.id = self.project.new_id();
+                    overlay.angle = self.project.view;
+                    if overlay.name.is_empty() {
+                        overlay.name = format!("Path {number}");
+                    }
+                    (self.selected, self.picked) = (Selected::Overlay(overlay.id), None);
+                    self.project.show_overlays = true;
+                    self.project.add_overlay(overlay);
+                    return Ok(());
+                }
                 let i = self.project.overlays.iter().position(|o| o.id == overlay.id);
-                let i = i.ok_or("There is no such overlay")?;
+                let i = i.ok_or("There is no such layer")?;
                 let old = &self.project.overlays[i];
                 // Where its pictures are is not up for change; a script may leave it out.
                 overlay = Overlay {
@@ -1028,6 +1006,25 @@ impl Engine {
                 if *old != overlay {
                     self.edit(&format!("overlay {}", overlay.id));
                     self.project.put_overlay(overlay);
+                }
+            }
+            Action::MoveLayer { row, to } => {
+                if row.max(to) >= self.project.rows() {
+                    return Err("There is no such layer".into());
+                }
+                if row != to {
+                    self.edit("move overlay");
+                    self.project.move_row(row, to);
+                }
+            }
+            Action::SetLayer { row, visible, locked } => {
+                if row >= self.project.rows() {
+                    return Err("There is no such layer".into());
+                }
+                self.edit(&format!("overlay layer {row}"));
+                for o in self.project.overlays.iter_mut().filter(|o| o.row == row) {
+                    o.visible = visible.unwrap_or(o.visible);
+                    o.locked = locked.unwrap_or(o.locked);
                 }
             }
             Action::MoveOverlay { id, start, row } => {
@@ -1060,7 +1057,6 @@ impl Engine {
             Action::Select { item } => {
                 // Go to the angle it belongs to.
                 let angle = match item {
-                    Selected::Guide(id) => self.project.guide(id).map(|g| g.angle),
                     Selected::Overlay(id) => self.project.overlay(id).filter(|o| !o.in_film()).map(|o| o.angle),
                     Selected::None => None,
                 };
@@ -1076,7 +1072,7 @@ impl Engine {
             Action::SetTool { tool } => {
                 self.tool = tool;
                 if tool == Tool::Pen {
-                    self.project.show_guides = true;
+                    self.project.show_overlays = true;
                     self.selected = Selected::None;
                 }
             }
@@ -1250,12 +1246,13 @@ impl Engine {
                 self.settings.inspector = ui.inspector;
                 self.settings.simple = ui.simple;
                 self.settings.timeline_zoom = ui.timeline_zoom.clamp(6.0, 240.0);
+                self.settings.layers_height = ui.layers_height.clamp(60.0, 600.0);
                 self.settings_dirty = Some(Instant::now());
                 if ui.dialog.is_some() && ui.dialog != self.ui.dialog {
                     // What keys have said would lie over it.
                     self.notices.retain(|n| n.level != Level::Info || n.path.is_some() || n.undo.is_some() || n.long);
                 }
-                self.ui = UiState { timeline_zoom: self.settings.timeline_zoom, ..ui };
+                self.ui = UiState { timeline_zoom: self.settings.timeline_zoom, layers_height: self.settings.layers_height, ..ui };
             }
             Action::CancelJob { id } => {
                 let job = self.jobs.iter().find(|j| j.id == id).ok_or("That job has already finished")?;
@@ -1329,7 +1326,7 @@ impl Engine {
     }
 
     fn unlocked(&self, id: u64) -> Result<&Overlay, String> {
-        let overlay = self.project.overlay(id).ok_or("There is no such reference")?;
+        let overlay = self.project.overlay(id).ok_or("There is no such layer")?;
         if overlay.locked {
             return Err(format!("{} is locked. Unlock it first.", overlay.name));
         }
@@ -1346,12 +1343,15 @@ impl Engine {
         });
         let ids: Vec<u64> = if let Some(id) = chosen {
             let overlay = self.unlocked(id)?;
+            if overlay.is_path() {
+                return Err("A motion path cannot be split. Add a point to it, or draw a second one.".into());
+            }
             if !inside(overlay) {
                 return Err(format!("Go to a frame inside {} first, after its first one.", overlay.name));
             }
             vec![id]
         } else {
-            let all = self.project.overlays.iter().filter(|o| self.project.shows(o) && o.visible && !o.locked && inside(o));
+            let all = self.project.overlays.iter().filter(|o| self.project.shows(o) && o.visible && !o.locked && !o.is_path() && inside(o));
             all.map(|o| o.id).collect()
         };
         if ids.is_empty() {
@@ -1379,7 +1379,6 @@ impl Engine {
         self.picked = self.picked.filter(|(_, b)| *b < n);
         let exists = match self.selected {
             Selected::None => true,
-            Selected::Guide(id) => self.project.guide(id).is_some(),
             Selected::Overlay(id) => self.project.overlay(id).is_some(),
         };
         if !exists {
@@ -1939,7 +1938,7 @@ impl Engine {
     /// Returns whether it was one of those.
     fn edit(&mut self, key: &str) -> bool {
         let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < UNDO_MERGE)
-            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("part ") || key.starts_with("overlay ") || matches!(key, "range" | "fps" | "delete"));
+            && (key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("part ") || key.starts_with("overlay ") || matches!(key, "range" | "fps" | "delete"));
         if !merge {
             self.undo.push(Edit { what: key.to_owned(), ..self.snapshot() });
             if self.undo.len() > UNDO_LIMIT {
@@ -1954,7 +1953,7 @@ impl Engine {
             self.forget_look();
             self.recalled = None;
         }
-        if !matches!(key, "capture" | "import" | "fps") && !key.contains("guide") && !key.starts_with("pin ") && !key.contains("overlay") {
+        if !matches!(key, "capture" | "import" | "fps") && !key.starts_with("pin ") && !key.contains("overlay") {
             self.halt();
         }
         self.changed();
@@ -1973,7 +1972,6 @@ impl Engine {
             live_at: self.next_at(),
             range: p.range,
             shape_moves: p.shape_moves,
-            guides: p.guides.clone(),
             overlays: p.overlays.clone(),
         }
     }
@@ -2009,7 +2007,7 @@ impl Engine {
         p.fps = edit.fps;
         self.picked = None;
         (p.frames, p.live_at, p.range) = (edit.frames, edit.live_at, edit.range);
-        (p.guides, p.overlays, p.shape_moves) = (edit.guides, edit.overlays, edit.shape_moves);
+        (p.overlays, p.shape_moves) = (edit.overlays, edit.shape_moves);
         self.angle_changed();
         if was_live {
             self.pos = self.project.live_at;
@@ -2038,7 +2036,7 @@ impl Engine {
 
     fn worth_saving(&self) -> bool {
         let p = &self.project;
-        self.on_disk || !(p.frames.is_empty() && p.guides.is_empty() && p.overlays.is_empty() && p.angles.is_empty())
+        self.on_disk || !(p.frames.is_empty() && p.overlays.is_empty() && p.angles.is_empty())
     }
 
     /// Writes the project if it has changed. An unchanged one is left alone: this may not be the
@@ -2384,7 +2382,7 @@ impl Engine {
             project.live_at = if has("live_at") { live_at } else { project.frames.len() };
             project.range = range;
         }
-        project.overlays.retain(|o| store::is_plain(&o.dir) && store::overlays_dir(&dir).join(&o.dir).exists());
+        project.overlays.retain(|o| o.is_path() || store::is_plain(&o.dir) && store::overlays_dir(&dir).join(&o.dir).exists());
         let clips = if state.overlay_frames > 0 { state.overlay_clips.unwrap_or(1).min(20) } else { 0 };
         for _ in 0..clips {
             let id = project.new_id();
@@ -2555,23 +2553,23 @@ fn folder_name(path: &Path) -> String {
 fn named_edit(key: &str) -> &'static str {
     match key.split(' ').next().unwrap_or_default() {
         "capture" => "capture",
-        "delete" if key.contains("guide") => "path deleted",
-        "delete" if key.contains("overlay") => "clip deleted",
+        "delete" if key.contains("overlay") => "delete layer",
         "delete" => "delete frames",
         "duplicate" => "duplicate",
         "hold" => "hold",
-        "move" if key.contains("overlay") => "move clip",
+        "move" if key.contains("overlay") => "move layer",
         "move" => "move frames",
         "live" => "capture position",
         "pin" => "marker",
         "part" | "shape" => "crop",
-        "new" if key.contains("guide") => "new path",
+        "new" => "new motion path",
         "fps" => "frame rate",
         "range" => "in and out points",
-        "import" if key.contains("overlay") => "clip added",
+        "import" if key.contains("overlay") => "new layer",
         "import" => "images imported",
-        "guide" => "path",
-        "overlay" | "trim" | "cut" => "clip",
+        "trim" => "trim",
+        "cut" => "split",
+        "overlay" => "layer properties",
         "add" | "rename" | "remove" => "angle",
         "put" => "restore frame",
         _ => "last change",

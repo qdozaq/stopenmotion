@@ -2,6 +2,22 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, ninth round: layers
+
+### New
+
+- **Reference layers.** Video, images, audio and motion paths are layers in the timeline, as in After Effects. "Add layer" adds one; drag its head to arrange it, the top one is in front. `⌘]` and `⌘[` move the selected one.
+- **Motion paths are clips in the timeline** that show their easing. Drag one to change when it starts, or an end to change how many frames the move takes. A path that is not about the current frame is fainter.
+- **Drag the upper edge of the timeline** to make room for more layers. They scroll when there are more than fit.
+
+### Changed
+
+- **The side panel shows the selected layer only,** with the properties of its kind. The lists of references and motion paths are gone from there.
+- All transform and timing properties of a video are in sight, nothing is under More.
+- Hiding and locking are for a whole layer, also when it was split.
+- `R` hides all visual layers, motion paths among them. `G`, which hid the paths only, is gone.
+- Projects from before open as they were, their paths as layers in front. Once saved with a path, a project no longer opens in older versions.
+
 ## 29 December, eighth round: professional terms
 
 ### New

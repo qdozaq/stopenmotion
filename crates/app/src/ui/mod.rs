@@ -3,7 +3,7 @@
 mod angles;
 mod cameras;
 mod canvas;
-mod clips;
+mod layers;
 mod dev;
 mod dialogs;
 mod films;
@@ -205,7 +205,7 @@ impl App {
 
     fn panels(&mut self, ui: &mut Ui, panel: Frame, out: &mut Actions) {
         Panel::top("top").frame(panel).exact_size(42.0).show(ui, |ui| self.top_bar(ui, out));
-        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height()).show(ui, |ui| {
+        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height(&self.engine, ui.ctx().content_rect().height())).show(ui, |ui| {
             self.timeline.show(ui, &self.engine, &mut self.images, out);
         });
         if self.engine.ui.dev_tools {
@@ -570,6 +570,14 @@ impl App {
                     }
                 }
                 Key::Comma => out.push(open(Dialog::Settings)),
+                Key::OpenBracket | Key::CloseBracket => {
+                    if let Selected::Overlay(id) = engine.selected
+                        && let Some(row) = project.overlay(id).map(|o| o.row)
+                    {
+                        let to = if key == Key::CloseBracket { row.checked_sub(1) } else { Some(row + 1).filter(|to| *to < project.rows()) };
+                        out.extend(to.map(|to| Action::MoveLayer { row, to }));
+                    }
+                }
                 _ => {}
             }
             return;
@@ -633,7 +641,6 @@ impl App {
             Key::E if !repeat => out.push(Action::SetEvenBrightness { on: !project.even_brightness }),
             Key::A if !repeat => out.push(Action::SetPlayAll { on: !project.play_all }),
             Key::C if !repeat => out.push(Action::CutOverlay { id: None, at: None }),
-            Key::G if !repeat => out.push(Action::ShowGuides { on: !project.show_guides }),
             Key::R if !repeat => out.push(Action::ShowOverlays { on: !project.show_overlays }),
             Key::V => out.push(Action::SetTool { tool: Tool::Select }),
             Key::B => out.push(Action::SetTool { tool: Tool::Pen }),
@@ -673,8 +680,7 @@ fn switched(action: &Action) -> Option<String> {
         Action::SetOnion { onion } => onoff("Onion skinning", onion.enabled, "S"),
         Action::SetEvenBrightness { on } => onoff("Deflicker", *on, "E"),
         Action::ShowGrid { on } => onoff("Thirds grid", *on, "D"),
-        Action::ShowGuides { on } => onoff("Motion paths", *on, "G"),
-        Action::ShowOverlays { on } => onoff("References", *on, "R"),
+        Action::ShowOverlays { on } => onoff("Layers", *on, "R"),
         Action::SetPlayAll { on } => Some(if *on { "Playing all layers (A)" } else { "Playing film only (A)" }.into()),
         Action::SetFps { fps } => Some(format!("{fps} fps")),
         Action::SetRange { range: Some([a, b]) } => Some(format!("In {}, out {}", a + 1, b + 1)),
@@ -704,10 +710,8 @@ fn delete_near(engine: &Engine) -> Option<Action> {
         // This try, not a picture that happens to be near.
         return Some(Action::KeepOld);
     }
-    match (engine.picked, engine.selected) {
-        (None, Selected::Guide(id)) => return Some(Action::DeleteGuide { id }),
-        (None, Selected::Overlay(id)) => return Some(Action::DeleteOverlay { id }),
-        _ => {}
+    if let (None, Selected::Overlay(id)) = (engine.picked, engine.selected) {
+        return Some(Action::DeleteOverlay { id });
     }
     let (from, to) = match (engine.picked, engine.slot()) {
         (Some(picked), _) => picked,
@@ -874,7 +878,7 @@ pub fn in_order(text: &str) -> String {
 }
 
 /// The sections of the inspector, as they are called in the settings and in actions.
-pub const SECTIONS: [&str; 5] = ["onion", "shot", "references", "paths", "markers"];
+pub const SECTIONS: [&str; 4] = ["layer", "onion", "shot", "markers"];
 
 /// A section title that opens and closes the section, with room for buttons at its right end. They stay
 /// when it is closed. Returns whether it is open.

@@ -1,4 +1,5 @@
-//! References in rows, like the tracks of a video editor. Clips in one row never overlap.
+//! Layers. Each is a row of the timeline and holds one clip, or the parts of one that was cut and
+//! others like it. Clips in one row never overlap. The top one is in front.
 
 use crate::{Overlay, Project};
 
@@ -121,7 +122,7 @@ impl Project {
             .unwrap_or_default()
     }
 
-    /// Puts a new clip in a row of its own: a picture in front, a sound under everything.
+    /// Puts a new clip in a row of its own: a sound under everything, the others in front.
     pub fn add_overlay(&mut self, clip: Overlay) {
         if clip.is_sound() {
             let row = self.rows();
@@ -129,6 +130,18 @@ impl Project {
         }
         self.overlays.iter_mut().for_each(|o| o.row += 1);
         self.overlays.push(Overlay { row: 0, ..clip });
+    }
+
+    /// Moves a whole layer to where another one is, which makes room.
+    pub fn move_row(&mut self, from: usize, to: usize) {
+        for o in &mut self.overlays {
+            o.row = match o.row {
+                row if row == from => to,
+                row if from < to && (from..=to).contains(&row) => row - 1,
+                row if to < from && (to..=from).contains(&row) => row + 1,
+                row => row,
+            };
+        }
     }
 
     pub fn delete_overlay(&mut self, id: u64) {
@@ -320,6 +333,31 @@ mod tests {
         let id = p.new_id();
         p.add_overlay(Overlay { id, count: 5, fps: 12.0, ..Default::default() });
         assert_eq!((p.front_first()[0].id, p.rows()), (id, 3));
+    }
+
+    #[test]
+    fn whole_layers_change_places() {
+        let start = [(0, 0, 5), (1, 0, 5), (1, 9, 5), (2, 0, 5)];
+        let after = |from, to| {
+            let mut p = project(&start);
+            p.move_row(from, to);
+            p.front_first().iter().map(|o| o.id).collect::<Vec<_>>()
+        };
+        assert_eq!((after(1, 0), after(0, 2), after(2, 0), after(1, 1)), (vec![2, 3, 1, 4], vec![2, 3, 4, 1], vec![4, 1, 2, 3], vec![1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn a_path_is_stretched_but_not_cut() {
+        let mut p = Project { fps: 12.0, ..Default::default() };
+        p.add_overlay(Overlay { id: 1, kind: crate::Kind::Path, start: 4, path: Some(crate::MotionPath { ticks: 10, ..Default::default() }), ..Default::default() });
+        let span = |o: &Overlay| (o.start, o.end(12.0).unwrap(), o.path.as_ref().unwrap().ticks);
+        assert_eq!([3, 4, 13, 14].map(|at| p.overlays[0].tick_for(at)), [None, Some(0), Some(9), None]);
+        assert_eq!(span(&p.trimmed(1, None, Some(20)).unwrap()), (4, 20, 16));
+        assert_eq!(span(&p.trimmed(1, Some(8), None).unwrap()), (8, 14, 6));
+        assert_eq!(span(&p.trimmed(1, Some(99), None).unwrap()), (12, 14, 2));
+        assert_eq!(p.cut_overlay(1, 8), None);
+        p.set_fps(24.0);
+        assert_eq!(span(&p.overlays[0]), (4, 14, 10), "it goes by frames");
     }
 
     #[test]

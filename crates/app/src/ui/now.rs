@@ -470,10 +470,8 @@ fn frame(
 /// What Delete would delete now: the button says what the key does.
 fn delete_name(engine: &Engine) -> &'static str {
     let project = &engine.project;
-    match (engine.picked, engine.selected) {
-        (None, Selected::Guide(_)) => return "Delete path",
-        (None, Selected::Overlay(_)) => return "Delete reference",
-        _ => {}
+    if let (None, Selected::Overlay(_)) = (engine.picked, engine.selected) {
+        return "Delete layer";
     }
     match engine.slot() {
         Slot::Frame(i) if engine.picked.is_some_and(|picked| picked != project.held(i)) => "Delete frames",
