@@ -29,6 +29,8 @@ Paul, who will be using it, asked for a professional tool. The features stay; ho
 - **Everything one animates against is a layer:** video, images, audio and motion paths, added and arranged in the timeline. Only the export treats audio differently, with "Include audio", because a film needs its sound.
 - **The timeline is where one chooses, the side panel is where one sets.** The panel never lists layers. It shows the selected one, with the properties of its kind.
 - **Sections of the inspector collapse,** each by itself, and stay that way.
+- **Agents and scripts are users too.** Whatever the window can do is an action, and every action is described for someone who cannot see the window. Through MCP they get a search instead of ninety tools. What an action leaves out stays as it is, a mistake is refused with what would be right, and pictures work while the window is covered.
+- **Reachable, but only by the user's own programs:** a socket file that no one else can open, no port. On from the start, because another program of the same user could start the app with that anyway; a switch in Settings turns it off.
 - **The user arranges the panels,** by the model of Adobe: groups of tabs or stacks in rows and columns, windows of their own, and saved layouts. Nothing gets lost: a panel that is closed or popped out keeps its place in the main window. A panel dropped on the picture gets a window, because a tab would hide the picture. Every move is in the right-click menu as well.
 - **Titles, text overlays and subtitles are gone.** Titles are made in the editing program afterwards. What is said about them below is history.
 - **The simple view is now kiosk mode.**

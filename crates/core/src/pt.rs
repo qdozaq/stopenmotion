@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Neg, Sub};
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(from = "[f32; 2]", into = "[f32; 2]")]
+#[schemars(with = "[f32; 2]")]
 pub struct Pt {
     pub x: f32,
     pub y: f32,

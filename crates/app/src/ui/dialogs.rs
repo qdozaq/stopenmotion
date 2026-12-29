@@ -654,6 +654,25 @@ impl Dialogs {
             }
         });
         ui.add_space(8.0);
+        ui.strong("Agents and scripts");
+        let mut agents = engine.settings.agents;
+        let tip = "Lets AI agents (MCP) and the stopenmotion command do everything in this app, look through the camera and read and write \
+                   files. Only programs of your user account can reach it.";
+        if ui.checkbox(&mut agents, "Allow control by agents and scripts").on_hover_text(tip).changed() {
+            out.push(Action::AllowAgents { on: agents });
+        }
+        if agents && let Ok(program) = std::env::current_exe() {
+            ui.horizontal(|ui| {
+                ui.label("Copy");
+                let program = format!("\"{}\"", program.display());
+                for (name, text) in [("Claude Code setup", format!("claude mcp add --scope user stopenmotion -- {program} mcp")), ("Command line", format!("{program} help"))] {
+                    if ui.button(name).on_hover_text(&text).accessible_name(format!("Copy {name}")).clicked() {
+                        ui.ctx().copy_text(text);
+                    }
+                }
+            });
+        }
+        ui.add_space(8.0);
         let mut tools = engine.ui.dev_tools;
         if ui.checkbox(&mut tools, "Developer tools").on_hover_text("Event log, state and simulated projects").changed() {
             out.push(Action::Ui { ui: UiState { dev_tools: tools, ..engine.ui.clone() } });

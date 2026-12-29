@@ -1,295 +1,370 @@
 //! Everything the app can be asked to do. As JSON: `{"type": "set_fps", "fps": 24}`.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use crate::panels::{Pane, Place};
 use stopenmotion_core::{Onion, Overlay};
 use stopenmotion_media::{Format, encoding::Encoding};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One thing the app can do. Agents and scripts read these descriptions, so they say what someone needs who
+/// cannot see the window. Frames count from 0 here, and from 1 in the window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
     // Camera
+    /// Looks for cameras again: webcams, phones, DSLRs. `camera.available` in the state lists them.
     RefreshCameras,
-    /// Lets phones connect as cameras, or disconnects them all.
+    /// Lets phones connect as cameras over Wi-Fi, or disconnects them all. `phones` in the state then has the
+    /// address to open on the phone.
     InvitePhones { on: bool },
-    /// Remembers a camera by the address of its video, and uses it.
+    /// Adds a network camera by the address of its video stream (RTSP, HTTP), and uses it.
     AddNetworkCamera { address: String },
+    /// Forgets a network camera.
     RemoveNetworkCamera { address: String },
-    /// Films with another camera at the same time, from another angle, and shows that.
-    AddAngle { camera: Option<String>, name: Option<String> },
-    /// 0 is the first angle.
+    /// Adds a camera angle: from now on each capture takes a frame from every angle. Shows the new one.
+    AddAngle {
+        /// Id of a camera that no other angle uses; null = choose later.
+        camera: Option<String>,
+        name: Option<String>,
+    },
+    /// Shows another camera angle. 0 is the first one.
     ShowAngle { angle: u64 },
+    /// Renames a camera angle.
     RenameAngle { angle: u64, name: String },
-    /// Its pictures stay on disk, and undo brings it back.
+    /// Removes a camera angle and its frames. Undo brings them back.
     RemoveAngle { angle: u64 },
-    /// Takes a picture by itself every so many seconds, until it is told null.
+    /// Intervalometer, for time-lapse: captures a frame by itself every so many seconds. Null = stops it.
     SetTimer { seconds: Option<f64> },
-    /// Whether the app clicks when a picture is taken, and beeps when it was not.
+    /// Whether captures make a sound: a click, or two low tones if one failed.
     SetClick { on: bool },
-    /// Whether the app keeps an eye on the set: did the camera move, did the light change, was a
-    /// hand in the picture?
+    /// Whether to warn when the camera has moved, the light has changed or a hand was in a frame. What was
+    /// noticed is `noticed` in the state.
     SetWatch { on: bool },
-    /// Closes or opens a section of stacked panels: layer, onion, shot, markers or angles.
-    CollapseSection { section: String, on: bool },
-    /// Moves a panel, also into a window of its own.
+    /// Collapses or expands a section of stacked panels.
+    CollapseSection {
+        /// layer, onion, shot, markers or angles.
+        section: String,
+        /// True = collapsed.
+        on: bool,
+    },
+    /// Moves a panel of the window elsewhere, or into a window of its own.
     MovePanel { panel: Pane, to: Place },
-    /// Shows a panel, in front of others in its group, or closes it.
+    /// Opens a panel, in front of the others in its group, or closes it.
     ShowPanel { panel: Pane, on: bool },
-    /// Shows the group of a panel one below the other, or as tabs.
-    StackPanels { panel: Pane, on: bool },
-    /// The sizes of all parts of a row or column, in points. `path` leads to it from the top of
-    /// `settings.panels.main`, or of a window.
+    /// Shows the panels of a group one below the other (stacked), or as tabs.
+    StackPanels {
+        /// Any panel in the group.
+        panel: Pane,
+        on: bool,
+    },
+    /// Sets the sizes of all parts of a row or column of panels, in points.
     SizePanels {
+        /// Id of a window with panels; null = the main window.
         #[serde(default)]
         window: Option<u64>,
+        /// Leads to the row or column: numbers of the parts from the top of `settings.panels.main`, or of the
+        /// window's `node`. Empty = the top itself.
         path: Vec<usize>,
         sizes: Vec<f32>,
     },
-    /// Where a window with panels is on the screen.
+    /// Moves and resizes a window with panels, in points of the screen.
     PlaceWindow { window: u64, at: Option<[f32; 2]>, size: [f32; 2] },
-    /// Its panels go back to where they were.
+    /// Closes a window with panels. They go back to where they were in the main window.
     CloseWindow { window: u64 },
-    /// Keeps the panels as they are now, instead of what has this name.
+    /// Saves the arrangement of the panels (workspace) under a name, replacing what has that name.
     SaveLayout { name: String },
-    /// Arranges the panels as they were saved. null = as the app comes.
+    /// Switches to a saved arrangement of the panels (workspace). Null = the one the app comes with.
     UseLayout { name: Option<String> },
+    /// Deletes a saved arrangement of the panels.
     DeleteLayout { name: String },
-    /// For the angle that is shown. `id: null` turns the camera off.
+    /// Chooses the camera of the angle that is shown, by its id from `camera.available` in the state. Null =
+    /// turns the camera off.
     SelectCamera { id: Option<String> },
+    /// Captures a frame from every angle, at the live position. Fails if a camera is not ready.
     Capture,
 
     // Playhead and playback. `pos` counts timeline slots including the live one; `frame` counts frames from 0.
+    /// Moves the playhead to a slot of the timeline. Slots are the frames plus the live view, which is at
+    /// `project.live_at`. To go to a frame, `goto_frame` is easier.
     Goto { pos: usize },
+    /// Moves the playhead to a frame.
     GotoFrame { frame: usize },
+    /// Moves the playhead to the live view of the camera.
     GotoLive,
+    /// Moves the playhead by some slots, back if negative.
     Step { by: i64 },
+    /// Plays from the playhead.
     Play,
+    /// Stops playback, where it is.
     Stop,
+    /// Plays, or stops if it plays.
     TogglePlay,
-    /// Plays the last second before the live view and ends on that: does the next move fit?
+    /// Plays the last second into the live view, to check the next increment.
     PlayEnd,
     /// Plays the whole film from its start and ends on the live view. A very short one a few times.
     Watch,
-    /// Shows the picture before instead of what the playhead is on, to flip between the two.
+    /// Shows the frame before instead of what the playhead is on, to flip between the two.
     Flip { on: bool },
+    /// Sets the frame rate of the project, 1 to 60 frames a second. Changes the speed of the film, not its frames.
     SetFps { fps: f64 },
-    /// For how many frames each new picture is up: 1, or 2 for filming "on twos".
+    /// Shoot on 1s, 2s, 3s…: for how many frames each new capture is held. Does not change earlier frames.
     SetPerPicture { frames: usize },
-    /// Keeps every picture up for this many frames, and new ones too.
+    /// Re-times the whole film: holds every exposure for this many frames, and new ones too. Replaces single holds.
     HoldAll { frames: usize },
+    /// Whether playback loops.
     SetLoop { on: bool },
-    /// Play the references along with the pictures, to the end of the longest; or only the pictures.
+    /// Whether playback includes all layers, to the end of the longest clip, or only the film.
     SetPlayAll { on: bool },
-    /// First and last frame to play and export, both included; null = all.
+    /// In and out points of playback: first and last frame, both included. Null = the whole film. Exports ignore it.
     SetRange { range: Option<[usize; 2]> },
 
     // Frames
+    /// Selects frames in the timeline, first and last included. Null = none.
     SelectFrames { range: Option<[usize; 2]> },
+    /// Deletes frames `from` to `to`, both included. Undo or `put_back` restores them; their files stay.
     DeleteFrames { from: usize, to: usize },
+    /// Duplicates frames `from` to `to`, both included, right after them.
     DuplicateFrames { from: usize, to: usize },
-    /// Keeps a picture up for this many frames in all. `frame` is any of its frames; null = the
-    /// one at the playhead, or on the live view the last one taken.
+    /// Changes the exposure (hold) of one drawing: for how many frames in all it is shown.
     Hold {
+        /// Any frame of the exposure. Null = the one at the playhead, or on the live view the last one.
         #[serde(default)]
         frame: Option<usize>,
         frames: usize,
     },
-    /// Moves frames in front of what is at timeline slot `pos` now.
+    /// Moves frames `from` to `to`, both included, in front of what is at timeline slot `pos` now.
     MoveFrames { from: usize, to: usize, pos: usize },
-    /// Removes a picture, for as long as it is held, so that the next one takes its place. The one after that goes where
-    /// pictures went before.
+    /// Retake: the next capture replaces this frame, with its whole hold. The original stays until then.
     RetakeFrame { frame: usize },
-    /// Looks for pictures on disk that are not in the film (any more).
+    /// Looks up deleted and replaced frames that can be restored. Their files are then in `taken_out` of the
+    /// state, for `put_back`.
     ListTakenOut,
-    /// Puts one of them back in, after the picture that is shown, or where the next one would go.
+    /// Restores a deleted frame by its file name, at its old place or after the frame that is shown.
     PutBack { file: String },
-    /// Ends taking a frame again, and puts back the picture it had.
+    /// Cancels a retake and keeps the original frame.
     KeepOld,
-    /// Marks a picture to come back to, with a note that may be empty; null = removes the mark.
-    /// `frame` null = the one at the playhead.
+    /// Marker: marks a frame, with a note that may be empty. Null note = removes the marker.
     Pin {
+        /// Null = the one at the playhead.
         #[serde(default)]
         frame: Option<usize>,
         note: Option<String>,
     },
-    /// Goes to the next pinned picture.
+    /// Moves the playhead to the next marker.
     NextPin,
-    /// Where the next pictures go: before frame `at`.
+    /// Where the next captures go: in front of frame `at`. The number of frames = at the end.
     SetLivePosition { at: usize },
-    /// Image files or folders of them. They land where the next picture would.
+    /// Imports image files, or folders of them, as frames of the film. They land where the next capture would.
     ImportFrames { paths: Vec<PathBuf> },
 
     // Drawing aids
-    /// The shape of the finished film, as width and height such as [9, 16]. The rest of each picture
-    /// is left out when it plays and is exported, and stays in the file. Null = all of the picture.
-    /// `at` says which part: 0 = the left or top, 0.5 = the middle, 1 = the right or bottom.
+    /// Aspect ratio (crop) of the film, for playback and export. Source frames are not changed.
     SetShape {
+        /// Width and height, such as [16, 9], [9, 16] or [239, 100], up to 10 to 1. Null = the full frame.
         shape: Option<[u32; 2]>,
+        /// Which part of the frame: 0 = the left or top, 0.5 = the middle, 1 = the right or bottom.
         #[serde(default = "middle")]
         at: f32,
     },
-    /// Whether that part moves during the film.
+    /// Whether the crop moves during the film, by keyframes set with `set_part`.
     MoveShape { on: bool },
-    /// The part to show at a picture, if it moves: it glides from one to the next. Null = not chosen.
+    /// Crop keyframe: which part of the frame is shown here, 0 to 1, when the crop moves. In between it is
+    /// interpolated. Null = removes the keyframe.
     SetPart { frame: usize, at: Option<f32> },
-    /// Lines over the picture, to compose by. They are never exported.
+    /// Shows or hides the composition grid. It is never exported.
     ShowGrid { on: bool },
-    /// How many upright and level lines the grid has, 0 to 50. `[2, 2]` = thirds.
+    /// Number of vertical and horizontal lines of the grid, 0 to 50 each. [2, 2] = rule of thirds.
     SetGrid { lines: [u32; 2] },
+    /// Onion skinning over the live view. Fields that are left out stay as they are.
     SetOnion { onion: Onion },
-    /// Smooths out flicker when playing and exporting. The pictures themselves stay as they are.
+    /// Deflicker: evens out exposure in playback and export. Source files stay as they are.
     SetEvenBrightness { on: bool },
-    /// Shows or hides all layers that are not heard: videos, images and motion paths.
+    /// Shows or hides all visual layers: videos, images and motion paths.
     ShowOverlays { on: bool },
-    /// A video, image or sound file, folder of images, or http(s) URL. Times are seconds into it.
+    /// Adds a layer to animate against, from a video, audio or image file, a folder of images, or an http(s)
+    /// address such as a YouTube link. Layers are references; only audio can be in the film.
     ImportOverlay {
+        /// Path or http(s) address.
         source: String,
-        /// Of a video, take only the sound.
+        /// Of a video, take only the audio.
         #[serde(default)]
         sound: bool,
-        /// In a sound, look for words with the model in the settings. Downloads it if need be.
+        /// Transcribe the audio, to mark each word on the timeline for lip sync. Runs locally; downloads the
+        /// model of the settings if it is not there yet.
         #[serde(default = "yes")]
         words: bool,
+        /// Second of the source to begin at.
         #[serde(default)]
         start: f64,
+        /// Seconds to take; null = all the rest.
         #[serde(default)]
         duration: Option<f64>,
-        /// The project frame it starts at; null = the playhead.
+        /// Frame of the film at which the layer starts; null = the playhead.
         #[serde(default)]
         at: Option<usize>,
     },
-    /// Replaces the clip with the same id. The part of the source it uses and its layer stay.
-    /// With id 0 and kind `path` it adds a motion path.
+    /// Changes the layer with this id: opacity, position, scale, rotation, speed, volume, easing and so on.
+    /// Fields that are left out stay as they are. With id 0 (or none) and kind `path` it adds a motion path.
     PutOverlay { overlay: Overlay },
-    /// Moves a whole layer to where layer `to` is. 0 = the one in front.
+    /// Reorders layers: moves the one in `row` to where row `to` is. Row 0 is the top layer, in front.
     MoveLayer { row: usize, to: usize },
     /// Shows, hides, mutes, locks or unlocks a whole layer. Null = as it is.
     SetLayer {
         row: usize,
+        /// For audio, false = muted.
         #[serde(default)]
         visible: Option<bool>,
         #[serde(default)]
         locked: Option<bool>,
     },
-    /// Moves a clip to start at project frame `start`, in timeline row `row` (null = its own; one
-    /// past the last = a new one). It goes to the nearest place that is free.
+    /// Moves a clip in time, or to another layer. It goes to the nearest place that is free.
     MoveOverlay {
         id: u64,
+        /// Frame of the film at which it starts. May be negative.
         start: i64,
+        /// Null = its own layer; one past the last = a new layer.
         #[serde(default)]
         row: Option<usize>,
     },
-    /// Moves an end of a clip, showing more or less of the source. `end` is the frame after its last.
+    /// Trims a clip: moves its ends, showing more or less of the source.
     TrimOverlay {
         id: u64,
+        /// First frame of the film at which it is shown.
         #[serde(default)]
         start: Option<i64>,
+        /// The frame after its last.
         #[serde(default)]
         end: Option<i64>,
     },
-    /// Cuts a clip in two before project frame `at` (null = the playhead). `id` null = the selected
-    /// one, or without a selection all at that frame.
+    /// Splits a clip in two.
     CutOverlay {
+        /// Null = the selected one, or without a selection all at that frame.
         #[serde(default)]
         id: Option<u64>,
+        /// The split is before this frame of the film. Null = the playhead.
         #[serde(default)]
         at: Option<usize>,
     },
-    /// Records the microphone while the film plays from the playhead on, or from the start.
+    /// Records a voice-over with the microphone while the film plays from the playhead, or from the start. macOS
+    /// asks the user for access the first time.
     StartRecording,
-    /// Ends that, and puts the recording in the timeline or throws it away.
-    StopRecording { keep: bool },
-    /// Looks for the words in a sound (again), with the model in the settings.
+    /// Ends the voice-over recording.
+    StopRecording {
+        /// True = adds it as an audio layer, false = throws it away.
+        keep: bool,
+    },
+    /// Transcribes an audio layer (again) and marks its words on the timeline.
     FindWords { id: u64 },
-    /// Which model finds words; "none" to not look for them. `/state` lists them.
+    /// Chooses the transcription model by its id from `speech_models` in the state; "none" = off.
     SetSpeechModel { id: String },
+    /// Deletes a clip or motion path. Undo brings it back.
     DeleteOverlay { id: u64 },
+    /// Selects a layer, whose properties are then in the Layer panel: {"overlay": id} or "none".
     Select { item: Selected },
+    /// Chooses the tool of the viewer: select, or pen to draw a motion path by hand.
     SetTool { tool: Tool },
 
     // Project
-    /// Begins a film in a new folder: at `path`, or with this name where films are kept.
+    /// Creates a new project and opens it. The one that was open is saved.
     NewProject {
+        /// Folder for it, which must not exist yet. Null = by name in the usual folder.
         #[serde(default)]
         path: Option<PathBuf>,
         #[serde(default)]
         name: Option<String>,
-        /// With the speed, shape and onion skin of this one, instead of those that new films have.
+        /// With frame rate, exposure, aspect ratio and onion skinning of the open project, instead of the defaults.
         #[serde(default)]
         alike: bool,
     },
-    /// Whether new films begin with the speed, shape and onion skin of this one, or as the app comes.
+    /// Defaults for new projects: like the open one (frame rate, exposure, aspect ratio, onion skinning), or as
+    /// the app comes.
     SetStart { like_this: bool },
-    /// Looks for the user's films, for the shelf.
+    /// Reads the list of all projects. They are then in `films` in the state.
     ListFilms,
-    /// Moves a film's folder to the Trash. Not the one that is open.
+    /// Moves a project folder to the Trash. Not the one that is open.
     TrashFilm { path: PathBuf },
+    /// Opens a project by its folder. The one that was open is saved.
     OpenProject { path: PathBuf },
-    /// Copies the project to a new folder and goes on there.
+    /// Copies the project to a new folder and continues there.
     SaveAs { path: PathBuf },
+    /// Renames the project, and its folder.
     Rename { name: String },
+    /// Undoes the last change to the project.
     Undo,
+    /// Redoes what was undone.
     Redo,
-    /// How exports in a format are compressed from now on, for all projects. What is left out is as it comes.
+    /// Compression and encoding of exports in a format from now on, for all projects. Fields that are left out
+    /// go back to the default.
     SetEncoding {
         format: Format,
         #[serde(default)]
         encoding: Encoding,
     },
-    /// Video: `out` is the file. Images: `out` is the folder. `range` null = all of it,
-    /// whatever the play range is.
+    /// Exports the film: video (mp4, mov), gif, or an image sequence (jpg, png, tiff, bmp, webp). Never replaces a
+    /// file. It is done when `jobs` in the state is empty.
     Export {
         format: Format,
+        /// The file for a video or GIF, the new folder for an image sequence.
         out: PathBuf,
-        /// Null = as was set for this format.
+        /// Null = as set for this format with `set_encoding`.
         #[serde(default)]
         encoding: Option<Encoding>,
+        /// First and last frame, both included. Null = the whole film, whatever the in and out points are.
         #[serde(default)]
         range: Option<[usize; 2]>,
-        /// Null = the size of the pictures.
+        /// Width and height in pixels. Null = the size of the frames.
         #[serde(default)]
         size: Option<[u32; 2]>,
-        /// Null = the one that is shown.
+        /// Camera angle. Null = the one that is shown.
         #[serde(default)]
         angle: Option<u64>,
-        /// In a video, put in the sounds as they are heard when it plays.
+        /// Include the audio layers, as they are heard in playback. Only video can hold them.
         #[serde(default)]
         sound: bool,
-        /// Another shape than the film has, for this file only.
+        /// Aspect ratio for this export only. Null = that of the project.
         #[serde(default)]
         shape: Option<[u32; 2]>,
-        /// Go through it this many times, for a short film that is to loop.
+        /// Play it this many times in a row, for short loops.
         #[serde(default = "once")]
         times: usize,
     },
 
     // Interface
+    /// The key that captures a frame, such as Space, Enter or F5.
     SetCaptureKey { key: String },
-    /// How large text and buttons are; 1 = as designed.
+    /// Interface scale, 0.8 to 2. 1 = 100%.
     SetScale { scale: f32 },
+    /// Whether agents and scripts may reach this app. Turned off, only the user can turn it on again, in Settings.
+    AllowAgents { on: bool },
+    /// Opens or closes dialogs, monitor view, kiosk mode, side panels, developer tools, and sets the timeline zoom.
+    /// Fields that are left out stay as they are.
     Ui { ui: UiState },
+    /// Cancels a running job, such as an export, by its id from `jobs` in the state.
     CancelJob { id: u64 },
+    /// Dismisses a notice by its id from `notices` in the state.
     Dismiss { id: u64 },
 
     // Simulation
-    /// Replaces the project with a scratch one in the given state. See [`Simulated`].
+    /// For testing the app: opens a scratch project in the given state. Not for real work.
     Simulate { state: Box<Simulated> },
-    /// Something goes wrong at the set of the simulated camera: it is pushed by some pixels, the
-    /// light changes (1 = as before), an arm is in the way. Without any of them all is well again.
+    /// For testing the app: something goes wrong at the simulated camera. Without any field all is well again.
     SimulateTrouble {
+        /// The camera was pushed by some pixels.
         #[serde(default)]
         shift: [i32; 2],
+        /// Brightness of the light; 1 = as before.
         #[serde(default = "full")]
         light: f32,
+        /// An arm is in the way.
         #[serde(default)]
         hand: bool,
     },
-    /// Makes the camera look failed with this message; null = back to normal.
+    /// For testing the app: the camera looks failed with this message. Null = back to normal.
     SimulateCameraError { message: Option<String> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Selected {
     #[default]
@@ -297,7 +372,7 @@ pub enum Selected {
     Overlay(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Tool {
     #[default]
@@ -305,7 +380,7 @@ pub enum Tool {
     Pen,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Dialog {
     /// The shelf of films.
@@ -326,18 +401,19 @@ pub enum Dialog {
 /// What the arrangement that the app comes with is called.
 pub const DEFAULT_LAYOUT: &str = "Default";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UiState {
+    /// The dialog that is open.
     pub dialog: Option<Dialog>,
     pub dev_tools: bool,
     /// Whether docked panels other than the viewer and the timeline are shown.
     pub inspector: bool,
-    /// Only the picture and a few large buttons, for small children and for strangers at a table.
+    /// Kiosk mode: viewer and a few large buttons.
     pub simple: bool,
-    /// Only the picture, and in huge type where one is: for looking from across the room.
+    /// Monitor view: viewer only, with a large readout.
     pub big: bool,
-    /// Width of a frame in the timeline, in points.
+    /// Width of a frame in the timeline, in points, 6 to 240.
     pub timeline_zoom: f32,
 }
 
@@ -348,7 +424,7 @@ impl Default for UiState {
 }
 
 /// A state to put the app in. Everything is optional; what is left out is as in a new project.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Simulated {
     /// Fields of a project, as `/state` shows them. Frames whose file does not exist are left out.
@@ -508,6 +584,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"use_layout","name":null},
 {"type":"delete_layout","name":"Animating"},
 {"type":"set_scale","scale":1.25},
+{"type":"allow_agents","on":true},
 {"type":"ui","ui":{"dialog":"export","dev_tools":true}},
 {"type":"cancel_job","id":1},
 {"type":"dismiss","id":1},

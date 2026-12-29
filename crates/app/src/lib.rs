@@ -4,6 +4,7 @@
 //! [`action::Action`] to the [`engine::Engine`], which logs it. See README.md.
 
 pub mod action;
+pub mod agent;
 pub mod control;
 pub mod engine;
 pub mod files;

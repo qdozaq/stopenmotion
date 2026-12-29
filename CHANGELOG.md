@@ -6,6 +6,9 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Agents can use the app, over MCP.** `stopenmotion mcp` gives them eight tools: they search the actions, run them, read the state and look at the live view, frames or a contact sheet. Everything the window can do is among them.
+- **Scripts can too, on the command line:** `stopenmotion do export format=mp4 out=film.mp4`. It waits until the work is done and says how it went.
+- Both find the app that is open by themselves, through a socket that only your user account can open. Settings turns it off.
 - **Panels can be moved, resized and popped out,** as in Adobe programs. Drag a tab or a title: to a side of another panel, among its tabs or into its stack, along a whole side of the window, or out of it. On the picture or outside the window a panel gets a window of its own, also on another screen, and also the viewer and the timeline. Closing that window puts its panels back. Right-click a tab or title for the same without dragging.
 - **Saved layouts,** in the new Layout menu: save the panels under a name, switch, update or delete, and open or close single panels.
 - **Custom aspect ratio,** for the project and for a single export: any ratio up to 10:1, with decimals.
@@ -30,6 +33,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 ### Fixed
 
 - The side panel looked as if it could be resized, but could not. What is in it now follows its width.
+- An action with a misspelled field is refused, with the names that exist. The field was ignored before.
 - An image dropped on the "Add layers" window became a frame. Now it is added as a layer.
 - An image layer always started at frame 1, whatever was chosen.
 - The crop preview in the export dialog cut off the sides of wide films.

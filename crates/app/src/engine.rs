@@ -528,6 +528,8 @@ impl Engine {
             }),
             "sounding": self.mix.as_ref().map(|m| m.clips.len()),
             "words": self.words_state(),
+            "films": self.films.iter().map(|f| json!({ "path": f.path, "name": f.name, "exposures": f.pictures, "seconds": f.seconds })).collect::<Vec<_>>(),
+            "taken_out": self.taken_out.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>(),
             "speech_models": speech::models().iter().map(|m| json!({
                 "id": m.id, "name": m.name, "bytes": m.bytes,
                 "here": speech::find(m.id, &self.models_dir()).is_some(),
@@ -541,6 +543,51 @@ impl Engine {
             "idle": self.idle(),
             "settings": self.settings,
             "log_file": self.log.path,
+        })
+    }
+
+    /// What an agent wants to know first, in few words.
+    pub fn summary(&self) -> Value {
+        let p = &self.project;
+        let layers = p.front_first().into_iter().map(|o| {
+            json!({
+                "id": o.id, "name": o.name, "kind": o.kind, "row": o.row, "start": o.start, "end": o.end(p.fps),
+                "visible": o.visible, "locked": o.locked,
+            })
+        });
+        let markers = p.frames.iter().enumerate().filter_map(|(i, f)| Some(json!({ "frame": i, "note": f.pin.as_ref()? })));
+        let (width, height) = p.size();
+        json!({
+            "project": {
+                "name": p.name, "folder": self.dir, "fps": p.fps, "frames": p.frames.len(), "exposures": p.picture_count(),
+                "seconds": (p.frames.len() as f64 / p.fps * 1000.0).round() / 1000.0, "frame_size": [width, height],
+                "shoot_on": p.per_picture, "aspect_ratio": p.shape, "in_out": p.range, "onion_skinning": p.onion.enabled,
+                "deflicker": p.even_brightness,
+            },
+            "playhead": match self.slot() {
+                Slot::Live => json!("live"),
+                Slot::Frame(i) => json!({ "frame": i }),
+                Slot::Empty(_) => json!({ "after_the_film": self.pos }),
+            },
+            "captures_go_before_frame": Some(p.live_at).filter(|at| *at < p.frames.len()),
+            "playing": self.playing(),
+            "retaking": self.retaking(),
+            "recording": self.recording().is_some(),
+            "timer_running": self.timer_at.is_some(),
+            "camera": self.camera_state(p.view),
+            "angles": p.angle_ids().skip_while(|_| p.angles.is_empty()).map(|a| json!({ "angle": a, "name": p.angle_name(a), "shown": a == p.view })).collect::<Vec<_>>(),
+            "layers": layers.collect::<Vec<_>>(),
+            "markers": markers.collect::<Vec<_>>(),
+            "selected": self.selected,
+            "jobs": self.jobs.iter().map(|j| json!({ "id": j.id, "label": j.label, "progress": j.progress.get() })).collect::<Vec<_>>(),
+            "notices": self.notices.iter().map(|n| json!({ "id": n.id, "level": n.level, "text": n.text })).collect::<Vec<_>>(),
+            "dialog": self.ui.dialog,
+            "can_undo": self.can_undo(),
+            "can_redo": self.can_redo(),
+            "app": {
+                "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "development": cfg!(debug_assertions),
+                "projects_folder": self.places.projects,
+            },
         })
     }
 
@@ -756,6 +803,10 @@ impl Engine {
                 }
                 // The panels stay as they are.
                 self.settings.layout = self.settings.layout.take().filter(|l| *l != name);
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::AllowAgents { on } => {
+                self.settings.agents = on;
                 self.settings_dirty = Some(Instant::now());
             }
             Action::SetClick { on } => {

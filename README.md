@@ -117,21 +117,58 @@ runs the app, and builds and reopens it a few seconds after its source changes: 
 
 It works on copies of your projects in `~/Library/Application Support/stopenmotion-dev`, made the first time; delete that folder to get new ones. `scripts/dev --real` works on the real ones. Started this way the app asks for the camera in the name of your terminal.
 
-## Test it, or let an agent drive it
+## Agents and scripts
 
-The app can run without a window, with a simulated camera, controlled over HTTP on your own computer:
+Everything the window can do, an AI agent or a script can do too, in the app that is open. `stopenmotion` below is the program inside the app, `stopenmotion.app/Contents/MacOS/stopenmotion`, or `target/dev/stopenmotion` while `scripts/dev` runs. Settings › Agents and scripts copies the full commands.
+
+### Agents, over MCP
+
+```sh
+claude mcp add --scope user stopenmotion -- /path/to/stopenmotion mcp
+```
+
+or, for other clients:
+
+```json
+{ "mcpServers": { "stopenmotion": { "command": "/path/to/stopenmotion", "args": ["mcp"] } } }
+```
+
+Then ask for what you want: "capture ten frames, two seconds apart", "make the arc slower at both ends", "look at the last second and tell me where the light flickers", "export a square version for Instagram".
+
+There are eight tools and about ninety actions. The agent finds the actions with a search, so they do not fill its context: `find_actions`, `do_actions`, `get_state`, `look` (live view, frames, contact sheets, the window), `read_screen`, `send_input`, `get_events`, `apps`. The server speaks MCP 2026-07-28 and older versions, on standard input and output.
+
+### Scripts, on the command line
+
+```sh
+stopenmotion actions aspect ratio                    # finds actions
+stopenmotion actions export                          # one of them, with all fields
+stopenmotion do set_shape shape=[239,100]
+stopenmotion do '[{"type":"goto_live"},{"type":"capture"},{"type":"capture"}]'
+stopenmotion do export format=mov out=film.mov encoding.codec=prores_hq sound=true
+stopenmotion state project.frames.0-9
+stopenmotion look all -o sheet.jpg
+stopenmotion help
+```
+
+A command returns when its work is done, an export too, and its exit status says how it went. Answers are JSON. Frames count from 0 here, from 1 in the window. `stopenmotion start --headless` starts an app without a window, with a simulated camera, for work in the background.
+
+### Who can reach it
+
+Only programs of your own user account, through a socket file in the app's data folder; nothing on the network and no web page. Such a program can look through the camera, record the microphone if you have allowed that for the app, and read and write files, as the app can. Settings › Agents and scripts turns it off.
+
+## Test it
+
+`--control` opens the same thing on a port, over HTTP on your own computer:
 
 ```sh
 cargo run -- --headless --control 7777
 curl localhost:7777/                 # explains the API
 curl localhost:7777/simulate -d '{"frames": 24, "pos": 5, "project": {"fps": 12}}'
 curl localhost:7777/input -d '[{"key": "Space"}, {"click": "Play (P)"}]'
-curl localhost:7777/state
 curl localhost:7777/screenshot -o shot.png
-curl localhost:7777/events
 ```
 
-`/input` sends real mouse and keyboard events, `/action` calls the same actions the interface does, and `/simulate` puts the app in any state in a scratch project. Without `--headless`, `--control` works on the normal window. It is off by default: whoever can reach it can read and write files as you.
+`/input` sends real mouse and keyboard events, `/action` calls the same actions the interface does, and `/simulate` puts the app in any state in a scratch project. The port is off unless you ask for it.
 
 "Developer tools" in Settings opens the same things in the app: the event log, the state, and simulated states. Logs are kept in `~/Library/Application Support/stopenmotion/logs`.
 
@@ -161,6 +198,6 @@ The app does not contain any; it downloads the one you choose from [handy-comput
 | `crates/sound` | Playing sounds in step with the pictures |
 | `crates/speech` | Finding words in a sound, with transcribe.cpp |
 | `crates/watch` | Comparing two pictures: did the camera move, did the light change, is a hand in it? |
-| `crates/app` | The engine, the interface (egui) and the control API |
+| `crates/app` | The engine, the interface (egui), the control API, the command line and the MCP server |
 
-Every change goes through one list of actions (`crates/app/src/action.rs`), whether it comes from the interface, the control API or a test. The engine logs each one.
+Every change goes through one list of actions (`crates/app/src/action.rs`), whether it comes from the interface, an agent, a script or a test. The engine logs each one. Their descriptions there are what agents read, and their schemas are made from the same types.

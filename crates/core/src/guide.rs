@@ -5,7 +5,7 @@ use crate::pt::{Pt, pt};
 use serde::{Deserialize, Serialize};
 
 /// How progress along the path relates to time. `at(0) == 0`, `at(1) == 1`.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Easing {
     #[default]
@@ -97,9 +97,10 @@ fn custom(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 }
 
 /// A point the path goes through, with its two handles relative to it.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Anchor {
+    /// [x, y] in units of the frame's height, from its top left: in 16:9, x goes from 0 to 1.778.
     pub p: Pt,
     pub h_in: Pt,
     pub h_out: Pt,
@@ -114,9 +115,10 @@ impl Anchor {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct MotionPath {
+    /// Red, green, blue: 0 to 255.
     pub color: [u8; 3],
     pub anchors: Vec<Anchor>,
     /// Number of ticks, both ends included: one for each frame that the layer lasts.

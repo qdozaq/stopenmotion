@@ -75,6 +75,8 @@ pub struct Settings {
     /// How exports are compressed, where that was changed.
     pub encoding: std::collections::BTreeMap<stopenmotion_media::Format, stopenmotion_media::encoding::Encoding>,
     pub timeline_zoom: f32,
+    /// Whether agents and scripts may use the app, through a socket that only this user can open.
+    pub agents: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +97,7 @@ impl Default for Settings {
             collapsed: Default::default(),
             encoding: Default::default(),
             timeline_zoom: 108.0,
+            agents: true,
             panels: Default::default(),
             layouts: Vec::new(),
             layout: None,

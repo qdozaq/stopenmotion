@@ -7,7 +7,7 @@ use crate::pt::{Pt, pt};
 use serde::{Deserialize, Serialize};
 
 /// How source frames map to project frames.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Timing {
     /// Plays at its own speed whatever the project's fps, times `speed`.
@@ -17,9 +17,10 @@ pub enum Timing {
     PerFrame { step: f64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    /// A video or an image.
     #[default]
     Picture,
     /// Heard, not seen. Its `count` and `fps` are in units of [`SOUND_UNITS`] a second.
@@ -31,8 +32,9 @@ pub enum Kind {
 /// How many "frames" a second of sound has. Fine enough for any cut to be exact to the ear.
 pub const SOUND_UNITS: f64 = 100.0;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
+/// A clip on a layer: a video or image, audio, or a motion path.
 pub struct Overlay {
     pub id: u64,
     pub kind: Kind,
@@ -44,18 +46,21 @@ pub struct Overlay {
     /// Folder under the project's `overlays/`, holding `000001.<ext>`, ...
     pub dir: String,
     pub ext: String,
+    /// Frames of the source; hundredths of a second for audio.
     pub count: usize,
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    /// For audio, false = muted.
     pub visible: bool,
     pub locked: bool,
+    /// 0 to 1.
     pub opacity: f32,
     /// Of a sound, 0..=1.
     pub volume: f32,
-    /// Centre, in canvas units.
+    /// Center [x, y] in units of the frame's height, from its top left: in 16:9 the middle is [0.889, 0.5].
     pub center: Pt,
-    /// 1.0 = fitted inside the picture.
+    /// [x, y]. 1 = fits the frame.
     pub scale: Pt,
     /// Clockwise, in degrees.
     pub rotation: f32,

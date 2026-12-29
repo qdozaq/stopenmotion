@@ -1,7 +1,7 @@
 use eframe::egui;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use stopenmotion::control::Control;
+use stopenmotion::control::{self, Control};
 use stopenmotion::engine::Options;
 use stopenmotion::headless;
 use stopenmotion::settings::Places;
@@ -11,12 +11,13 @@ const HELP: &str = "\
 stopenmotion - stop motion animation
 
 Usage: stopenmotion [OPTIONS] [PROJECT FOLDER]
+       stopenmotion COMMAND ...    controls the app that runs; see stopenmotion help
 
   --camera ID        use this camera; \"sim\" = simulated, \"none\" = off
   --data-dir DIR     keep settings, logs and new projects in DIR instead of the usual places
   --control PORT     let scripts drive the app at http://127.0.0.1:PORT (0 = any free port)
-  --headless         run without a window (needs --control); uses the simulated camera and
-                     a temporary data folder unless told otherwise
+  --headless         run without a window; uses the simulated camera and a temporary data
+                     folder unless told otherwise
   --size WxH         window size in points (default 1440x900)
   --at X,Y           where on the screen the window goes, in points
   --background       do not come to the front (macOS)
@@ -70,13 +71,13 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, String>
             _ => out.project = Some(std::path::absolute(&arg).map_err(|e| e.to_string())?),
         }
     }
-    if out.headless && out.control.is_none() {
-        return Err("--headless needs --control, or there is no way to reach the app".into());
-    }
     Ok(out)
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = stopenmotion::agent::cli::run(std::env::args_os().skip(1)) {
+        return code;
+    }
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("-h" | "--help") => {
@@ -104,14 +105,16 @@ fn run(args: Args) -> Result<(), String> {
         .then(|| std::env::temp_dir().join(format!("stopenmotion-{}", std::process::id())));
     let places = args.data_dir.as_ref().or(temporary.as_ref()).map_or_else(Places::standard, |d| Places::inside(d));
     let camera = args.camera.or(args.headless.then(|| "sim".into()));
+    // One in a temporary folder is found with the others.
+    let folder = control::socket_dir(&if args.data_dir.is_some() { places.data.clone() } else { Places::standard().data });
     let options = Options { places, camera, open: args.project, silent: args.headless };
     let (port, headless) = (args.control, args.headless);
     let start = move |ctx: &egui::Context| -> Result<App, String> {
-        let control = port.map(|port| Control::start(port, ctx)).transpose()?.map(|(control, address)| {
+        let (control, address) = Control::start(port, Some(&folder), ctx)?;
+        if let Some(address) = address {
             println!("control API at http://{address}");
-            control
-        });
-        Ok(App::new(ctx, options, control, headless))
+        }
+        Ok(App::new(ctx, options, Some(control), headless))
     };
 
     if headless {
