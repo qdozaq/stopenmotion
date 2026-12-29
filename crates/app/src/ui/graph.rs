@@ -30,6 +30,8 @@ pub struct Graph {
     seen: Vec<KeyRef>,
     /// First and last frame in sight; None = all keyframes.
     span: Option<(f64, f64)>,
+    /// That, while something is dragged: or it would follow what is dragged, and that would never arrive.
+    held: Option<(f64, f64)>,
     /// Lowest and highest value in sight. It stays while something is dragged.
     range: (f64, f64),
     drag: Option<Drag>,
@@ -125,7 +127,7 @@ impl<'a> Shown<'a> {
 
     /// Those that can be seen and dragged: beside selected keyframes.
     fn handles(&self) -> Vec<Handle> {
-        let chosen = |i: usize| self.engine.keyed.contains(&self.key(i));
+        let chosen = |i: usize| self.engine.is_keyed(self.key(i));
         let segments = (0..self.keys().len().saturating_sub(1)).filter(|i| self.keys()[*i].easing != Easing::Hold);
         segments.flat_map(|i| [(false, i), (true, i + 1)].into_iter().filter(|(_, key)| chosen(*key)).map(move |(end, _)| Handle { segment: i, end })).collect()
     }
@@ -251,12 +253,12 @@ impl Graph {
         let (engine, keys) = (shown.engine, shown.keys());
         let (first, last) = (shown.frame(0) as f64, shown.frame(keys.len() - 1) as f64);
         let margin = ((last - first) * 0.06).max(if last > first { 1.0 } else { 6.0 });
-        let mut span = self.span.unwrap_or((first - margin, last + margin));
+        let mut span = self.held.filter(|_| self.drag.is_some()).or(self.span).unwrap_or((first - margin, last + margin));
         let whole = plot.expand2(vec2(0.0, RULER)).with_max_y(plot.bottom());
         let r = ui.interact(whole.with_min_x(plot.left() - 6.0), ui.scope_id().with("plot"), Sense::click_and_drag());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Graph"));
         if ui.rect_contains_pointer(whole)
-            && let Some(p) = r.hover_pos()
+            && let Some(p) = r.hover_pos().filter(|_| self.drag.is_none())
         {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
             let by = if scroll.x.abs() > scroll.y.abs() { scroll.x } else { scroll.y };
@@ -273,6 +275,7 @@ impl Graph {
         if self.drag.is_none() {
             self.range = range(shown, span, plot);
         }
+        self.held = Some(span);
         let view = View { plot, span, range: self.range };
         let painter = ui.painter_at(whole.with_min_x(plot.left() - GUTTER));
         self.paint_ground(&painter, &view, shown);
@@ -311,7 +314,7 @@ impl Graph {
                 if !sight.contains(at) {
                     continue;
                 }
-                paint_key(&inside, at, motion::how(shown.layer, shown.key(i)), engine.keyed.contains(&shown.key(i)), motion::SIZE);
+                paint_key(&inside, at, motion::how(shown.layer, shown.key(i)), engine.is_keyed(shown.key(i)), motion::SIZE);
                 if keys.len() < 200 {
                     let name = format!("{} keyframe{} at frame {}", shown.property.name(), if shown.axes.len() > 1 { [" x", " y"][axis] } else { "" }, shown.frame(i) + 1);
                     let r = ui.interact(Rect::from_center_size(at, vec2(16.0, 16.0)), ui.scope_id().with(("key", keys[i].at, axis)), Sense::hover());
@@ -382,7 +385,7 @@ impl Graph {
                 (None, Some((i, axis))) => {
                     let key = shown.key(i);
                     let keys = match () {
-                        _ if engine.keyed.contains(&key) => engine.keyed.clone(),
+                        _ if engine.is_keyed(key) => engine.keyed.clone(),
                         _ if modifiers.shift => toggled(&engine.keyed, [key]),
                         _ => vec![key],
                     };
@@ -493,7 +496,7 @@ impl Graph {
         {
             let key = key_at(p).map(|(i, _)| shown.key(i));
             self.on_keys = key.is_some();
-            out.extend(key.filter(|k| !engine.keyed.contains(k)).map(|k| Action::SelectKeyframes { keys: vec![k] }));
+            out.extend(key.filter(|k| !engine.is_keyed(*k)).map(|k| Action::SelectKeyframes { keys: vec![k] }));
         }
         if self.on_keys {
             r.context_menu(|ui| {

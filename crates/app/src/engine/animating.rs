@@ -21,6 +21,16 @@ impl Engine {
         self.picked.is_none() && !self.keyed.is_empty()
     }
 
+    pub fn is_keyed(&self, key: KeyRef) -> bool {
+        self.keyed.binary_search(&key).is_ok()
+    }
+
+    /// Whether there is another one after it. The last one of a property leads nowhere.
+    pub fn leads_on(&self, key: &KeyRef) -> bool {
+        let last = |o: &Overlay| o.keyframes[key.property].last().is_some_and(|last| o.start + last.at > key.frame);
+        self.project.overlay(key.layer).is_some_and(last)
+    }
+
     /// Those given, or else those that are selected. Fails if one is not there or cannot be changed.
     fn keyframes(&self, keys: Option<Vec<KeyRef>>) -> Result<Vec<KeyRef>, String> {
         let keys = keys.unwrap_or_else(|| self.keyed.clone());
@@ -40,12 +50,13 @@ impl Engine {
         self.project.overlays.iter_mut().find(|o| o.id == id)
     }
 
-    /// `quick`: undoes together with others like it that come soon after.
-    fn edit_keys(&mut self, ids: impl Iterator<Item = u64>, quick: bool) {
+    /// `quick`: what it is, if it undoes together with others like it that come soon after.
+    fn edit_keys(&mut self, ids: impl Iterator<Item = u64>, quick: Option<&str>) {
         let mut ids: Vec<String> = ids.map(|id| id.to_string()).collect();
         ids.sort();
         ids.dedup();
-        self.edit(&format!("{} keyframes {}", if quick { "overlay" } else { "change overlay" }, ids.join(",")));
+        let kind = quick.map_or("change overlay".to_owned(), |what| format!("overlay {what}"));
+        self.edit(&format!("{kind} keyframes {}", ids.join(",")));
     }
 
     fn put(&mut self, layers: Vec<LayerKeyframes>) {
@@ -83,7 +94,7 @@ impl Engine {
                     keyframes[property][i].easing = easing;
                 }
                 if keyframes != layer.keyframes {
-                    self.edit_keys([id].into_iter(), false);
+                    self.edit_keys([id].into_iter(), None);
                     self.put(vec![LayerKeyframes { id, keyframes }]);
                 }
             }
@@ -95,7 +106,7 @@ impl Engine {
                     }
                 }
                 if layers.iter().any(|l| self.project.overlay(l.id).is_some_and(|o| o.keyframes != l.keyframes)) {
-                    self.edit_keys(layers.iter().map(|l| l.id), true);
+                    self.edit_keys(layers.iter().map(|l| l.id), Some("put"));
                     self.put(layers);
                 }
                 if let Some(keys) = select {
@@ -106,26 +117,26 @@ impl Engine {
             Action::MoveKeyframes { keys, by, add } => {
                 let moving = Moving::new(&self.project, &self.keyframes(keys)?);
                 let (layers, keys) = moving.to(by, &|_, v| add.map_or(v, |add| v.plus(add)));
-                self.edit_keys(layers.iter().map(|l| l.id), true);
+                self.edit_keys(layers.iter().map(|l| l.id), Some("move"));
                 self.put(layers);
                 self.select_keyframes(keys)?;
             }
             Action::DeleteKeyframes { keys } => {
                 let keys = self.keyframes(keys)?;
-                self.edit_keys(keys.iter().map(|k| k.layer), false);
+                self.edit_keys(keys.iter().map(|k| k.layer), None);
                 let layers = self.with_keys(&keys, |k, keyframes, i| _ = keyframes[k.property].remove(i));
                 self.put(layers);
             }
             Action::InterpolateKeyframes { keys, how } => {
                 let keys = self.keyframes(keys)?;
-                self.edit_keys(keys.iter().map(|k| k.layer), false);
+                self.edit_keys(keys.iter().map(|k| k.layer), None);
                 let layers = self.with_keys(&keys, |k, keyframes, i| animate::interpolate(k.property, &mut keyframes[k.property], i, how));
                 self.put(layers);
             }
             Action::EaseKeyframes { keys, mut easing } => {
                 let keys = self.keyframes(keys)?;
                 easing.sanitize();
-                self.edit_keys(keys.iter().map(|k| k.layer), true);
+                self.edit_keys(keys.iter().map(|k| k.layer), Some("ease"));
                 let layers = self.with_keys(&keys, |k, keyframes, i| keyframes[k.property][i].easing = easing);
                 self.put(layers);
             }
@@ -134,7 +145,7 @@ impl Engine {
                 if layer.keyframes.is_empty() {
                     return Ok(());
                 }
-                self.edit_keys([id].into_iter(), false);
+                self.edit_keys([id].into_iter(), None);
                 if let Some(o) = self.layer_mut(id) {
                     for p in Property::ALL.into_iter().filter(|p| property.is_none_or(|only| only == *p)) {
                         // It stays as it is seen now.
@@ -228,9 +239,16 @@ impl Engine {
         Ok(())
     }
 
-    /// Where a layer has gone, its selected keyframes go along.
-    pub(super) fn follow_keyed(&mut self, id: u64, by: i64) {
-        self.keyed.iter_mut().filter(|k| k.layer == id).for_each(|k| k.frame += by);
+    /// A change that may move layers in time. Their selected keyframes go along.
+    pub(super) fn rearrange(&mut self, change: impl FnOnce(&mut Project)) {
+        let starts: Vec<(u64, i64)> = self.project.overlays.iter().map(|o| (o.id, o.start)).collect();
+        change(&mut self.project);
+        for key in &mut self.keyed {
+            let before = starts.iter().find(|s| s.0 == key.layer).map(|s| s.1);
+            if let (Some(before), Some(o)) = (before, self.project.overlay(key.layer)) {
+                key.frame += o.start - before;
+            }
+        }
     }
 
     /// Only those that are there, and only while a layer of theirs is chosen.
@@ -254,8 +272,9 @@ impl Engine {
     }
     pub fn keyed_easing(&self) -> Option<Easing> {
         let easing = |k: &KeyRef| Some(self.project.overlay(k.layer)?.key_at(*k)?.easing);
-        let first = easing(self.keyed.first()?)?;
-        self.keyed.iter().all(|k| easing(k) == Some(first)).then_some(first)
+        let mut keys = self.keyed.iter().filter(|k| self.leads_on(k));
+        let first = easing(keys.next()?)?;
+        keys.all(|k| easing(k) == Some(first)).then_some(first)
     }
 
     /// Why a value cannot be set as if it did not move, if so.
@@ -263,7 +282,7 @@ impl Engine {
         let changed = [
             (Property::Position, old.center != new.center, Value::Two(new.center)),
             (Property::Scale, old.scale != new.scale, Value::Two(new.scale)),
-            (Property::Rotation, old.rotation != new.rotation, Value::One(new.rotation)),
+            (Property::Rotation, old.rotation % 360.0 != new.rotation, Value::One(new.rotation)),
             (Property::Opacity, old.opacity != new.opacity, Value::One(new.opacity)),
         ];
         changed.into_iter().find(|(p, changed, _)| *changed && !new.keyframes[*p].is_empty()).map(|(p, ..)| {

@@ -536,10 +536,10 @@ impl Layers {
             let keys = layout.keys_at(p);
             if let Some(first) = keys.first() {
                 // One of the selected ones takes all of them along.
-                let known = keys.iter().all(|k| engine.keyed.contains(k));
+                let known = keys.iter().all(|k| engine.is_keyed(*k));
                 let keys = match () {
                     _ if known => engine.keyed.clone(),
-                    _ if ui.input(|i| i.modifiers.shift) => toggled(&engine.keyed, keys.iter().copied().filter(|k| !engine.keyed.contains(k))),
+                    _ if ui.input(|i| i.modifiers.shift) => toggled(&engine.keyed, keys.iter().copied().filter(|k| !engine.is_keyed(*k))),
                     _ => keys.clone(),
                 };
                 self.drag = Some(Drag::Keys { moving: Moving::new(layout.project, &keys), from: first.frame, by: 0 });
@@ -628,7 +628,7 @@ impl Layers {
         if r.secondary_clicked() {
             let keys = r.interact_pointer_pos().map(|p| layout.keys_at(p)).unwrap_or_default();
             self.on_keys = !keys.is_empty();
-            if keys.iter().any(|k| !engine.keyed.contains(k)) {
+            if keys.iter().any(|k| !engine.is_keyed(*k)) {
                 out.push(Action::SelectKeyframes { keys });
             }
             self.menu = r.interact_pointer_pos().map(|p| {
@@ -764,7 +764,7 @@ fn lane_heads(ui: &mut Ui, area: Rect, sight: Rect, engine: &Engine, row: usize,
         ui.set_clip_rect(sight);
         let button = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(24.0, 24.0));
         let all: Vec<KeyRef> = clips().flat_map(|o| o.keyframes[property].iter().map(move |k| KeyRef { layer: o.id, property, frame: o.start + k.at })).collect();
-        let chosen = all.iter().all(|k| engine.keyed.contains(k));
+        let chosen = all.iter().all(|k| engine.is_keyed(*k));
         let r = ui.interact(rect.with_max_x(button.left()), ui.scope_id().with("name"), Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, format!("{} keyframes of {}", property.name(), clip.name)));
         let painter = ui.painter().clone();
@@ -808,7 +808,7 @@ fn paint_keys(painter: &Painter, layout: &Layout, engine: &Engine) {
         let open = row_of(o.id).is_some_and(|r| !r.lanes.is_empty());
         // In a summary there may be different ones in one place.
         let how = if open { motion::how(o, *key) } else { Some(stopenmotion_core::Interpolation::Linear) };
-        paint_key(&painter, *at, how, engine.keyed.contains(key), if open { motion::SIZE } else { 4.0 });
+        paint_key(&painter, *at, how, engine.is_keyed(*key), if open { motion::SIZE } else { 4.0 });
     }
 }
 

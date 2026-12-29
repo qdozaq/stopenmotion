@@ -421,7 +421,7 @@ impl Canvas {
         {
             self.drag = grab(view, origin, engine);
             match &self.drag {
-                Some(drag) if drag.key().is_some() => out.extend(drag.key().filter(|k| !engine.keyed.contains(k)).map(|k| Action::SelectKeyframes { keys: vec![k] })),
+                Some(drag) if drag.key().is_some() => out.extend(drag.key().filter(|k| !engine.is_keyed(*k)).map(|k| Action::SelectKeyframes { keys: vec![k] })),
                 Some(drag) => self.take(drag.item(), drag.anchor(), engine, out),
                 None => {}
             }
@@ -579,7 +579,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
         let drag = points(around, &stops(o), &point, &|index, out| Drag::KeyHandle { layer: o.clone(), index, out });
         // Where the layer itself is now, one means that, and not a keyframe of another moment that is there too.
         let here = shown(o) && around.near(o.value(Property::Position, time as f64).pt(), at);
-        let other = |d: &Drag| d.key().is_some_and(|k| k.frame != time && !engine.keyed.contains(&k));
+        let other = |d: &Drag| d.key().is_some_and(|k| k.frame != time && !engine.is_keyed(k));
         if let Some(drag) = drag.filter(|d| !(here && matches!(d, Drag::Key { .. }) && other(d))) {
             return Some(drag);
         }
@@ -963,7 +963,7 @@ fn paint_trail(painter: &Painter, view: View, engine: &Engine, layer: &Overlay) 
     }
     paint_anchors(painter, view, &stops(layer), None, false);
     for (key, stop) in keys.iter().zip(stops(layer)) {
-        if engine.keyed.contains(&KeyRef { layer: layer.id, property: Property::Position, frame: layer.start + key.at }) {
+        if engine.is_keyed(KeyRef { layer: layer.id, property: Property::Position, frame: layer.start + key.at }) {
             let square = Rect::from_center_size(view.to_screen(stop.p), Vec2::splat(9.0));
             painter.rect(square, 1.0, ACCENT, Stroke::new(1.0, Color32::BLACK), StrokeKind::Middle);
         }

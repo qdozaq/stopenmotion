@@ -203,7 +203,7 @@ impl Keyframes {
     }
 
     pub fn find(&self, property: Property, at: i64) -> Option<usize> {
-        self[property].iter().position(|k| k.at == at)
+        self[property].binary_search_by_key(&at, |k| k.at).ok()
     }
 
     /// Adds a keyframe that changes nothing of how it moves, or finds the one that is there. None if the
@@ -227,6 +227,12 @@ impl Keyframes {
                 (track[i - 1].h_out, track[i].h_in) = (path.anchors[0].h_out, path.anchors[2].h_in);
                 (new.h_in, new.h_out) = (path.anchors[1].h_in, path.anchors[1].h_out);
             }
+        }
+        // Beyond an end nothing moves. A handle that had no use there would now lead away and back.
+        if i == track.len() {
+            track[i - 1].h_out = Pt::default();
+        } else if i == 0 {
+            track[0].h_in = Pt::default();
         }
         track.insert(i, new);
         Some(i)
@@ -323,7 +329,10 @@ pub fn interpolate(property: Property, track: &mut [Keyframe], i: usize, how: In
     let part = |side: Option<(f32, f32)>| match (how, side) {
         (Interpolation::Linear, _) => reach,
         // An end of the whole move is eased.
-        (Interpolation::Smooth, Some((frames, way))) if way.abs() > 1e-6 => reach * speed * frames / way,
+        (Interpolation::Smooth, Some((frames, way))) if way.abs() > 1e-6 => {
+            // Not so far that it would first go the other way.
+            (reach * speed * frames / way).min(1.0)
+        }
         _ => 0.0,
     };
     let (into, out) = (part(before), part(after));
@@ -486,7 +495,8 @@ impl Overlay {
 
     /// `time` is in frames of the film.
     pub fn value(&self, property: Property, time: f64) -> Value {
-        value_at(property, &self.keyframes[property], time - self.start as f64).unwrap_or(self.value_of(property))
+        // An easing may overshoot, but there is no opacity above 1 and no scale below 0.
+        value_at(property, &self.keyframes[property], time - self.start as f64).map_or(self.value_of(property), |v| v.fit(property))
     }
 
     /// Changes a value: with a keyframe at this time if it moves, or else for good.
@@ -517,7 +527,7 @@ impl Overlay {
     }
 
     pub fn key_at(&self, key: KeyRef) -> Option<&Keyframe> {
-        self.keyframes[key.property].iter().find(|k| k.at == key.frame - self.start)
+        self.keyframes.find(key.property, key.frame - self.start).map(|i| &self.keyframes[key.property][i])
     }
 
     /// From where it is drawn to where it is within its parent.
@@ -594,6 +604,8 @@ impl Project {
         for p in Property::ALL {
             o.fix(p, change_of(p, o.value_of(p)).fit(p));
         }
+        // Without keyframes there are no turns to count.
+        o.rotation %= 360.0;
         o.keyframes.each(|p, k| {
             k.value = change_of(p, k.value).fit(p);
             (k.h_in, k.h_out) = (change.turn(k.h_in), change.turn(k.h_out));

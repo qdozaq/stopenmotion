@@ -16,8 +16,8 @@ pub const SIZE: f32 = 5.5;
 /// What is shown as 0, and how much one unit is: values are written in percent and degrees.
 pub fn scale_of(engine: &Engine, layer: &Overlay, property: Property, axis: usize) -> (f32, f32) {
     match property {
-        // From the middle of the frame, or of what it follows.
-        Property::Position if axis == 0 && layer.parent.is_none() => (engine.project.aspect() / 2.0, 100.0),
+        // From the middle of the frame, or of what it follows. A path has none: from where it was drawn.
+        Property::Position if axis == 0 && layer.parent.is_none() && layer.is_picture() => (engine.project.aspect() / 2.0, 100.0),
         Property::Position if axis == 0 => (HOME.x, 100.0),
         Property::Position => (0.5, 100.0),
         Property::Scale | Property::Opacity => (0.0, 100.0),

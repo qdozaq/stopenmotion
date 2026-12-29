@@ -70,6 +70,8 @@ struct Edit {
     range: Option<[usize; 2]>,
     shape_moves: bool,
     overlays: Vec<Overlay>,
+    /// What was selected of it.
+    keyed: Vec<KeyRef>,
 }
 
 struct Playback {
@@ -890,7 +892,7 @@ impl Engine {
                 }
                 if fps != self.project.fps {
                     self.edit("fps");
-                    self.project.set_fps(fps);
+                    self.rearrange(|p| p.set_fps(fps));
                     self.go_on_from_here();
                 }
             }
@@ -1190,15 +1192,17 @@ impl Engine {
                 if let Some(why) = Engine::is_moving(old, &overlay) {
                     return Err(why);
                 }
+                let how = |o: &Overlay| (o.center, o.scale, o.rotation % 360.0, o.opacity, o.anchor, o.keyframes.clone());
+                if old.locked && overlay.locked && how(old) != how(&overlay) {
+                    return Err(format!("{} is locked. Unlock it first.", old.name));
+                }
                 if overlay.parent != old.parent {
                     return Err("Use set_parent for that: it keeps the layer where it is".into());
                 }
                 if *old != overlay {
-                    let (id, start, was_still) = (overlay.id, old.start, old.keyframes.is_empty());
+                    let (id, was_still) = (overlay.id, old.keyframes.is_empty());
                     self.edit(&format!("overlay {id}"));
-                    self.project.put_overlay(overlay);
-                    let now = self.project.overlay(id).map_or(start, |o| o.start);
-                    self.follow_keyed(id, now - start);
+                    self.rearrange(|p| p.put_overlay(overlay));
                     if was_still && self.project.overlay(id).is_some_and(|o| !o.keyframes.is_empty()) {
                         self.expanded.insert(id);
                     }
@@ -1230,8 +1234,7 @@ impl Engine {
                 });
                 if let Some(place) = place {
                     self.edit("move overlay");
-                    self.project.move_overlay(id, place);
-                    self.follow_keyed(id, place.start - old.start);
+                    self.rearrange(|p| p.move_overlay(id, place));
                 }
             }
             Action::TrimOverlay { id, start, end } => {
@@ -2192,6 +2195,7 @@ impl Engine {
             range: p.range,
             shape_moves: p.shape_moves,
             overlays: p.overlays.clone(),
+            keyed: self.keyed.clone(),
         }
     }
 
@@ -2227,6 +2231,7 @@ impl Engine {
         self.picked = None;
         (p.frames, p.live_at, p.range) = (edit.frames, edit.live_at, edit.range);
         (p.overlays, p.shape_moves) = (edit.overlays, edit.shape_moves);
+        self.keyed = edit.keyed;
         self.angle_changed();
         if was_live {
             self.pos = self.project.live_at;

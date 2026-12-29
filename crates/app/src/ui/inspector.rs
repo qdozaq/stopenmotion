@@ -481,7 +481,7 @@ fn path_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
     if every > 1 {
         f.add(|ui| ui.weak(format!("Shooting on {every}s: the long ticks are your exposures.")));
     }
-    row(f, "Easing", |ui| easing_box(ui, &mut path.easing, false, false));
+    row(f, "Easing", |ui| _ = easing_box(ui, &mut path.easing, false, false));
     curve_editor(f, &mut path.easing);
     let tip = format!("Length of the ticks, {:.0}% of the frame height. Display only.", path.tick_length * 100.0);
     tipped_row(f, "Tick size", &tip, |ui, tip| {
@@ -671,7 +671,11 @@ fn transform_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, now: &mut Ov
     if layer.is_picture() {
         keyed(f, Property::Opacity, "Opacity over the frame. Not exported.", now);
     }
-    let from = if layer.parent.is_some() { "the middle of the parent" } else { "the center" };
+    let from = match layer.parent {
+        Some(_) => "the middle of the parent",
+        None if layer.is_path() => "where it was drawn",
+        None => "the center",
+    };
     keyed(f, Property::Position, &format!("Offset from {from}, in percent of the frame height. You can also drag it in the viewer."), now);
     keyed(f, Property::Scale, "100% fits the frame. You can also drag a corner in the viewer; Alt scales x and y separately.", now);
     keyed(f, Property::Rotation, "Clockwise, in degrees. You can also drag the round handle in the viewer; Shift snaps to 15°.", now);
@@ -697,7 +701,7 @@ fn transform_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, now: &mut Ov
         menu.response.on_hover_text(tip).accessible_name("Parent");
         let reset = ui.button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
         if reset.accessible_name("Reset transform").clicked() {
-            let middle = if layer.parent.is_some() { HOME } else { pt(engine.project.aspect() / 2.0, 0.5) };
+            let middle = if layer.parent.is_some() || layer.is_path() { HOME } else { pt(engine.project.aspect() / 2.0, 0.5) };
             (now.center, now.scale, now.rotation) = (middle, pt(1.0, 1.0), 0.0);
         }
     });
@@ -780,18 +784,18 @@ fn key_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
         ui.spacing_mut().item_spacing.x = 2.0;
         interpolations(ui, engine, out);
     });
-    // The last one of a property leads nowhere.
-    let leads = |k: &KeyRef| engine.project.overlay(k.layer).is_some_and(|o| o.keyframes[k.property].last().is_some_and(|last| o.start + last.at > k.frame));
+    let leads = |k: &KeyRef| engine.leads_on(k);
     if keys.iter().any(leads) {
         let common = engine.keyed_easing();
         let mut easing = common.unwrap_or(key.easing);
+        let mut chosen = false;
         tipped_row(f, "To next", "Easing from here to the next keyframe", |ui, _| {
-            easing_box(ui, &mut easing, true, common.is_none());
+            chosen = easing_box(ui, &mut easing, true, common.is_none());
         });
         if easing != Easing::Hold {
             curve_editor(f, &mut easing);
         }
-        if easing != common.unwrap_or(key.easing) {
+        if chosen || easing != common.unwrap_or(key.easing) {
             let keys = Some(keys.iter().copied().filter(leads).collect());
             out.push(Action::EaseKeyframes { keys, easing });
         }
@@ -799,18 +803,22 @@ fn key_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     f.add(|ui| ui.separator());
 }
 
-/// `mixed`: those it is for do not have the same.
-fn easing_box(ui: &mut Ui, easing: &mut Easing, hold: bool, mixed: bool) {
+/// `mixed`: those it is for do not have the same. Whether one was chosen.
+fn easing_box(ui: &mut Ui, easing: &mut Easing, hold: bool, mixed: bool) -> bool {
+    let mut chosen = false;
     let name = if mixed { "Mixed" } else { easing.name() };
     egui::ComboBox::from_id_salt("easing").width(ui.available_width().min(420.0)).selected_text(name).show_ui(ui, |ui| {
         for preset in Easing::PRESETS.into_iter().chain(hold.then_some(Easing::Hold)) {
-            ui.selectable_value(easing, preset, preset.name());
+            if ui.selectable_label(!mixed && *easing == preset, preset.name()).clicked() {
+                (*easing, chosen) = (preset, true);
+            }
         }
-        let custom = matches!(easing, Easing::Custom(_));
+        let custom = !mixed && matches!(easing, Easing::Custom(_));
         if ui.selectable_label(custom, "Custom Bézier").clicked() && !custom {
-            *easing = Easing::Custom(easing.as_custom());
+            (*easing, chosen) = (Easing::Custom(easing.as_custom()), true);
         }
     }).response.accessible_name("Easing");
+    chosen
 }
 
 fn sound_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay, out: &mut Actions) {

@@ -100,6 +100,10 @@ fn interpolation_shapes_both_sides_of_a_keyframe() {
     interpolate(Rotation, &mut track, 1, Interpolation::Smooth);
     assert!((speed(&track, 9.9) - 2.0).abs() < 0.15 && (speed(&track, 10.1) - 2.0).abs() < 0.15);
     assert_eq!(interpolation(Rotation, &track, 1), Some(Interpolation::Smooth));
+    // Much faster after than before: it still does not go back first.
+    let mut steep = keys(&[(0, 0.0), (10, 5.0), (20, 95.0)]);
+    interpolate(Rotation, &mut steep, 1, Interpolation::Smooth);
+    assert!((0..=100).all(|t| at(&steep, t as f64 / 10.0) > -0.01));
     // At the top it neither stops short nor goes beyond.
     interpolate(Rotation, &mut track, 2, Interpolation::Smooth);
     assert!((0..=300).all(|t| at(&track, t as f64 / 10.0) <= 40.01));
@@ -240,6 +244,38 @@ fn moving_the_anchor_moves_no_picture() {
     let at = |t: i64| p.matrix_of(p.overlay(2).unwrap(), t as f64).apply(HOME + pt(0.3, -0.5));
     let parent = |t: i64| p.matrix_of(p.overlay(1).unwrap(), t as f64).inverse().apply(at(t));
     assert!(near(parent(0), parent(9)));
+}
+
+#[test]
+fn a_keyframe_after_a_rounded_end_changes_nothing() {
+    let mut frames = Keyframes { position: vec![Keyframe::new(5, Value::Two(pt(0.0, 0.0))), Keyframe::new(10, Value::Two(pt(1.0, 0.0)))], ..Default::default() };
+    for k in &mut frames.position {
+        (k.h_in, k.h_out) = (pt(-0.2, 0.1), pt(0.2, -0.1));
+    }
+    let before = frames.clone();
+    frames.insert(Position, 20);
+    frames.insert(Position, 0);
+    for t in 0..25 {
+        let [a, b] = [&before, &frames].map(|f| value_at(Position, &f.position, t as f64).unwrap().pt());
+        assert!(near(a, b), "{t}: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn what_overshoots_stays_possible() {
+    let mut o = layer(1);
+    o.keyframes.opacity = keys(&[(0, 0.0), (10, 1.0)]);
+    o.keyframes.opacity[0].easing = Easing::Custom([0.3, -1.0, 0.3, 2.0]);
+    assert!((0..=100).all(|t| (0.0..=1.0).contains(&o.value(Opacity, t as f64 / 10.0).get(0))));
+}
+
+#[test]
+fn turning_with_a_parent_makes_no_full_turns() {
+    let mut p = family();
+    p.overlays[1].rotation = 200.0;
+    p.overlays[0].keyframes.rotation = keys(&[(0, -170.0)]);
+    p.set_parent(2, Some(1), 0);
+    assert!(p.overlays[1].rotation.abs() < 360.0);
 }
 
 #[test]

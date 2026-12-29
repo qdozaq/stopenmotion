@@ -34,7 +34,7 @@ use egui_phosphor::regular as icon;
 use std::path::PathBuf;
 use std::sync::Arc;
 use stopenmotion_camera::{CameraInfo, Kind};
-use stopenmotion_core::{Interpolation, Onion, Property, Slot};
+use stopenmotion_core::{Interpolation, LayerKeyframes, Onion, Property, Slot};
 use theme::{ACCENT, LIVE, WEAK, icon_button};
 
 /// What one UI frame wants done.
@@ -705,8 +705,10 @@ impl App {
                 if let Some(o) = engine.chosen().filter(|o| !o.is_sound()) {
                     let animated: Vec<Property> = o.keyframes.animated().collect();
                     let properties = if animated.is_empty() { &o.properties()[..3] } else { &animated[..] };
-                    let missing = properties.iter().filter(|p| o.keyframes.find(**p, engine.time() - o.start).is_none());
-                    out.extend(missing.map(|p| Action::SetKeyframe { id: o.id, property: *p, frame: None, value: None, easing: None }));
+                    // At once, to undo at once.
+                    let mut keyframes = o.keyframes.clone();
+                    properties.iter().for_each(|p| keyframes.set(*p, engine.time() - o.start, o.value(*p, engine.time() as f64)));
+                    out.push(Action::PutKeyframes { layers: vec![LayerKeyframes { id: o.id, keyframes }], select: None });
                 }
             }
             Command::EasyEase if engine.keyed.is_empty() => {}

@@ -2939,3 +2939,61 @@ fn the_way_of_a_layer_is_shaped_in_the_viewer() {
     let inside = app.canvas()((x - 0.15).min(1.75), layer["center"][1].as_f64().unwrap());
     assert_eq!(app.input(json!({ "click": inside }))["selected"], json!({ "overlay": id }), "{layer}");
 }
+
+#[test]
+fn selected_keyframes_stay_the_ones_that_were_selected() {
+    let app = App::start();
+    let id = animated(&app);
+    let key = |frame: i64| json!([{ "layer": id, "property": "rotation", "frame": frame }]);
+    // One dragged onto another replaces it. Undone, the one that was dragged is selected, not the other.
+    app.act(json!([{ "type": "select_keyframes", "keys": key(2) }, { "type": "move_keyframes", "by": 8 }]));
+    let state = app.input(json!({ "key": "Z", "modifiers": ["command"] }));
+    assert_eq!((state["selected_keyframes"].clone(), keyframes(&state, "rotation").len()), (key(2), 2));
+    // Each kind of change by itself.
+    app.act(json!([{ "type": "move_keyframes", "by": 1 }, { "type": "ease_keyframes", "easing": "cubic_in" }, { "type": "undo" }]));
+    assert_eq!(keyframes(&app.state(), "rotation")[0].0, 3);
+    // Two of a cut clip, and the speed of the film: the later part begins elsewhere, with its keyframes.
+    app.act(json!([{ "type": "cut_overlay", "id": id, "at": 8 }, { "type": "set_fps", "fps": 12 }]));
+    let part = app.state()["selected"]["overlay"].as_u64().unwrap();
+    app.act(json!({ "type": "select_keyframes", "keys": [{ "layer": part, "property": "rotation", "frame": 10 }] }));
+    let state = app.act(json!({ "type": "set_fps", "fps": 24 }));
+    let start = state["project"]["overlays"].as_array().unwrap().iter().find(|o| o["id"] == part).unwrap()["start"].as_i64().unwrap();
+    assert_eq!((start, &state["selected_keyframes"][0]["frame"]), (16, &json!(18)));
+    // What is locked is left alone.
+    let state = app.act(json!({ "type": "set_layer", "row": 0, "locked": true }));
+    let locked = state["project"]["overlays"].as_array().unwrap().iter().find(|o| o["locked"] == true).unwrap()["id"].clone();
+    for change in [json!({ "keyframes": { "scale": [{ "at": 0, "value": 2 }] } }), json!({ "center": [0.1, 0.1] })] {
+        let mut overlay = change;
+        overlay["id"] = locked.clone();
+        assert!(app.fail(json!({ "type": "put_overlay", "overlay": overlay })).contains("locked"));
+    }
+}
+
+#[test]
+fn an_overshooting_opacity_is_only_looked_at() {
+    let app = App::start();
+    let id = animated(&app);
+    app.act(json!([
+        { "type": "set_keyframe", "id": id, "property": "opacity", "frame": 0, "value": 0, "easing": { "custom": [0.3, -1.0, 0.3, 2.0] } },
+        { "type": "set_keyframe", "id": id, "property": "opacity", "frame": 10, "value": 1 },
+        { "type": "select", "item": { "overlay": id } }
+    ]));
+    for frame in 0..10 {
+        app.act(json!({ "type": "goto_frame", "frame": frame }));
+    }
+    assert_eq!(keyframes(&app.state(), "opacity").len(), 2);
+}
+
+#[test]
+fn a_keyframe_stops_where_the_pointer_does() {
+    let app = App::start();
+    animated(&app);
+    app.input(json!({ "key": "G" }));
+    let (a, b) = (middle(rect_of(&app, "Rotation keyframe at frame 3")), middle(rect_of(&app, "Rotation keyframe at frame 11")));
+    // Half of the way back, with some moves and some waiting.
+    let half = [(a[0] + b[0]) / 2.0, b[1]];
+    app.input(json!([{ "press": b }, { "move": [b[0] - 20.0, b[1]] }, { "move": half }, { "move": half }]));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let state = app.input(json!([{ "move": half }, { "release": half }]));
+    assert_eq!(keyframes(&state, "rotation")[1].0, 6);
+}
