@@ -7,10 +7,11 @@ mod watching;
 
 use filming::{Eye, Picture, Place, Saved, Shot, start_saver};
 use watching::{Kept, Looked, Watching};
-use crate::action::{Action, Selected, Simulated, Tool, UiState};
+use crate::action::{Action, DEFAULT_LAYOUT, Selected, Simulated, Tool, UiState};
 use crate::files;
 use crate::films::{self, Film};
 use crate::log::{EventLog, Level};
+use crate::panels::{Layout, Pane};
 use crate::settings::{Places, Settings, Start};
 use crate::sim;
 use crate::sound::{self, Sound, Word};
@@ -296,7 +297,6 @@ impl Engine {
                 inspector: settings.inspector,
                 simple: settings.simple,
                 timeline_zoom: settings.timeline_zoom,
-                layers_height: settings.layers_height,
                 ..Default::default()
             },
             log: EventLog::new(Some(&places.data.join("logs"))),
@@ -571,8 +571,17 @@ impl Engine {
         result
     }
 
+    /// So that what was just moved or opened can be seen.
+    fn show_side_panels(&mut self, panel: Pane) {
+        if self.settings.panels.window_of(panel).is_none() {
+            (self.ui.inspector, self.settings.inspector) = (true, true);
+        }
+        self.settings_dirty = Some(Instant::now());
+    }
+
     fn apply(&mut self, mut action: Action) -> Outcome {
         if self.take.is_some()
+            && !action.is_about_panels()
             && !matches!(action, Action::StartRecording | Action::StopRecording { .. } | Action::Ui { .. } | Action::Dismiss { .. } | Action::RefreshCameras | Action::Flip { .. })
         {
             // The film runs along with the voice. Whatever interferes with that ends the recording,
@@ -679,10 +688,74 @@ impl Engine {
                 self.recalled = None;
             }
             Action::CollapseSection { section, on } => {
-                if !crate::ui::SECTIONS.contains(&section.as_str()) {
+                if !crate::ui::SECTIONS.iter().any(|s| s.1 == section) {
                     return Err(format!("There is no section {section}"));
                 }
                 if on { self.settings.collapsed.insert(section) } else { self.settings.collapsed.remove(&section) };
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::MovePanel { panel, to } => {
+                self.settings.panels.move_to(panel, to)?;
+                self.show_side_panels(panel);
+            }
+            Action::ShowPanel { panel, on } => {
+                self.settings.panels.show(panel, on)?;
+                if on {
+                    self.show_side_panels(panel);
+                }
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::StackPanels { panel, on } => {
+                self.settings.panels.stack(panel, on)?;
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::SizePanels { window, path, sizes } => {
+                self.settings.panels.size(window, &path, &sizes)?;
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::PlaceWindow { window, at, size } => {
+                let placed = self.settings.panels.windows.iter_mut().find(|w| w.id == window).ok_or("There is no such window")?;
+                (placed.at, placed.size) = (at, size);
+                self.settings.panels.sanitize();
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::CloseWindow { window } => {
+                self.settings.panels.windows.retain(|w| w.id != window);
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::SaveLayout { name } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() || name == DEFAULT_LAYOUT {
+                    return Err("Choose another name".into());
+                }
+                let layout = Layout { name: name.clone(), panels: self.settings.panels.clone(), collapsed: self.settings.collapsed.clone() };
+                match self.settings.layouts.iter_mut().find(|l| l.name == name) {
+                    Some(old) => *old = layout,
+                    None => self.settings.layouts.push(layout),
+                }
+                self.settings.layout = Some(name);
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::UseLayout { name } => {
+                match &name {
+                    None => (self.settings.panels, self.settings.collapsed) = Default::default(),
+                    Some(name) => {
+                        let layout = self.settings.layouts.iter().find(|l| l.name == *name).ok_or(format!("There is no layout {name}"))?;
+                        (self.settings.panels, self.settings.collapsed) = (layout.panels.clone(), layout.collapsed.clone());
+                    }
+                }
+                self.settings.layout = name;
+                (self.ui.inspector, self.settings.inspector) = (true, true);
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::DeleteLayout { name } => {
+                let before = self.settings.layouts.len();
+                self.settings.layouts.retain(|l| l.name != name);
+                if self.settings.layouts.len() == before {
+                    return Err(format!("There is no layout {name}"));
+                }
+                // The panels stay as they are.
+                self.settings.layout = self.settings.layout.take().filter(|l| *l != name);
                 self.settings_dirty = Some(Instant::now());
             }
             Action::SetClick { on } => {
@@ -1261,13 +1334,12 @@ impl Engine {
                 self.settings.inspector = ui.inspector;
                 self.settings.simple = ui.simple;
                 self.settings.timeline_zoom = ui.timeline_zoom.clamp(6.0, 240.0);
-                self.settings.layers_height = ui.layers_height.clamp(60.0, 600.0);
                 self.settings_dirty = Some(Instant::now());
                 if ui.dialog.is_some() && ui.dialog != self.ui.dialog {
                     // What keys have said would lie over it.
                     self.notices.retain(|n| n.level != Level::Info || n.path.is_some() || n.undo.is_some() || n.long);
                 }
-                self.ui = UiState { timeline_zoom: self.settings.timeline_zoom, layers_height: self.settings.layers_height, ..ui };
+                self.ui = UiState { timeline_zoom: self.settings.timeline_zoom, ..ui };
             }
             Action::CancelJob { id } => {
                 let job = self.jobs.iter().find(|j| j.id == id).ok_or("That job has already finished")?;

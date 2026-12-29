@@ -78,17 +78,23 @@ What you animate against is on layers under the frames: video, images, audio and
 
 - **Arrange:** drag a head up or down. The top layer is in front. `⌘]` and `⌘[` move the selected one, and its menu brings it to the front or sends it to the back.
 - **Place:** drag a clip to move it in time, an end to trim it. `C` splits it at the playhead.
-- **Edit:** select a layer, in the timeline or in the viewer, and its properties are at the top of the inspector:
+- **Edit:** select a layer, in the timeline or in the viewer, and its properties are in the Layer panel:
   - **Video and image:** opacity, position, scale, rotation, and for video speed, duration, loop and frame rate. In the viewer, drag to move, corners to scale (Alt for x and y separately), the knob to rotate.
   - **Audio:** start, speed, duration, loop, volume and transcript.
   - **Motion path:** start, duration, easing, tick size and color. The clip shows the easing. Dragging an end changes how many frames the move takes.
-- Drag the upper edge of the timeline for more room. `R` hides all visual layers.
+- Drag the line above the timeline for more room. `R` hides all visual layers.
 - Only audio can be in the film: "Include audio" in the export dialog decides. The microphone records a voice-over during playback; macOS asks once for access.
 - **Transcribe** marks each word on the timeline for lip sync. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
 
-### Inspector
+### Panels
 
-The selected layer, onion skinning, the shot and its markers. Every section collapses from its title, and the app remembers which are closed.
+Viewer, timeline, layer, onion skinning, shot, markers and angles are panels, arranged as in Adobe programs.
+
+- **Move:** drag a tab or a title to a side of another panel, among its tabs, into its stack, or along a whole side of the window. Esc cancels. Right-click a tab or title for the same without dragging.
+- **Pop out:** drop a panel on the picture or outside the window. It gets a window of its own, also on another screen. Closing that window puts the panel back.
+- **Resize:** drag the line between two panels.
+- **Stacks and tabs:** panels in a stack collapse from their titles. A group can be shown either way.
+- **Layout** at the top right saves the arrangement under a name, switches between saved ones, and opens closed panels. The button beside it hides all but the viewer and the timeline.
 
 ### Projects
 

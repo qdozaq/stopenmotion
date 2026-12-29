@@ -6,6 +6,7 @@ mod canvas;
 mod layers;
 mod dev;
 mod dialogs;
+mod dock;
 mod encoding;
 mod films;
 mod inspector;
@@ -21,6 +22,7 @@ use crate::engine::{Engine, Options};
 use crate::files;
 use crate::images::Images;
 use crate::log::Level;
+use crate::panels::Pane;
 use crate::share;
 use eframe::egui::{self, Align, Button, Event, Frame, Key, Layout, Margin, Modifiers, Panel, RichText, Ui, vec2};
 use eframe::egui::containers::menu::MenuButton;
@@ -48,6 +50,7 @@ pub struct App {
     title: String,
     now: now::Now,
     simple: simple::Simple,
+    dock: dock::Dock,
     flip: Flip,
     /// When the key that takes pictures stopped the film.
     stopped: Option<std::time::Instant>,
@@ -67,11 +70,23 @@ struct Flip {
     blinking: Option<f64>,
     /// This press only ended the blinking.
     stop: bool,
+    /// The key is down, or was tapped, in one of the other windows.
+    elsewhere: (bool, bool),
     /// What the engine was told last.
     on: bool,
     /// How many frames there were; a new one ends the blinking, and so does going elsewhere.
     shots: usize,
     at: usize,
+}
+
+impl Flip {
+    /// The key, in a window other than the main one.
+    fn notice(&mut self, ctx: &egui::Context) {
+        if !ctx.text_edit_focused() {
+            self.elsewhere.0 |= ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command);
+            self.elsewhere.1 |= ctx.input(|i| i.key_pressed(Key::F));
+        }
+    }
 }
 
 impl App {
@@ -97,6 +112,7 @@ impl App {
             title: String::new(),
             now: Default::default(),
             simple: Default::default(),
+            dock: Default::default(),
             flip: Default::default(),
             stopped: None,
             tabbed: false,
@@ -234,30 +250,12 @@ impl App {
 
     fn panels(&mut self, ui: &mut Ui, panel: Frame, out: &mut Actions) {
         Panel::top("top").frame(panel).exact_size(42.0).show(ui, |ui| self.top_bar(ui, out));
-        Panel::bottom("timeline").frame(Frame::new().fill(theme::PANEL)).exact_size(timeline::height(&self.engine, ui.ctx().content_rect().height())).show(ui, |ui| {
-            self.timeline.show(ui, &self.engine, &mut self.images, out);
-        });
         if self.engine.ui.dev_tools {
             Panel::left("dev").frame(panel).default_size(330.0).size_range(260.0..=560.0).show(ui, |ui| {
                 self.dev.show(ui, &self.engine, out);
             });
         }
-        if self.engine.ui.inspector {
-            Panel::right("inspector").frame(panel).exact_size(294.0).show(ui, |ui| {
-                inspector::show(ui, &self.engine, out);
-            });
-        }
-        if !self.engine.project.angles.is_empty() {
-            Panel::left("angles").frame(panel).exact_size(angles::WIDTH).resizable(false).show(ui, |ui| {
-                if let Some(angle) = self.angles.show(ui, &self.engine, &mut self.images, out) {
-                    self.dialogs.rename_angle(angle, self.engine.project.angle_name(angle));
-                }
-            });
-        }
-        Panel::bottom("now").frame(panel).exact_size(now::height(&self.engine)).resizable(false).show(ui, |ui| {
-            self.now.show(ui, &self.engine, out);
-        });
-        self.picture(ui, out);
+        self.docks(ui, out);
     }
 
     fn picture(&mut self, ui: &mut Ui, out: &mut Actions) {
@@ -299,7 +297,8 @@ impl App {
                     f(&mut ui);
                     Action::Ui { ui }
                 };
-                if icon_button(ui, icon::SIDEBAR_SIMPLE, "Toggle inspector", state.inspector, true).clicked() {
+                dock::layout_menu(ui, engine, &mut self.dialogs, out);
+                if icon_button(ui, icon::SIDEBAR_SIMPLE, "Show or hide the side panels", state.inspector, true).clicked() {
                     out.push(toggle(&|s| s.inspector = !s.inspector));
                 }
                 if icon_button(ui, icon::KEYBOARD, "Keyboard shortcuts (K)", false, true).clicked() {
@@ -472,6 +471,9 @@ impl App {
     /// Keyboard shortcuts. Handled before any widget sees the keys, because a focused button
     /// would take the space bar for itself.
     fn keys(&mut self, ctx: &egui::Context, out: &mut Actions) {
+        if self.cancel_drag(ctx) {
+            return;
+        }
         if self.dialogs.assign_key(ctx, out) || self.engine.ui.dialog.is_some() || self.dialogs.renaming() {
             return;
         }
@@ -539,10 +541,11 @@ impl App {
             }
             return;
         }
+        let elsewhere = std::mem::take(&mut self.flip.elsewhere);
         let now = ctx.input(|i| i.time);
         let quiet = self.engine.ui.dialog.is_none() && !self.dialogs.renaming() && !ctx.text_edit_focused();
-        let down = quiet && (ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command) || self.now.flip);
-        let tapped = ctx.input(|i| i.key_pressed(Key::F));
+        let down = quiet && (ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command) || self.now.flip || elsewhere.0);
+        let tapped = ctx.input(|i| i.key_pressed(Key::F)) || elsewhere.1;
         match (self.flip.down, down) {
             (None, true) => {
                 self.flip.down = Some(now);
@@ -909,27 +912,9 @@ pub fn in_order(text: &str) -> String {
     words.join(" ")
 }
 
-/// The sections of the inspector, as they are called in the settings and in actions.
-pub const SECTIONS: [&str; 4] = ["layer", "onion", "shot", "markers"];
-
-/// A section title that opens and closes the section, with room for buttons at its right end. They stay
-/// when it is closed. Returns whether it is open.
-fn section(
-    ui: &mut Ui, engine: &Engine, name: &str, title: &str, out: &mut Actions, buttons: impl FnOnce(&mut Ui, &mut Actions),
-) -> bool {
-    let open = !engine.settings.collapsed.contains(name);
-    ui.add_space(4.0);
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::left_to_right(Align::Center), |ui| {
-        let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-        let verb = if open { "Collapse" } else { "Expand" };
-        let text = RichText::new(format!("{caret}  {title}")).strong();
-        if ui.add(Button::new(text).frame(false)).on_hover_text(verb).accessible_name(format!("{verb} {title}")).clicked() {
-            out.push(Action::CollapseSection { section: name.to_owned(), on: open });
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| buttons(ui, out));
-    });
-    open
-}
+/// The panels that can be sections of a stack, as they are called in the settings and in actions.
+pub const SECTIONS: [(Pane, &str); 5] =
+    [(Pane::Layer, "layer"), (Pane::Onion, "onion"), (Pane::Shot, "shot"), (Pane::Markers, "markers"), (Pane::Angles, "angles")];
 
 #[cfg(test)]
 mod tests {

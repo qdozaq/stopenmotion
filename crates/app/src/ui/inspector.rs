@@ -1,11 +1,12 @@
-//! The side panel: the chosen layer, onion skin, how one films, and markers.
+//! What is in the panels for the chosen layer, onion skinning, the shot, and markers.
 
 use super::theme::{self, ACCENT, WEAK, icon_button};
-use super::{Actions, section};
+use super::Actions;
 use crate::action::{Action, Selected};
 use crate::engine::{Engine, count};
+use crate::panels::Pane;
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, DragValue, Id, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
+    self, Align, Color32, CursorIcon, DragValue, Id, Layout, Rect, RichText, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
 use egui_phosphor::regular as icon;
@@ -17,30 +18,85 @@ use stopenmotion_speech as speech;
 use stopenmotion_core::{Easing, Kind, Onion, Overlay, Slot, Timing};
 
 const LABEL: f32 = 78.0;
-/// Of what is in the panel.
-const WIDTH: f32 = 262.0;
 
-pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    // A layer that was just chosen is at the top.
+/// What a panel is called: that of the layer goes by what is chosen.
+pub fn title(engine: &Engine, pane: Pane) -> &'static str {
+    match chosen(engine) {
+        Some(overlay) if pane == Pane::Layer => super::layers::kind(overlay).1,
+        _ => pane.title(),
+    }
+}
+
+fn chosen(engine: &Engine) -> Option<&Overlay> {
+    let Selected::Overlay(id) = engine.selected else { return None };
+    engine.project.overlay(id)
+}
+
+/// Whether the panel is the one for a layer that was chosen only now. Opens it if it is closed.
+pub fn just_chosen(ui: &Ui, engine: &Engine, pane: Pane, out: &mut Actions) -> bool {
+    if pane != Pane::Layer {
+        return false;
+    }
     let last = Id::unique("last chosen");
     let new = ui.data(|d| d.get_temp::<Selected>(last)).unwrap_or_default() != engine.selected;
     ui.data_mut(|d| d.insert_temp(last, engine.selected));
-    let mut area = ScrollArea::vertical().auto_shrink(false);
-    if new && engine.selected != Selected::None {
-        area = area.vertical_scroll_offset(0.0);
-        if engine.settings.collapsed.contains("layer") {
-            out.push(Action::CollapseSection { section: "layer".into(), on: false });
-        }
+    let new = new && engine.selected != Selected::None;
+    if new && engine.settings.collapsed.contains("layer") {
+        out.push(Action::CollapseSection { section: "layer".into(), on: false });
     }
-    area.show(ui, |ui| {
-        // Room for the scroll bar, whether it is there or not, or all would move when it comes.
-        ui.set_width(WIDTH);
-        layer(ui, engine, out);
-        onion(ui, engine, out);
-        ui.separator();
-        picture(ui, engine, out);
-        pins(ui, engine, out);
-    });
+    new
+}
+
+pub fn show(ui: &mut Ui, engine: &Engine, pane: Pane, out: &mut Actions) {
+    match pane {
+        Pane::Layer => layer(ui, engine, out),
+        Pane::Onion => {
+            let mut o = engine.project.onion;
+            onion_fields(ui, &mut o);
+            if o != engine.project.onion {
+                out.push(Action::SetOnion { onion: o });
+            }
+        }
+        Pane::Shot => picture(ui, engine, out),
+        Pane::Markers => pins(ui, engine, out),
+        Pane::Viewer | Pane::Timeline | Pane::Angles => {}
+    }
+}
+
+pub fn has_buttons(engine: &Engine, pane: Pane) -> bool {
+    pane == Pane::Onion || pane == Pane::Layer && chosen(engine).is_some()
+}
+
+/// Those in the title of a panel, from right to left. They work also while it is closed.
+pub fn buttons(ui: &mut Ui, engine: &Engine, pane: Pane, out: &mut Actions) {
+    match pane {
+        Pane::Onion => {
+            let mut o = engine.project.onion;
+            if eye(ui, o.enabled, "onion skinning") {
+                o.enabled = !o.enabled;
+                out.push(Action::SetOnion { onion: o });
+            }
+        }
+        Pane::Layer => {
+            let Some(overlay) = chosen(engine) else { return };
+            let mut edited = overlay.clone();
+            if icon_button(ui, icon::TRASH, "Delete layer", false, !overlay.locked).clicked() {
+                out.push(Action::DeleteOverlay { id: overlay.id });
+            }
+            let (symbol, verb) = if overlay.locked { (icon::LOCK_SIMPLE, "Unlock layer") } else { (icon::LOCK_SIMPLE_OPEN, "Lock layer") };
+            if icon_button(ui, symbol, verb, overlay.locked, true).clicked() {
+                edited.locked = !edited.locked;
+            }
+            let toggle = if overlay.is_sound() { speaker } else { eye };
+            if toggle(ui, overlay.visible, "layer") {
+                edited.visible = !edited.visible;
+            }
+            if edited != *overlay {
+                out.push(Action::PutOverlay { overlay: edited });
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The pictures to come back to, with what was said about them.
@@ -48,11 +104,7 @@ fn pins(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
     let pinned: Vec<usize> = (0..project.frames.len()).filter(|i| project.frames[*i].pin.is_some()).collect();
     if pinned.is_empty() {
-        return;
-    }
-    ui.separator();
-    if !section(ui, engine, "markers", "Markers", out, |_, _| {}) {
-        return;
+        ui.weak("No markers. M adds one to the current frame.");
     }
     for i in pinned {
         let note = project.frames[i].pin.as_deref().unwrap_or_default();
@@ -78,9 +130,6 @@ fn pins(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
 /// How the pictures come out in the film.
 fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
-    if !section(ui, engine, "shot", "Shot", out, |_, _| {}) {
-        return;
-    }
     let (mut shape, mut at) = (project.shape, project.shape_at);
     let tip = "Frames per exposure for new captures. On 2s at 24 fps you shoot 12 exposures a second. \
                Single holds can be changed later.";
@@ -99,12 +148,13 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             .any(|i| project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
         let all = "Re-times every captured frame to this exposure. Existing holds are replaced.";
         ui.add_space(2.0);
-        let button = egui::Button::new("Apply").min_size(vec2(24.0, 24.0));
+        // The word, if there is room for it.
+        let button = egui::Button::new(if ui.available_width() > 50.0 { "Apply" } else { icon::CHECK }).min_size(vec2(24.0, 24.0));
         if ui.add_enabled(differ, button).on_hover_text(all).accessible_name("Apply exposure to all frames").clicked() {
             out.push(Action::HoldAll { frames: project.per_picture });
         }
     });
-    row(ui, "Aspect ratio", |ui| shape_box(ui, "shot", &mut shape, project.size(), 158.0, true));
+    row(ui, "Aspect ratio", |ui| shape_box(ui, "shot", &mut shape, project.size(), ui.available_width().min(420.0), true));
     if has_own_shape(ui, "shot", shape) {
         row(ui, "", |ui| own_shape(ui, "shot", &mut shape));
     }
@@ -112,7 +162,7 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let tip = "Position of the crop. You can also drag it in the viewer.";
         tipped_row(ui, "Crop", tip, |ui, tip| {
             // With room for the button after it.
-            ui.spacing_mut().slider_width = 108.0;
+            ui.spacing_mut().slider_width = (ui.available_width() - 68.0).clamp(56.0, 420.0);
             if project.shape_moves {
                 // For the picture one is at, or the last one taken.
                 let here = project.frame_near(engine.slot());
@@ -191,6 +241,8 @@ fn tipped_row(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui, &st
             egui::TextStyle::Body.resolve(ui.style()),
             WEAK,
         );
+        // As wide as the panel lets them be, with room for the number after a slider.
+        ui.spacing_mut().slider_width = (ui.available_width() - 58.0).clamp(56.0, 420.0);
         add(ui, tip);
     });
 }
@@ -212,21 +264,6 @@ fn eye(ui: &mut Ui, on: bool, what: &str) -> bool {
 }
 
 const ONION: &str = "Overlays neighboring frames on the live view. Not exported.";
-
-fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    let mut o = engine.project.onion;
-    let shown = section(ui, engine, "onion", "Onion skinning", out, |ui, _| {
-        if eye(ui, o.enabled, "onion skinning") {
-            o.enabled = !o.enabled;
-        }
-    });
-    if shown {
-        onion_fields(ui, &mut o);
-    }
-    if o != engine.project.onion {
-        out.push(Action::SetOnion { onion: o });
-    }
-}
 
 fn onion_fields(ui: &mut Ui, o: &mut Onion) {
     let more = Id::unique("more onion");
@@ -312,42 +349,31 @@ fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
 
 /// The chosen layer: what there is to set depends on what kind it is.
 fn layer(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
-    let Selected::Overlay(id) = engine.selected else { return };
-    let Some(overlay) = engine.project.overlay(id) else { return };
+    let Some(overlay) = chosen(engine) else {
+        ui.weak("No layer selected");
+        return;
+    };
     let mut edited = overlay.clone();
-    let open = section(ui, engine, "layer", super::layers::kind(overlay).1, out, |ui, out| {
-        if icon_button(ui, icon::TRASH, "Delete layer", false, !overlay.locked).clicked() {
-            out.push(Action::DeleteOverlay { id });
-        }
-        let (symbol, verb) = if overlay.locked { (icon::LOCK_SIMPLE, "Unlock layer") } else { (icon::LOCK_SIMPLE_OPEN, "Lock layer") };
-        if icon_button(ui, symbol, verb, overlay.locked, true).clicked() {
-            edited.locked = !edited.locked;
-        }
-        let toggle = if overlay.is_sound() { speaker } else { eye };
-        if toggle(ui, overlay.visible, "layer") {
-            edited.visible = !edited.visible;
-        }
-    });
-    if open {
-        ui.push_id(id, |ui| {
-            row(ui, "Name", |ui| drop(name_field(ui, &mut edited.name, 168.0)));
-            ui.add_enabled_ui(!overlay.locked, |ui| match overlay.kind {
-                Kind::Path => path_fields(ui, engine, &mut edited),
-                Kind::Sound => {
-                    timing_fields(ui, engine, &mut edited, out);
-                    sound_fields(ui, engine, &mut edited, out);
-                    split(ui, engine, overlay, out);
-                }
-                Kind::Picture => {
-                    transform_fields(ui, engine, &mut edited);
-                    timing_fields(ui, engine, &mut edited, out);
-                    split(ui, engine, overlay, out);
-                }
-            });
+    ui.push_id(overlay.id, |ui| {
+        row(ui, "Name", |ui| {
+            let width = ui.available_width();
+            name_field(ui, &mut edited.name, width);
         });
-        ui.add_space(4.0);
-    }
-    ui.separator();
+        ui.add_enabled_ui(!overlay.locked, |ui| match overlay.kind {
+            Kind::Path => path_fields(ui, engine, &mut edited),
+            Kind::Sound => {
+                timing_fields(ui, engine, &mut edited, out);
+                sound_fields(ui, engine, &mut edited, out);
+                split(ui, engine, overlay, out);
+            }
+            Kind::Picture => {
+                transform_fields(ui, engine, &mut edited);
+                timing_fields(ui, engine, &mut edited, out);
+                split(ui, engine, overlay, out);
+            }
+        });
+    });
+    ui.add_space(4.0);
     if edited != *overlay {
         out.push(Action::PutOverlay { overlay: edited });
     }
@@ -419,7 +445,7 @@ fn path_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
     }
     row(ui, "Easing", |ui| {
         let easing = &mut path.easing;
-        egui::ComboBox::from_id_salt("easing").width(158.0).selected_text(easing.name()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("easing").width(ui.available_width().min(420.0)).selected_text(easing.name()).show_ui(ui, |ui| {
             for preset in Easing::PRESETS {
                 ui.selectable_value(easing, preset, preset.name());
             }

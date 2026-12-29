@@ -20,9 +20,9 @@ const RULER: f32 = 24.0;
 const CELL: f32 = 66.0;
 pub const GAP: f32 = 2.0;
 
-/// The whole panel. Only the user changes it, by dragging its upper edge.
-pub fn height(engine: &Engine, window: f32) -> f32 {
-    BAR + RULER + CELL + layers::height(engine, window) + 14.0
+/// The buttons go in two rows where there is no room for one.
+fn bar_height(width: f32) -> f32 {
+    if width < 860.0 { 2.0 * BAR - 12.0 } else { BAR }
 }
 
 #[derive(Default)]
@@ -62,7 +62,7 @@ impl Timeline {
             let zoom = ((area.width() - HEAD - 24.0) / slots).clamp(12.0, 108.0);
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
-        let bar = Rect::from_min_size(area.min, vec2(area.width(), BAR));
+        let bar = Rect::from_min_size(area.min, vec2(area.width(), bar_height(area.width())));
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 0.0))), |ui| {
             if transport(ui, engine, out) {
                 self.fit = true;
@@ -90,7 +90,6 @@ impl Timeline {
         ui.painter().text(at + vec2(24.0, 0.0), Align2::LEFT_CENTER, "Frames", FontId::proportional(13.0), TEXT);
         ui.painter().hline(heads.x_range(), layers.top(), Stroke::new(1.0, theme::LINE));
         self.layers.heads(ui, layers.with_max_x(heads.right() - 1.0), engine, out);
-        resize(ui, area, engine, out);
     }
 
     fn strip(&mut self, ui: &mut Ui, rows: f32, engine: &Engine, images: &mut Images, out: &mut Actions) {
@@ -562,22 +561,6 @@ pub fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect:
     painter.image(texture.id(), rect, uv, Color32::WHITE);
 }
 
-/// The upper edge of the panel, to make room for more layers.
-fn resize(ui: &Ui, area: Rect, engine: &Engine, out: &mut Actions) {
-    let edge = Rect::from_center_size(area.center_top(), vec2(area.width(), 6.0));
-    let r = ui.interact(edge, ui.scope_id().with("height"), Sense::drag());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Timeline height"));
-    if r.hovered() || r.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
-        ui.painter().hline(area.x_range(), area.top() + 1.0, Stroke::new(2.0, ACCENT));
-    }
-    if r.dragged() && r.drag_delta().y != 0.0 {
-        // From what is seen, not from a height that the window had no room for.
-        let now = layers::height(engine, ui.ctx().content_rect().height());
-        out.push(Action::Ui { ui: UiState { layers_height: now - r.drag_delta().y, ..engine.ui.clone() } });
-    }
-}
-
 /// The time a picture stays up after its first frame, as one piece with it.
 fn paint_hold(painter: &egui::Painter, whole: Rect, cell: f32, radius: CornerRadius) {
     painter.rect_filled(whole, radius, theme::RAISED);
@@ -605,8 +588,13 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     let project = &engine.project;
     let n = project.frames.len();
     let area = ui.max_rect();
-    // Three groups: speed at the left, the playback buttons in the very middle, zoom at the right.
-    ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
+    // Three groups: speed at the left, the playback buttons in the very middle, zoom at the right. Where
+    // it is narrow the playback buttons have a row of their own.
+    let split = area.height() > BAR;
+    let upper = if split { area.with_max_y(area.top() + BAR - 4.0) } else { area };
+    let lower = if split { area.with_min_y(upper.bottom() - 4.0) } else { area };
+    let tight = split && area.width() < 580.0;
+    ui.scope_builder(UiBuilder::new().max_rect(lower).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.label("Rate");
         let mut fps = project.fps;
         let field = DragValue::new(&mut fps).range(MIN_FPS..=MAX_FPS).speed(0.1).max_decimals(3).suffix(" fps").update_while_editing(false);
@@ -615,7 +603,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         ).accessible_name("Frame rate").changed() {
             out.push(Action::SetFps { fps });
         }
-        for preset in [8.0, 12.0, 15.0, 24.0] {
+        for preset in [8.0, 12.0, 15.0, 24.0].into_iter().filter(|_| !tight) {
             let button = egui::Button::selectable(project.fps == preset, format!("{preset}"));
             if ui.add(button).accessible_name(format!("{preset} fps")).clicked() {
                 out.push(Action::SetFps { fps: preset });
@@ -626,7 +614,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     let wide = area.width() > 960.0;
     let choice = !project.overlays.is_empty();
     // The button is in its place even when there is no choice, or Take picture would move.
-    let middle = Rect::from_center_size(area.center(), vec2(if wide { 424.0 } else { 336.0 }, BAR));
+    let middle = Rect::from_center_size(upper.center(), vec2(if wide { 424.0 } else { 336.0 }, upper.height()));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if choice {
@@ -665,7 +653,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         }
     });
 
-    ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)), |ui| {
+    ui.scope_builder(UiBuilder::new().max_rect(lower).layout(Layout::right_to_left(Align::Center)), |ui| {
         let mut zoom = engine.ui.timeline_zoom;
         ui.spacing_mut().item_spacing.x = 5.0;
         let tip = "Zoom to fit (W)";

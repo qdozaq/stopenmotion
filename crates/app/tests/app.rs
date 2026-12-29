@@ -1759,7 +1759,7 @@ fn typing_a_length_stretches_the_clip_to_it() {
     let id = &state["project"]["overlays"][0]["id"];
     app.act(json!({ "type": "select", "item": { "overlay": id } }));
     let panel = [1300, 400];
-    app.input(json!({ "scroll": { "at": panel, "by": [0, -400] } }));
+    app.input(json!({ "scroll": { "at": panel, "by": [0, -150] } }));
     let state = app.input(json!([{ "click": "Duration" }, { "text": "3" }, { "text": "0" }, { "text": "0" }, { "key": "Enter" }]));
     let speed = &state["project"]["overlays"][0]["timing"]["speed"];
     // 240 frames of a 24 fps clip over 300 frames at 12 fps.
@@ -2004,7 +2004,7 @@ fn layers_are_arranged_hidden_and_locked_by_their_heads() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 6, "overlay_frames": 12, "overlay_clips": 2, "words": ["one"], "pos": 0 }));
     let arc = json!({ "kind": "path", "name": "Arc", "path": { "anchors": [{ "p": [0.2, 0.5] }, { "p": [1.0, 0.5] }] } });
-    let state = app.act(json!([{ "type": "put_overlay", "overlay": arc }, { "type": "ui", "ui": { "layers_height": 200 } }]));
+    let state = app.act(json!([{ "type": "put_overlay", "overlay": arc }, { "type": "size_panels", "path": [], "sizes": [480, 380] }]));
     assert_eq!(layers(&state), ["Arc", "Test clip 2", "Test clip 1", "Test voice"]);
     let head = |name: &str| {
         let ui = app.get("/ui");
@@ -2083,7 +2083,7 @@ fn the_timeline_can_be_made_higher_and_its_layers_scroll() {
     app.act(json!({ "type": "select", "item": { "overlay": last["id"] } }));
     app.until("it is in sight", |_| rect(&name).is_some_and(|r| r[3] <= sight[3] + 1.0));
 
-    let edge = rect("Timeline height").unwrap();
+    let edge = rect("Resize Timeline").unwrap();
     let (x, y) = (600.0, (edge[1] + edge[3]) / 2.0);
     app.input(json!({ "drag": { "from": [x, y], "to": [x, y - 80.0] } }));
     let higher = rect("Layer clips").unwrap();
@@ -2107,7 +2107,7 @@ fn the_pointer_says_what_can_be_done() {
     for (label, cursor) in [
         ("Export", "PointingHand"), ("Grid", "PointingHand"), ("Grid lines x", "ResizeHorizontal"), ("Shoot on 2s", "PointingHand"), ("Aspect ratio", "PointingHand"),
         ("Collapse Shot", "PointingHand"), ("Hide Test clip 1", "PointingHand"), ("Layer Test clip 1", "Grab"), ("Timeline zoom", "ResizeHorizontal"),
-        ("Onion opacity", "ResizeHorizontal"), ("Frame rate", "ResizeHorizontal"), ("Timeline height", "ResizeVertical"), ("Redo", "NotAllowed"),
+        ("Onion opacity", "ResizeHorizontal"), ("Frame rate", "ResizeHorizontal"), ("Resize Timeline", "ResizeVertical"), ("Redo", "NotAllowed"),
     ] {
         assert_eq!(on(label), cursor, "{label}");
     }
@@ -2227,7 +2227,7 @@ fn layers_are_added_where_the_timeline_is_right_clicked() {
     assert_eq!(app.state()["playhead"]["pos"], 5);
 
     // Beside the names of the layers there is no time, so it is the playhead.
-    app.act(json!([{ "type": "ui", "ui": { "layers_height": 300, "timeline_zoom": 40 } }, { "type": "goto", "pos": 1 }]));
+    app.act(json!([{ "type": "size_panels", "path": [], "sizes": [300, 480] }, { "type": "ui", "ui": { "timeline_zoom": 40 } }, { "type": "goto", "pos": 1 }]));
     let area = on("Layer clips");
     app.input(json!([{ "right_click": [60.0, area[3] - 10.0] }, { "click": "Motion path" }]));
     assert_eq!(starts(&draw())[0], ("path".to_owned(), 1));
@@ -2336,4 +2336,122 @@ fn the_film_can_have_an_aspect_ratio_of_its_own() {
     app.act(json!({ "type": "export", "format": "mp4", "out": film, "shape": [250, 100] }));
     let (w, h) = ffprobe_of(&film, "width,height").split_once(',').map(|(w, h)| (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap())).unwrap();
     assert!((w / h - 2.5).abs() < 0.02, "{w} {h}");
+}
+
+/// The rectangle of what is called this on screen: left, top, right, bottom.
+fn rect_of(app: &App, label: &str) -> [f64; 4] {
+    let ui = app.get("/ui");
+    let found = ui.as_array().unwrap().iter().find(|e| e["label"] == label).unwrap_or_else(|| panic!("no {label}"));
+    serde_json::from_value(found["rect"].clone()).unwrap()
+}
+fn middle(r: [f64; 4]) -> [f64; 2] {
+    [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]
+}
+
+#[test]
+fn panels_can_be_resized_and_what_is_in_them_follows() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6 }));
+    let edge = middle(rect_of(&app, "Resize Layer"));
+    let drag = |by: [f64; 2]| {
+        let from = middle(rect_of(&app, if by[0] != 0.0 { "Resize Layer" } else { "Resize Timeline" }));
+        app.input(json!({ "drag": { "from": from, "to": [from[0] + by[0], from[1] + by[1]] } }));
+    };
+    let (menu, viewer) = (rect_of(&app, "Aspect ratio"), rect_of(&app, "Viewer"));
+    drag([-120.0, 0.0]);
+    assert!((middle(rect_of(&app, "Resize Layer"))[0] - (edge[0] - 120.0)).abs() < 3.0);
+    let (menu2, viewer2) = (rect_of(&app, "Aspect ratio"), rect_of(&app, "Viewer"));
+    assert!((menu2[2] - menu2[0] - (menu[2] - menu[0]) - 120.0).abs() < 4.0, "{menu:?} {menu2:?}");
+    assert!((viewer[2] - viewer2[2] - 120.0).abs() < 4.0);
+    // Never so far that the picture or the panel is of no use, and back as soon as the pointer is.
+    drag([-3000.0, 0.0]);
+    let viewer = rect_of(&app, "Viewer");
+    assert!(viewer[2] - viewer[0] >= 479.0, "{viewer:?}");
+    drag([3000.0, 0.0]);
+    let panel = rect_of(&app, "Resize Layer");
+    assert!(1440.0 - middle(panel)[0] >= 255.0 && rect_of(&app, "Apply exposure to all frames")[2] <= 1440.0, "{panel:?}");
+    drag([0.0, -100.0]);
+    // It is still so after a restart.
+    let before = [rect_of(&app, "Resize Layer"), rect_of(&app, "Resize Timeline")];
+    let app = App::start_in(app.quit());
+    assert_eq!([rect_of(&app, "Resize Layer"), rect_of(&app, "Resize Timeline")], before);
+}
+
+#[test]
+fn panels_are_dragged_to_where_they_are_wanted() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6 }));
+    let drag = |from: [f64; 2], to: [f64; 2]| app.input(json!({ "drag": { "from": from, "to": to } }))["settings"]["panels"].clone();
+    let title = |name: &str| middle(rect_of(&app, name));
+    let group = |panels: &Value, with: &str| -> Vec<String> {
+        fn find(node: &Value, with: &str) -> Option<Vec<String>> {
+            if let Some(g) = node.get("group") {
+                let all: Vec<String> = serde_json::from_value(g["panels"].clone()).unwrap();
+                return all.iter().any(|p| p == with).then_some(all);
+            }
+            node.get("row").or(node.get("column"))?.as_array()?.iter().find_map(|p| find(&p["node"], with))
+        }
+        find(panels, with).unwrap()
+    };
+    // To another place in the stack.
+    let onion = title("Collapse Onion skinning");
+    let p = drag(title("Collapse Shot"), [onion[0], onion[1] - 8.0]);
+    assert_eq!(group(&p["main"], "shot"), ["layer", "shot", "onion", "markers"]);
+    // To the left of the viewer, then as a tab with that one, and in front of it.
+    let viewer = rect_of(&app, "Viewer");
+    drag(title("Collapse Shot"), [viewer[0] + 30.0, 300.0]);
+    let shot = rect_of(&app, "Shot panel");
+    assert!(shot[0] < 5.0 && rect_of(&app, "Viewer")[0] > 250.0, "{shot:?}");
+    let p = drag(title("Collapse Onion skinning"), [130.0, 300.0]);
+    assert_eq!(group(&p["main"], "onion"), ["shot", "onion"]);
+    let shows = |label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    assert!(shows("Onion opacity") && !shows("Shoot on 2s"));
+    app.input(json!({ "click": "Shot panel" }));
+    assert!(!shows("Onion opacity") && shows("Shoot on 2s"));
+    // One below the other, by the menu.
+    app.input(json!([{ "click": "Shot panel menu" }, { "click": "Show as stack" }]));
+    assert!(shows("Onion opacity") && shows("Shoot on 2s"));
+    // The timeline cannot be in a stack, and nothing happens. The viewer cannot be closed.
+    let before = app.state()["settings"]["panels"].clone();
+    assert_eq!(drag(title("Timeline panel"), [130.0, 300.0]), before);
+    assert!(app.fail(json!({ "type": "show_panel", "panel": "viewer", "on": false })).contains("cannot be closed"));
+    // The project is not touched by any of this.
+    assert_eq!(app.state()["can_undo"], false);
+    app.input(json!([{ "click": "Layout" }, { "click": "Default" }]));
+    assert!(!shows("Shot panel") && shows("Collapse Shot"));
+}
+
+#[test]
+fn panels_can_have_a_window_and_layouts_are_kept_by_name() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6 }));
+    let shows = |label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    // Dropped on the picture, a panel gets a window. (Without a screen, that is drawn inside the main one.)
+    let viewer = middle(rect_of(&app, "Viewer"));
+    let state = app.input(json!({ "drag": { "from": middle(rect_of(&app, "Collapse Onion skinning")), "to": viewer } }));
+    assert_eq!(state["settings"]["panels"]["windows"][0]["node"]["group"]["panels"], json!(["onion"]));
+    assert!(shows("Onion skinning panel") && shows("Onion opacity") && !shows("Collapse Onion skinning"));
+    app.input(json!([{ "click": "Layout" }, { "click": "Save layout as…" }, { "text": "Animating" }, { "key": "Enter" }]));
+
+    app.input(json!([{ "click": "Onion skinning panel menu" }, { "click": "Return to main window" }]));
+    assert!(shows("Collapse Onion skinning") && !shows("Onion skinning panel"));
+    app.input(json!([{ "click": "Layout" }, { "click": "Show Markers" }, { "key": "Escape" }]));
+    assert!(!shows("Collapse Markers"));
+    app.act(json!({ "type": "save_layout", "name": "Editing" }));
+
+    // Both are there after a restart, with the one that was used last.
+    let app = App::start_in(app.quit());
+    let shows = |label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    assert_eq!(app.state()["settings"]["layout"], "Editing");
+    assert!(!shows("Collapse Markers"));
+    app.input(json!([{ "click": "Layout" }, { "click": "Animating" }]));
+    assert!(shows("Onion skinning panel") && shows("Collapse Markers"));
+    // A change is not saved by itself.
+    app.act(json!({ "type": "show_panel", "panel": "shot", "on": false }));
+    app.act(json!({ "type": "use_layout", "name": "Animating" }));
+    assert!(shows("Collapse Shot"));
+    let state = app.act(json!([{ "type": "delete_layout", "name": "Animating" }, { "type": "use_layout", "name": null }]));
+    assert_eq!((state["settings"]["layouts"].as_array().unwrap().len(), &state["settings"]["layout"]), (1, &Value::Null));
+    assert!(app.fail(json!({ "type": "use_layout", "name": "Animating" })).contains("no layout"));
+    assert!(app.fail(json!({ "type": "save_layout", "name": "Default" })).contains("another name"));
 }

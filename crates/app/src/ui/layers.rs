@@ -52,11 +52,6 @@ enum Part {
     End,
 }
 
-/// How high they are: as the user has made them, but some of the picture always stays.
-pub fn height(engine: &Engine, window: f32) -> f32 {
-    engine.ui.layers_height.min(window - 460.0).max(60.0)
-}
-
 fn spoken(engine: &Engine, o: &Overlay) -> bool {
     engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty())
 }

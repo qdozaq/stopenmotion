@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use crate::panels::{Pane, Place};
 use stopenmotion_core::{Onion, Overlay};
 use stopenmotion_media::{Format, encoding::Encoding};
 
@@ -29,8 +30,31 @@ pub enum Action {
     /// Whether the app keeps an eye on the set: did the camera move, did the light change, was a
     /// hand in the picture?
     SetWatch { on: bool },
-    /// Closes or opens a section of the inspector: layer, onion, shot or markers.
+    /// Closes or opens a section of stacked panels: layer, onion, shot, markers or angles.
     CollapseSection { section: String, on: bool },
+    /// Moves a panel, also into a window of its own.
+    MovePanel { panel: Pane, to: Place },
+    /// Shows a panel, in front of others in its group, or closes it.
+    ShowPanel { panel: Pane, on: bool },
+    /// Shows the group of a panel one below the other, or as tabs.
+    StackPanels { panel: Pane, on: bool },
+    /// The sizes of all parts of a row or column, in points. `path` leads to it from the top of
+    /// `settings.panels.main`, or of a window.
+    SizePanels {
+        #[serde(default)]
+        window: Option<u64>,
+        path: Vec<usize>,
+        sizes: Vec<f32>,
+    },
+    /// Where a window with panels is on the screen.
+    PlaceWindow { window: u64, at: Option<[f32; 2]>, size: [f32; 2] },
+    /// Its panels go back to where they were.
+    CloseWindow { window: u64 },
+    /// Keeps the panels as they are now, instead of what has this name.
+    SaveLayout { name: String },
+    /// Arranges the panels as they were saved. null = as the app comes.
+    UseLayout { name: Option<String> },
+    DeleteLayout { name: String },
     /// For the angle that is shown. `id: null` turns the camera off.
     SelectCamera { id: Option<String> },
     Capture,
@@ -299,11 +323,15 @@ pub enum Dialog {
     Keys,
 }
 
+/// What the arrangement that the app comes with is called.
+pub const DEFAULT_LAYOUT: &str = "Default";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiState {
     pub dialog: Option<Dialog>,
     pub dev_tools: bool,
+    /// Whether docked panels other than the viewer and the timeline are shown.
     pub inspector: bool,
     /// Only the picture and a few large buttons, for small children and for strangers at a table.
     pub simple: bool,
@@ -311,13 +339,11 @@ pub struct UiState {
     pub big: bool,
     /// Width of a frame in the timeline, in points.
     pub timeline_zoom: f32,
-    /// Height of the layers in the timeline, in points.
-    pub layers_height: f32,
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        UiState { dialog: None, dev_tools: false, inspector: true, simple: false, big: false, timeline_zoom: 108.0, layers_height: 124.0 }
+        UiState { dialog: None, dev_tools: false, inspector: true, simple: false, big: false, timeline_zoom: 108.0 }
     }
 }
 
@@ -365,6 +391,16 @@ fn yes() -> bool {
 }
 
 impl Action {
+    /// Those that only arrange the window.
+    pub fn is_about_panels(&self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            MovePanel { .. } | ShowPanel { .. } | StackPanels { .. } | SizePanels { .. } | PlaceWindow { .. } | CloseWindow { .. }
+                | SaveLayout { .. } | UseLayout { .. } | DeleteLayout { .. } | CollapseSection { .. }
+        )
+    }
+
     /// Its name as in JSON.
     pub fn name(&self) -> String {
         let value = serde_json::to_value(self).unwrap_or_default();
@@ -457,6 +493,20 @@ pub const EXAMPLES: &str = r#"[
 {"type":"set_encoding","format":"mp4","encoding":{"codec":"h264","bitrate":8.0,"speed":"slow","keyframes":24,"audio_bitrate":256}},
 {"type":"set_encoding","format":"gif","encoding":{"colors":64,"dither":"bayer","repeat":true}},
 {"type":"set_capture_key","key":"Space"},
+{"type":"move_panel","panel":"onion","to":{"window":{"at":[100,100],"size":[300,240]}}},
+{"type":"move_panel","panel":"onion","to":"back"},
+{"type":"move_panel","panel":"layer","to":{"beside":{"panel":"viewer","side":"left","size":300}}},
+{"type":"move_panel","panel":"shot","to":{"with":{"panel":"onion","before":"onion"}}},
+{"type":"move_panel","panel":"timeline","to":{"edge":{"side":"top"}}},
+{"type":"show_panel","panel":"markers","on":false},
+{"type":"stack_panels","panel":"shot","on":false},
+{"type":"size_panels","path":[],"sizes":[480,420]},
+{"type":"place_window","window":1,"at":[100,100],"size":[300,400]},
+{"type":"close_window","window":1},
+{"type":"save_layout","name":"Animating"},
+{"type":"use_layout","name":"Animating"},
+{"type":"use_layout","name":null},
+{"type":"delete_layout","name":"Animating"},
 {"type":"set_scale","scale":1.25},
 {"type":"ui","ui":{"dialog":"export","dev_tools":true}},
 {"type":"cancel_job","id":1},

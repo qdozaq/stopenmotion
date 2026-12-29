@@ -1,6 +1,7 @@
 //! What is remembered between runs, and where files live.
 
 use serde::{Deserialize, Serialize};
+use crate::panels::{Layout, Panels};
 use std::path::{Path, PathBuf};
 use stopenmotion_core::store::write_atomic;
 use stopenmotion_core::{Onion, Project};
@@ -62,12 +63,18 @@ pub struct Settings {
     /// How large text and buttons are; 1 = as designed.
     pub scale: f32,
     pub inspector: bool,
-    /// Sections of the inspector that are closed, by the names in `ui::section`.
+    /// Where the panels are.
+    #[serde(deserialize_with = "crate::panels::lenient")]
+    pub panels: Panels,
+    /// Layouts saved by name, and which one was chosen last; None = the one the app comes with.
+    #[serde(deserialize_with = "crate::panels::lenient")]
+    pub layouts: Vec<Layout>,
+    pub layout: Option<String>,
+    /// Sections of stacked panels that are closed, by the names in `ui::SECTIONS`.
     pub collapsed: std::collections::BTreeSet<String>,
     /// How exports are compressed, where that was changed.
     pub encoding: std::collections::BTreeMap<stopenmotion_media::Format, stopenmotion_media::encoding::Encoding>,
     pub timeline_zoom: f32,
-    pub layers_height: f32,
 }
 
 impl Default for Settings {
@@ -88,7 +95,9 @@ impl Default for Settings {
             collapsed: Default::default(),
             encoding: Default::default(),
             timeline_zoom: 108.0,
-            layers_height: 124.0,
+            panels: Default::default(),
+            layouts: Vec::new(),
+            layout: None,
         }
     }
 }
@@ -107,6 +116,11 @@ impl Settings {
     pub fn load(dir: &Path) -> Settings {
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
         let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
+        // From before the panels could be moved.
+        let old: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        if let (None, Some(height)) = (old.get("panels"), old["layers_height"].as_f64()) {
+            let _ = settings.panels.size(None, &[], &[480.0, 176.0 + height as f32]);
+        }
         let known = |id: &str| id == "none" || stopenmotion_speech::models().iter().any(|m| m.id == id);
         if !known(&settings.speech_model) {
             settings.speech_model = Settings::default().speech_model;
@@ -114,7 +128,8 @@ impl Settings {
         settings.scale = if settings.scale.is_finite() { settings.scale.clamp(0.8, 2.0) } else { 1.0 };
         settings.timer = if settings.timer.is_finite() { settings.timer.clamp(1.0, 86_400.0) } else { 10.0 };
         settings.timeline_zoom = settings.timeline_zoom.clamp(6.0, 240.0);
-        settings.layers_height = settings.layers_height.clamp(60.0, 600.0);
+        settings.panels.sanitize();
+        settings.layouts.iter_mut().for_each(|l| l.panels.sanitize());
         settings
     }
 

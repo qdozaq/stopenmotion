@@ -11,6 +11,7 @@ pub mod films;
 pub mod headless;
 pub mod images;
 pub mod log;
+pub mod panels;
 pub mod settings;
 pub mod share;
 pub mod sim;

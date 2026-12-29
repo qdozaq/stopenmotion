@@ -18,6 +18,13 @@ use stopenmotion_core::project::{ratio, shape_of};
 use stopenmotion_core::{Project, Slot};
 use stopenmotion_media::{Format, find_tool};
 
+/// What gets a name.
+enum Named {
+    Project,
+    Angle(u64),
+    Layout,
+}
+
 #[derive(Default)]
 pub struct Dialogs {
     open: Option<Dialog>,
@@ -25,7 +32,7 @@ pub struct Dialogs {
     reference: Reference,
     cameras: Connect,
     /// The angle to rename, or None for the project, and the new name.
-    rename: Option<(Option<u64>, String)>,
+    rename: Option<(Named, String)>,
     /// Of the film about to be begun.
     new_name: Option<String>,
     /// Whether it gets the settings of this one.
@@ -685,31 +692,36 @@ impl Dialogs {
     // ---- Rename ----
 
     pub fn rename(&mut self, name: &str) {
-        self.rename = Some((None, name.to_owned()));
+        self.rename = Some((Named::Project, name.to_owned()));
     }
     pub fn rename_angle(&mut self, angle: u64, name: &str) {
-        self.rename = Some((Some(angle), name.to_owned()));
+        self.rename = Some((Named::Angle(angle), name.to_owned()));
+    }
+    pub fn name_layout(&mut self, name: &str) {
+        self.rename = Some((Named::Layout, name.to_owned()));
     }
     pub fn renaming(&self) -> bool {
         self.rename.is_some()
     }
 
     fn show_rename(&mut self, ctx: &Context, out: &mut Actions) {
-        let Some((angle, name)) = &mut self.rename else { return };
-        let (title, label) = match angle {
-            Some(_) => ("Rename angle", "Angle name"),
-            None => ("Rename project", "Project name"),
+        let Some((what, name)) = &mut self.rename else { return };
+        let (title, label, go) = match what {
+            Named::Angle(_) => ("Rename angle", "Angle name", "Rename"),
+            Named::Project => ("Rename project", "Project name", "Rename"),
+            Named::Layout => ("Save layout", "Layout name", "Save"),
         };
         let shown = modal(ctx, "rename", |ui| {
             ui.set_width(320.0);
             ui.heading(title);
             let entered = name_box(ui, name, label);
-            if entered { Some(true) } else { buttons(ui, "Rename", !name.trim().is_empty()) }
+            if entered { Some(true) } else { buttons(ui, go, !name.trim().is_empty()) }
         });
         match shown.inner {
-            Some(true) => out.push(match angle {
-                Some(angle) => Action::RenameAngle { angle: *angle, name: name.clone() },
-                None => Action::Rename { name: name.clone() },
+            Some(true) => out.push(match what {
+                Named::Angle(angle) => Action::RenameAngle { angle: *angle, name: name.clone() },
+                Named::Project => Action::Rename { name: name.clone() },
+                Named::Layout => Action::SaveLayout { name: name.clone() },
             }),
             None if !shown.should_close() => return,
             _ => {}

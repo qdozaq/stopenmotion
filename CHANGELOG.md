@@ -6,6 +6,8 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Panels can be moved, resized and popped out,** as in Adobe programs. Drag a tab or a title: to a side of another panel, among its tabs or into its stack, along a whole side of the window, or out of it. On the picture or outside the window a panel gets a window of its own, also on another screen, and also the viewer and the timeline. Closing that window puts its panels back. Right-click a tab or title for the same without dragging.
+- **Saved layouts,** in the new Layout menu: save the panels under a name, switch, update or delete, and open or close single panels.
 - **Custom aspect ratio,** for the project and for a single export: any ratio up to 10:1, with decimals.
 - **Compression and encoding settings for every export format.** MP4: H.264, H.265 or AV1, constant quality or target bitrate, encoder preset, bit depth, keyframes, AAC bitrate. MOV: six ProRes profiles, H.264 or H.265, PCM or AAC. GIF: colors, dithering, loop. JPEG, PNG, TIFF and WebP: quality or compression. They begin as exports were before, and are kept for each format. Where the size can be known, the dialog says it.
 - **Right-click anywhere in the timeline to add a layer** that starts at that frame. Beside the names of the layers it starts at the playhead.
@@ -15,7 +17,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 - **`scripts/dev`** runs a development version that reopens where you were a few seconds after each change to the source.
 - **Reference layers.** Video, images, audio and motion paths are layers in the timeline, as in After Effects. "Add layer" adds one; drag its head to arrange it, the top one is in front. `⌘]` and `⌘[` move the selected one.
 - **Motion paths are clips in the timeline** that show their easing. Drag one to change when it starts, or an end to change how many frames the move takes. A path that is not about the current frame is fainter.
-- **Drag the upper edge of the timeline** to make room for more layers. They scroll when there are more than fit.
+- **Drag the edge above the timeline** to make room for more layers. They scroll when there are more than fit.
 
 ### Changed
 
@@ -27,6 +29,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### Fixed
 
+- The side panel looked as if it could be resized, but could not. What is in it now follows its width.
 - An image dropped on the "Add layers" window became a frame. Now it is added as a layer.
 - An image layer always started at frame 1, whatever was chosen.
 - The crop preview in the export dialog cut off the sides of wide films.

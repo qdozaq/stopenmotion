@@ -15,7 +15,7 @@ It is made for one person: a semi-professional hobbyist who knows the craft. It 
 3. **Nothing shortens or changes the film quietly.** If less than the whole film plays or is exported, it says so in plain sight.
 4. **Use the industry's terms.** Onion skinning, easing, exposure, on 2s, retake, deflicker, in and out points, keyframe. Tooltips say what a control does, not what the term means.
 5. **The controls one uses are in reach.** Only what is rare is behind "More", and any section can be collapsed.
-6. **Nothing moves.** Panels keep their size, above all during playback.
+6. **Nothing moves by itself.** Panels keep their size and place until the user changes them, above all during playback.
 7. **Never by colour alone, never by dragging alone, never by two keys alone.**
 8. **Quiet while shooting.** No pop-ups that wait for an answer.
 9. **What can be used looks like it.** The pointer follows the meanings that CSS gives the cursors. WCAG has no rule for them, but it has one for size: controls are at least 24 × 24 points.
@@ -29,6 +29,7 @@ Paul, who will be using it, asked for a professional tool. The features stay; ho
 - **Everything one animates against is a layer:** video, images, audio and motion paths, added and arranged in the timeline. Only the export treats audio differently, with "Include audio", because a film needs its sound.
 - **The timeline is where one chooses, the side panel is where one sets.** The panel never lists layers. It shows the selected one, with the properties of its kind.
 - **Sections of the inspector collapse,** each by itself, and stay that way.
+- **The user arranges the panels,** by the model of Adobe: groups of tabs or stacks in rows and columns, windows of their own, and saved layouts. Nothing gets lost: a panel that is closed or popped out keeps its place in the main window. A panel dropped on the picture gets a window, because a tab would hide the picture. Every move is in the right-click menu as well.
 - **Titles, text overlays and subtitles are gone.** Titles are made in the editing program afterwards. What is said about them below is history.
 - **The simple view is now kiosk mode.**
 
