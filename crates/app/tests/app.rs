@@ -676,6 +676,27 @@ fn even_brightness_stops_flicker_in_view_and_export_only_when_on() {
 }
 
 #[test]
+fn the_brightness_number_never_moves_the_panel() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 12, "flicker": 0.2 }));
+    // Where the section below starts.
+    let below = || {
+        let ui = app.get("/ui");
+        ui.as_array().unwrap().iter().find(|e| e["label"] == "Draw a new path").unwrap()["rect"].clone()
+    };
+    let off = below();
+    app.act(json!({ "type": "set_even_brightness", "on": true }));
+    assert_eq!(below(), off, "live");
+    let mut numbers = std::collections::BTreeSet::new();
+    for i in 0..12 {
+        let state = app.act(json!({ "type": "goto_frame", "frame": i }));
+        assert_eq!(below(), off, "frame {i}");
+        numbers.insert((state["brightness_gains"][i].as_f64().unwrap() * 100.0).round() as i64);
+    }
+    assert!(numbers.len() > 4 && numbers.iter().any(|n| *n < 100) && numbers.iter().any(|n| *n > 100));
+}
+
+#[test]
 fn passing_over_a_point_does_not_pick_it() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 2 }));

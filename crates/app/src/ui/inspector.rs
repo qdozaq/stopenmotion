@@ -3,9 +3,9 @@
 use super::theme::{self, ACCENT, WEAK, icon_button};
 use super::{Actions, section};
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
-use crate::engine::{Engine, count};
+use crate::engine::Engine;
 use eframe::egui::{
-    self, Color32, CursorIcon, DragValue, Rect, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
+    self, Align, Color32, CursorIcon, DragValue, Layout, Rect, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
 use egui_phosphor::regular as icon;
@@ -86,32 +86,34 @@ fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     }
 }
 
+/// Always one line high: it changes with every frame during playback.
 fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let mut on = engine.project.even_brightness;
-    if ui
-        .checkbox(&mut on, "Even out brightness")
-        .on_hover_text("Smooths out flicker when you play and export. Fades and cuts stay as they are. (E)")
-        .changed()
-    {
-        out.push(Action::SetEvenBrightness { on });
-    }
-    match (on, engine.measuring(), engine.slot()) {
-        (false, ..) => {}
-        (true, 0, Slot::Frame(i)) => {
-            let percent = ((engine.frame_gain(i) - 1.0) * 100.0).round() as i32;
-            ui.weak(match percent {
-                0 => "This frame is shown as it was taken.".to_owned(),
-                p if p > 0 => format!("This frame is shown {p}% brighter than it was taken."),
-                p => format!("This frame is shown {}% darker than it was taken.", -p),
-            });
+    let size = vec2(ui.available_width(), 26.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        if ui
+            .checkbox(&mut on, "Even out brightness")
+            .on_hover_text(
+                "Smooths out flicker when you play and export. Fades and cuts stay as they are, \
+                 and so do your pictures. (E)",
+            )
+            .changed()
+        {
+            out.push(Action::SetEvenBrightness { on });
         }
-        (true, 0, Slot::Live) => {
-            ui.weak("Your pictures themselves are not changed.");
-        }
-        (true, n, _) => {
-            ui.weak(format!("Measuring {}…", count(n, "picture", "pictures")));
-        }
-    }
+        let text = match (engine.project.even_brightness, engine.measuring(), engine.slot()) {
+            (false, ..) | (true, 0, Slot::Live) => return,
+            (true, 0, Slot::Frame(i)) => match ((engine.frame_gain(i) - 1.0) * 100.0).round() as i32 {
+                0 => "0%".to_owned(),
+                percent => format!("{percent:+}%"),
+            },
+            (true, n, _) => format!("{n} to measure"),
+        };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(text).color(WEAK)).truncate())
+                .on_hover_text("How much brighter or darker this frame is shown than it was taken");
+        });
+    });
 }
 
 fn guides(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
