@@ -893,6 +893,113 @@ fn several_references_are_added_at_once() {
     assert!(app.get("/ui").to_string().contains("\"Add 2\""));
 }
 
+fn row_of(state: &Value, name: &str) -> usize {
+    let all = state["project"]["overlays"].as_array().unwrap();
+    all.iter().find(|o| o["name"] == name).unwrap()["row"].as_u64().unwrap() as usize
+}
+
+#[test]
+fn a_voice_shows_its_words_at_the_right_frames() {
+    let app = App::start();
+    // Said at 0.25, 0.75 and 1.25 s: at 12 fps in frames 3, 9 and 15, counted from 0.
+    let state = app.post("/simulate", json!({ "frames": 6, "words": ["Hello", "there,", "you."], "pos": 0 }));
+    let id = state["project"]["overlays"][0]["id"].to_string();
+    let words = |s: &Value, id: &str| -> Vec<(String, i64)> {
+        let said = s["words"][id].as_array().unwrap();
+        said.iter().map(|w| (w["text"].as_str().unwrap().into(), w["frame"].as_f64().unwrap() as i64)).collect()
+    };
+    let hello = |a, b, c| vec![("Hello".to_owned(), a), ("there,".to_owned(), b), ("you.".to_owned(), c)];
+    assert_eq!(words(&state, &id), hello(3, 9, 15));
+    assert_eq!(state["plays"], json!([0, 23]));
+    // At another speed they are at other frames, and at the same time.
+    assert_eq!(words(&app.act(json!({ "type": "set_fps", "fps": 24 })), &id), hello(6, 18, 30));
+    app.act(json!({ "type": "undo" }));
+    // Cut between two words, each part has its own, and they move with it.
+    app.act(json!([{ "type": "goto", "pos": 7 }, { "type": "select", "item": "none" }]));
+    let state = app.input(json!({ "key": "C" }));
+    let rest = state["selected"]["overlay"].to_string();
+    assert_eq!((words(&state, &id), words(&state, &rest)), (hello(3, 9, 15)[..1].to_vec(), hello(3, 9, 15)[1..].to_vec()));
+    let state = app.act(json!({ "type": "move_overlay", "id": state["selected"]["overlay"], "start": 17 }));
+    assert_eq!(words(&state, &rest), hello(3, 19, 25)[1..]);
+    // From the word under the pointer to its frame.
+    app.act(json!({ "type": "ui", "ui": { "timeline_zoom": 40 } }));
+    let row = row_of(&state, "Test voice");
+    app.input(json!({ "right_click": app.clips()(3.6, row) }));
+    let state = app.input(json!({ "click": "Go to “Hello”, frame 4" }));
+    assert_eq!(state["playhead"]["pos"], 3);
+}
+
+#[test]
+fn a_sound_plays_only_with_everything_and_unless_muted() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 6, "words": ["one", "two"], "pos": 0 }));
+    let clip = state["project"]["overlays"][0].clone();
+    let sounding = |action: Value| app.act(action)["sounding"].clone();
+    assert_eq!(sounding(json!({ "type": "play" })), 1);
+    assert_eq!(sounding(json!({ "type": "set_play_all", "on": false })), Value::Null);
+    assert_eq!(sounding(json!({ "type": "set_play_all", "on": true })), 1);
+    app.input(json!({ "click": "Mute Test voice" }));
+    assert_eq!(app.state()["sounding"], Value::Null);
+    assert_eq!(sounding(json!({ "type": "put_overlay", "overlay": clip })), 1);
+    assert_eq!(sounding(json!({ "type": "stop" })), Value::Null);
+    // It cannot be seen in the picture, nor taken hold of there.
+    let state = app.input(json!([{ "key": "Escape" }, { "click": app.canvas()(0.9, 0.5) }]));
+    assert_eq!(state["selected"], "none");
+}
+
+#[test]
+fn a_recording_is_added_as_a_sound_and_kept() {
+    let app = App::start();
+    let dir = tempfile::tempdir().unwrap();
+    let voice = dir.path().join("My voice.m4a");
+    ffmpeg(&["-f", "lavfi", "-i", "sine=300:d=2", "-c:a", "aac", voice.to_str().unwrap()]);
+    let film = dir.path().join("film.mp4");
+    ffmpeg(&["-f", "lavfi", "-i", "testsrc2=s=64x64:d=1", "-f", "lavfi", "-i", "sine=300:d=1", film.to_str().unwrap()]);
+    app.input(json!({ "key": "Space" }));
+    let state = app.act(json!([
+        { "type": "import_overlay", "source": voice, "words": false },
+        { "type": "import_overlay", "source": film, "sound": true, "words": false }
+    ]));
+    let sounds = state["project"]["overlays"].as_array().unwrap();
+    assert!(sounds.iter().all(|o| o["kind"] == "sound"), "{sounds:?} {}", state["notices"]);
+    let long = sounds.iter().find(|o| o["name"] == "My voice").unwrap();
+    assert!((195..=206).contains(&long["count"].as_i64().unwrap()), "{long}");
+    let path = Path::new(state["dir"].as_str().unwrap()).join("overlays").join(long["dir"].as_str().unwrap());
+    assert!(path.join("sound.wav").exists());
+    // A video without sound says so.
+    let silent = dir.path().join("silent.mp4");
+    ffmpeg(&["-f", "lavfi", "-i", "testsrc2=s=64x64:d=1", silent.to_str().unwrap()]);
+    let state = app.act(json!({ "type": "import_overlay", "source": silent, "sound": true, "words": false }));
+    assert!(state["notices"].to_string().contains("no sound in it"), "{}", state["notices"]);
+
+    let app = App::start_in(app.quit());
+    let state = app.state();
+    assert_eq!(state["project"]["overlays"].as_array().unwrap().len(), 2);
+    app.act(json!([{ "type": "goto_frame", "frame": 0 }, { "type": "play" }]));
+    assert_eq!(app.state()["sounding"], 2);
+}
+
+/// Needs the recommended speech model on this computer and macOS's `say`.
+#[test]
+#[ignore]
+fn words_are_found_in_real_speech() {
+    let app = App::start();
+    let dir = tempfile::tempdir().unwrap();
+    let voice = dir.path().join("voice.aiff");
+    let text = "[[slnc 1000]] Hello puppet. [[slnc 1500]] Wave your hand.";
+    assert!(Command::new("say").arg("-o").arg(&voice).arg(text).status().unwrap().success());
+    let state = app.act(json!({ "type": "import_overlay", "source": voice }));
+    let id = state["project"]["overlays"][0]["id"].to_string();
+    let said = state["words"][&id].as_array().unwrap_or_else(|| panic!("{}", state["notices"]));
+    let words: Vec<_> = said.iter()
+        .map(|w| w["text"].as_str().unwrap().to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
+        .collect();
+    assert_eq!(words, ["hello", "puppet", "wave", "your", "hand"], "{said:?}");
+    // A second of silence is twelve frames.
+    let first = said[0]["frame"].as_f64().unwrap();
+    assert!((9.0..=15.0).contains(&first), "{said:?}");
+}
+
 #[test]
 fn passing_over_a_point_does_not_pick_it() {
     let app = App::start();

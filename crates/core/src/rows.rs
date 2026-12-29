@@ -51,7 +51,9 @@ impl Project {
         let start = start.max(length.map_or(0, |l| 1 - l));
         let span = |start: i64| (start, length.map(|l| start + l));
         if row != clip.row {
-            if row < self.rows() && self.is_free(id, row, span(start)) {
+            // Sounds and pictures look too different to share a row.
+            let alike = self.others(id, row).all(|o| o.kind == clip.kind);
+            if row < self.rows() && alike && self.is_free(id, row, span(start)) {
                 return Some(Place { start, row, new_row: false });
             }
             let alone_at_the_end = row >= self.rows()
@@ -119,8 +121,12 @@ impl Project {
             .unwrap_or_default()
     }
 
-    /// Puts a new clip in a row of its own, in front.
+    /// Puts a new clip in a row of its own: a picture in front, a sound under everything.
     pub fn add_overlay(&mut self, clip: Overlay) {
+        if clip.is_sound() {
+            let row = self.rows();
+            return self.overlays.push(Overlay { row, ..clip });
+        }
         self.overlays.iter_mut().for_each(|o| o.row += 1);
         self.overlays.push(Overlay { row: 0, ..clip });
     }
@@ -314,5 +320,15 @@ mod tests {
         let id = p.new_id();
         p.add_overlay(Overlay { id, count: 5, fps: 12.0, ..Default::default() });
         assert_eq!((p.front_first()[0].id, p.rows()), (id, 3));
+    }
+
+    #[test]
+    fn sounds_keep_to_their_own_rows() {
+        let mut p = project(&[(0, 0, 5)]);
+        let id = p.new_id();
+        p.add_overlay(Overlay { id, kind: crate::Kind::Sound, count: 100, fps: 100.0, ..Default::default() });
+        assert_eq!(p.overlay(id).unwrap().row, 1);
+        // There is room next to the picture, but it gets a row above it instead.
+        assert_eq!(drop_at(&mut p, id, 20, 0), [(id, 0, 20, 32), (1, 1, 0, 5)]);
     }
 }

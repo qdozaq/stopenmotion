@@ -5,6 +5,10 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 app="$root/dist/stopenmotion.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/app/Cargo.toml" | head -1)
 
+if ! command -v cmake >/dev/null; then
+  echo "The speech recognition needs cmake to build. Install it with: brew install cmake" >&2
+  exit 1
+fi
 cargo build --release --manifest-path "$root/Cargo.toml" -p stopenmotion
 
 rm -rf "$app"

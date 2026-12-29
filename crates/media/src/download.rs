@@ -19,9 +19,11 @@ struct Tools {
     ffmpeg: Option<PathBuf>,
     /// yt-dlp needs one of these for YouTube, and only looks for deno by itself.
     js_runtimes: Vec<(&'static str, PathBuf)>,
+    /// Only the sound is wanted.
+    sound: bool,
 }
 
-pub fn download(url: &str, out_dir: &Path, progress: &Progress) -> Result<PathBuf> {
+pub fn download(url: &str, out_dir: &Path, sound: bool, progress: &Progress) -> Result<PathBuf> {
     let url = check_url(url)?;
     let tools = Tools {
         yt_dlp: require_tool("yt-dlp")?,
@@ -30,6 +32,7 @@ pub fn download(url: &str, out_dir: &Path, progress: &Progress) -> Result<PathBu
             .into_iter()
             .filter_map(|name| Some((name, find_tool(name)?)))
             .collect(),
+        sound,
     };
     download_with(&tools, url, out_dir, progress)
 }
@@ -78,7 +81,7 @@ fn download_with(tools: &Tools, url: &str, out_dir: &Path, progress: &Progress) 
     }
 
     let file = file.filter(|file| file.is_file()).ok_or_else(|| {
-        Error::Failed("yt-dlp found no video to download there (live streams do not work)".into())
+        Error::Failed("yt-dlp found nothing to download there (live streams do not work)".into())
     })?;
     let target = unused_path(out_dir, &file);
     fs::rename(&file, &target).map_err(|error| failed("write", &target, error))?;
@@ -102,10 +105,10 @@ fn arguments(tools: &Tools, js_runtimes: bool, url: &str) -> Vec<OsString> {
         "!is_live",
         // Sites that do not tell the height are given the benefit of the doubt.
         "--format",
-        "bv[height<=?720]/b[height<=?720]/bv*[height<=?720]",
+        if tools.sound { "ba/b" } else { "bv[height<=?720]/b[height<=?720]/bv*[height<=?720]" },
         // Of the largest ones, H.264 is the quickest to decode.
         "--format-sort",
-        "res,vcodec:h264",
+        if tools.sound { "quality" } else { "res,vcodec:h264" },
         "--output",
         "%(title).80B [%(id).40B].%(ext)s",
         "--newline",
@@ -171,6 +174,7 @@ mod tests {
             yt_dlp,
             ffmpeg: Some("/opt/ff mpeg".into()),
             js_runtimes: vec![("node", "/opt/node".into())],
+            sound: false,
         }
     }
 
@@ -302,7 +306,7 @@ mod tests {
             }
             values
         });
-        let result = download("https://www.youtube.com/watch?v=jNQXAC9IVRw", &out, &progress);
+        let result = download("https://www.youtube.com/watch?v=jNQXAC9IVRw", &out, false, &progress);
         if result.is_err() {
             progress.cancel();
         }

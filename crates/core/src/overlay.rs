@@ -1,4 +1,5 @@
-//! A video or image sequence laid over the picture as a guide. Never part of an export.
+//! A reference to animate along with: a video or pictures laid over the picture, or a sound.
+//! Never part of an export.
 
 use crate::pt::{Pt, pt};
 use serde::{Deserialize, Serialize};
@@ -14,10 +15,23 @@ pub enum Timing {
     PerFrame { step: f64 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Picture,
+    /// Heard, not seen. Its `count` and `fps` are in units of [`SOUND_UNITS`] a second.
+    Sound,
+}
+
+/// How many "frames" a second of sound has. Fine enough for any cut to be exact to the ear.
+pub const SOUND_UNITS: f64 = 100.0;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overlay {
     pub id: u64,
+    pub kind: Kind,
     pub name: String,
     /// File or URL it came from.
     pub source: String,
@@ -31,6 +45,8 @@ pub struct Overlay {
     pub visible: bool,
     pub locked: bool,
     pub opacity: f32,
+    /// Of a sound, 0..=1.
+    pub volume: f32,
     /// Centre, in canvas units.
     pub center: Pt,
     /// 1.0 = fitted inside the picture.
@@ -57,6 +73,7 @@ impl Default for Overlay {
     fn default() -> Self {
         Overlay {
             id: 0,
+            kind: Kind::Picture,
             name: String::new(),
             source: String::new(),
             dir: String::new(),
@@ -68,6 +85,7 @@ impl Default for Overlay {
             visible: true,
             locked: false,
             opacity: 0.5,
+            volume: 1.0,
             center: pt(8.0 / 9.0, 0.5),
             scale: pt(1.0, 1.0),
             rotation: 0.0,
@@ -89,6 +107,45 @@ fn frames(length: f64) -> i64 {
 }
 
 impl Overlay {
+    pub fn is_sound(&self) -> bool {
+        self.kind == Kind::Sound
+    }
+
+    /// Seconds of the source that go by per second of the film.
+    pub fn speed(&self, project_fps: f64) -> f64 {
+        self.step(project_fps) * project_fps / self.fps.max(0.01)
+    }
+
+    /// Where in the source it is, in source frames, at a point in time given in project frames.
+    /// None before its start or after its end.
+    pub fn source_at(&self, time: f64, project_fps: f64) -> Option<f64> {
+        let since = time - self.start as f64;
+        if since < 0.0 || self.duration(project_fps).is_some_and(|d| since >= d as f64) {
+            return None;
+        }
+        let (from, to) = self.used();
+        let along = since * self.step(project_fps);
+        if self.looped {
+            return Some(from + (along + self.loop_from).rem_euclid(to - from));
+        }
+        Some(from + along).filter(|at| *at < to)
+    }
+
+    /// The first point in time, in project frames, at which it reaches `at` in the source.
+    /// None if its part of the source does not include that.
+    pub fn time_of(&self, at: f64, project_fps: f64) -> Option<f64> {
+        let (from, to) = self.used();
+        if !(from..to).contains(&at) {
+            return None;
+        }
+        let mut along = at - from;
+        if self.looped {
+            along = (along - self.loop_from).rem_euclid(to - from);
+        }
+        let since = along / self.step(project_fps);
+        self.duration(project_fps).is_none_or(|d| since < d as f64).then_some(self.start as f64 + since)
+    }
+
     /// Source frames that go by per project frame.
     pub fn step(&self, project_fps: f64) -> f64 {
         match self.timing {
@@ -331,6 +388,27 @@ mod tests {
                 assert_eq!(shown(&[left, middle, right], 12.0), shown(std::slice::from_ref(&whole), 12.0), "{at} {whole:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_word_is_found_in_the_part_that_has_it() {
+        // Ten seconds of sound from frame 6, at 12 fps.
+        let whole = Overlay { kind: Kind::Sound, start: 6, fps: SOUND_UNITS, count: 1000, ..Default::default() };
+        assert_eq!(whole.end(12.0), Some(126));
+        assert_eq!(whole.time_of(250.0, 12.0), Some(36.0));
+        assert!((whole.source_at(36.0, 12.0).unwrap() - 250.0).abs() < 1e-9);
+        assert_eq!(whole.speed(12.0), 1.0);
+        let mut left = whole.clone();
+        let right = left.cut(40, 12.0).unwrap();
+        for at in [0.0, 100.0, 283.0, 284.0, 700.0, 999.0] {
+            let parts: Vec<f64> = [&left, &right].iter().filter_map(|c| c.time_of(at, 12.0)).collect();
+            assert_eq!(parts.len(), 1, "{at}");
+            assert!((parts[0] - whole.time_of(at, 12.0).unwrap()).abs() < 1e-9);
+            assert!((right.source_at(parts[0], 12.0).or(left.source_at(parts[0], 12.0)).unwrap() - at).abs() < 1e-6);
+        }
+        assert_eq!(whole.time_of(1000.0, 12.0), None);
+        let slow = Overlay { timing: Timing::RealTime { speed: 0.5 }, ..whole };
+        assert_eq!((slow.time_of(250.0, 12.0), slow.speed(12.0)), (Some(66.0), 0.5));
     }
 
     #[test]

@@ -12,4 +12,5 @@ pub mod images;
 pub mod log;
 pub mod settings;
 pub mod sim;
+pub mod sound;
 pub mod ui;

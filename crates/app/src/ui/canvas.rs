@@ -96,7 +96,7 @@ impl Canvas {
             paint_skins(&picture, view.rect, engine, images);
         }
         if engine.project.show_overlays && !engine.pictures_only() {
-            for overlay in engine.project.front_first().into_iter().rev().filter(|o| o.visible) {
+            for overlay in engine.project.front_first().into_iter().rev().filter(|o| o.visible && !o.is_sound()) {
                 paint_overlay(&picture, view, engine, images, overlay);
             }
         }
@@ -140,7 +140,7 @@ impl Canvas {
         let texture = match engine.slot() {
             Slot::Empty(time) => {
                 self.held = None;
-                let shows = |o: &Overlay| o.visible && o.source_index(time, project.fps).is_some();
+                let shows = |o: &Overlay| o.visible && !o.is_sound() && o.source_index(time, project.fps).is_some();
                 if !project.show_overlays || !project.overlays.iter().any(shows) {
                     let font = FontId::proportional(15.0);
                     painter.text(rect.center(), Align2::CENTER_CENTER, "No picture here yet", font, WEAK);
@@ -211,7 +211,7 @@ impl Canvas {
                 paint_anchors(painter, view, &guide.anchors, current, false);
             }
             Selected::Overlay(id) if engine.project.show_overlays => {
-                let Some(overlay) = engine.project.overlay(id).filter(|o| o.visible) else { return };
+                let Some(overlay) = engine.project.overlay(id).filter(|o| o.visible && !o.is_sound()) else { return };
                 let corners = overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c));
                 let color = if overlay.locked { WEAK } else { ACCENT };
                 painter.add(Shape::closed_line(corners.to_vec(), Stroke::new(1.5, color)));
@@ -415,7 +415,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
             return Some(drag);
         }
     }
-    let usable = |o: &&Overlay| p.show_overlays && o.visible && !o.locked;
+    let usable = |o: &&Overlay| p.show_overlays && o.visible && !o.locked && !o.is_sound();
     if let Selected::Overlay(id) = engine.selected
         && let Some(o) = p.overlay(id).filter(usable)
     {

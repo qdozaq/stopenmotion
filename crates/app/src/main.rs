@@ -93,7 +93,7 @@ fn run(args: Args) -> Result<(), String> {
         .then(|| std::env::temp_dir().join(format!("stopenmotion-{}", std::process::id())));
     let places = args.data_dir.as_ref().or(temporary.as_ref()).map_or_else(Places::standard, |d| Places::inside(d));
     let camera = args.camera.or(args.headless.then(|| "sim".into()));
-    let options = Options { places, camera, open: args.project };
+    let options = Options { places, camera, open: args.project, silent: args.headless };
     let (port, headless) = (args.control, args.headless);
     let start = move |ctx: &egui::Context| -> Result<App, String> {
         let control = port.map(|port| Control::start(port, ctx)).transpose()?.map(|(control, address)| {

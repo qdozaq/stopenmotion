@@ -16,6 +16,8 @@ path = "src/main.rs"
 stopenmotion-core = { path = "../core" }
 stopenmotion-camera = { path = "../camera" }
 stopenmotion-media = { path = "../media" }
+stopenmotion-sound = { path = "../sound" }
+stopenmotion-speech = { path = "../speech" }
 eframe = "0.38.1"
 egui_kittest = { version = "0.38.1", features = ["wgpu"] }
 egui-phosphor = "0.15"

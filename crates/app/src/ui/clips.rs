@@ -6,6 +6,7 @@ use super::timeline::{GAP, paint_thumb};
 use crate::action::{Action, Selected};
 use crate::engine::{Engine, count};
 use crate::images::{Images, Size};
+use eframe::egui::epaint::Mesh;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
@@ -14,9 +15,12 @@ use egui_phosphor::regular as icon;
 use stopenmotion_core::{Overlay, Project};
 
 const ROW: f32 = 32.0;
+/// Of sounds: the words above the waveform.
+const SOUND_ROW: f32 = 56.0;
+const WORDS: f32 = 17.0;
 const SPACE: f32 = 4.0;
 /// More rows than fit in this get lower ones.
-const MOST: f32 = 170.0;
+const MOST: f32 = 190.0;
 const EDGE: f32 = 7.0;
 
 #[derive(Default)]
@@ -41,8 +45,11 @@ enum Part {
 }
 
 fn row_heights(project: &Project) -> Vec<f32> {
-    let rows = project.rows();
-    vec![ROW.min(MOST / rows.max(1) as f32).max(12.0); rows]
+    let sound = |row| project.overlays.iter().any(|o| o.row == row && o.is_sound());
+    let heights: Vec<f32> =
+        (0..project.rows()).map(|row| if sound(row) { SOUND_ROW } else { ROW }).collect();
+    let fit = (MOST / heights.iter().sum::<f32>().max(1.0)).min(1.0);
+    heights.into_iter().map(|h| (h * fit).max(12.0)).collect()
 }
 
 pub fn height(project: &Project) -> f32 {
@@ -80,6 +87,16 @@ impl Layout<'_> {
     fn start_x(&self, time: i64) -> f32 {
         let live = time == self.project.live_at as i64;
         self.x(if live { time } else { self.project.pos_at(time) })
+    }
+
+    /// Where a moment within a frame is.
+    fn moment_x(&self, time: f64) -> f32 {
+        self.start_x(time.floor() as i64) + time.rem_euclid(1.0) as f32 * self.cell
+    }
+
+    fn moment(&self, x: f32) -> f64 {
+        let slots = ((x - self.left) / self.cell) as f64;
+        self.project.time_at(slots.floor() as i64) as f64 + slots.rem_euclid(1.0)
     }
 
     fn rect(&self, start: i64, end: Option<i64>, row: usize) -> Rect {
@@ -150,9 +167,15 @@ impl Clips {
         painter.rect_filled(here, 0.0, Color32::from_white_alpha(14));
         for clip in project.front_first() {
             let rect = layout.clip_rect(clip);
-            if rect.intersects(painter.clip_rect()) {
-                paint(&painter, &layout, rect, clip, engine, images);
+            if !rect.intersects(painter.clip_rect()) {
+                continue;
             }
+            if clip.is_sound() {
+                paint_sound(&painter, &layout, rect, clip, engine);
+            } else {
+                paint_pictures(&painter, &layout, rect, clip, engine, images);
+            }
+            paint_frame(&painter, rect, clip, engine);
         }
         painter.vline(here.left(), area.y_range(), Stroke::new(1.5, Color32::WHITE));
 
@@ -171,7 +194,8 @@ impl Clips {
             if part != Part::Middle {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
-            let tip = describe(clip, project.fps);
+            let said = r.hover_pos().and_then(|p| word_at(engine, clip, layout.moment(p.x)));
+            let tip = describe(clip, project.fps, said);
             r.clone().on_hover_text_at_pointer(tip);
         }
         self.menu(&r, &layout, engine, out);
@@ -254,6 +278,12 @@ impl Clips {
         r.context_menu(|ui| {
             ui.set_min_width(210.0);
             ui.weak(&clip.name);
+            if let Some((word, start)) = word_at(engine, clip, at as f64 + 0.5) {
+                let start = start.floor() as usize;
+                if ui.button(format!("Go to “{word}”, frame {}", start + 1)).clicked() {
+                    out.push(Action::Goto { pos: project.pos_at(start as i64) as usize });
+                }
+            }
             let cut = |ui: &mut Ui, text: String, at: usize| {
                 ui.add_enabled(inside(at), egui::Button::new(format!("{}  {text}", icon::SCISSORS))).clicked()
             };
@@ -269,7 +299,13 @@ impl Clips {
                 out.push(Action::MoveOverlay { id, start: playhead as i64, row: None });
             }
             ui.separator();
-            if ui.button(if clip.visible { "Hide" } else { "Show" }).clicked() {
+            let hide = match (clip.is_sound(), clip.visible) {
+                (true, true) => "Mute",
+                (true, false) => "Unmute",
+                (false, true) => "Hide",
+                (false, false) => "Show",
+            };
+            if ui.button(hide).clicked() {
                 out.push(Action::PutOverlay { overlay: Overlay { visible: !clip.visible, ..clip.clone() } });
             }
             if ui.button(if clip.locked { "Unlock" } else { "Lock" }).clicked() {
@@ -282,7 +318,16 @@ impl Clips {
     }
 }
 
-fn describe(clip: &Overlay, fps: f64) -> String {
+/// The word being said at a moment, with when it starts. A pause belongs to the word before it.
+fn word_at(engine: &Engine, clip: &Overlay, time: f64) -> Option<(String, f64)> {
+    let sound = engine.sound(clip).filter(|_| clip.is_sound())?;
+    let said = sound.spoken(clip, &engine.project);
+    // Half a second is a long pause.
+    let word = said.iter().rfind(|w| w.start <= time && time < w.end + engine.project.fps * 0.5)?;
+    Some((word.text.to_owned(), word.start))
+}
+
+fn describe(clip: &Overlay, fps: f64, said: Option<(String, f64)>) -> String {
     let from = clip.start + 1;
     let span = match clip.end(fps) {
         Some(end) => format!("Frames {from} to {end}, {}", count((end - clip.start) as usize, "frame", "frames")),
@@ -294,7 +339,10 @@ fn describe(clip: &Overlay, fps: f64) -> String {
         "Drag it to move it, also to another row: the top row is in front. Drag an end to show more or \
          less of it. C cuts it at the playhead."
     };
-    format!("{}\n{span}\n\n{help}", clip.name)
+    let said = said.map_or(String::new(), |(word, start)| {
+        format!("“{word}” starts at frame {}\n\n", start.floor() as i64 + 1)
+    });
+    format!("{said}{}\n{span}\n\n{help}", clip.name)
 }
 
 fn paint_ghost(painter: &Painter, rect: Rect, start: i64) {
@@ -312,10 +360,9 @@ fn label(painter: &Painter, at: Pos2, text: &str, color: Color32) {
     painter.galley(rect.min, galley, color);
 }
 
-fn paint(
+fn paint_pictures(
     painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, engine: &Engine, images: &mut Images,
 ) {
-    let shown = clip.visible && engine.project.show_overlays;
     let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.rect_filled(rect, 4.0, Color32::from_rgb(36, 50, 66));
 
@@ -336,6 +383,56 @@ fn paint(
         }
         time += every;
     }
+}
+
+/// The waveform, and above it the words, each with a mark where it starts.
+fn paint_sound(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, engine: &Engine) {
+    let inside = painter.with_clip_rect(rect.shrink(1.0).intersect(painter.clip_rect()));
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(28, 44, 38));
+    let Some(sound) = engine.sound(clip) else { return };
+    let (project, sight) = (&engine.project, inside.clip_rect());
+    let words = if rect.height() > 2.0 * WORDS { WORDS } else { 0.0 };
+
+    let (middle, half) = ((rect.top() + words + rect.bottom()) / 2.0, (rect.height() - words) / 2.0 - 2.0);
+    let mut wave = Mesh::default();
+    let mut x = sight.left().floor();
+    while x < sight.right() {
+        let (from, to) = (layout.moment(x), layout.moment(x + 1.0));
+        if let Some(at) = clip.source_at(from, project.fps) {
+            let units = (to - from).max(0.0) * clip.step(project.fps);
+            // Quiet speech should be seen too.
+            let height = (sound.peak(at, at + units).sqrt() * half * clip.volume.max(0.15)).max(0.5);
+            let bar = Rect::from_x_y_ranges(x..=x + 1.0, middle - height..=middle + height);
+            wave.add_colored_rect(bar, Color32::from_rgb(98, 178, 140));
+        }
+        x += 1.0;
+    }
+    inside.add(wave);
+
+    let said = sound.spoken(clip, project);
+    let now = project.time_of(engine.slot()) as f64;
+    for (i, word) in said.iter().enumerate() {
+        let x = layout.moment_x(word.start);
+        let next = said.get(i + 1).map_or(rect.right(), |next| layout.moment_x(next.start));
+        if next < sight.left() || x > sight.right() {
+            continue;
+        }
+        let current = word.start < now + 1.0 && word.end > now;
+        let color = if current { ACCENT } else { Color32::from_gray(225) };
+        inside.vline(x, rect.y_range(), Stroke::new(1.0, color.gamma_multiply(if current { 1.0 } else { 0.55 })));
+        if words > 0.0 && next - x > 12.0 {
+            let room = Rect::from_x_y_ranges(x + 3.0..=next - 1.0, rect.top()..=rect.top() + words);
+            let text = inside.with_clip_rect(room.intersect(sight));
+            text.text(room.left_center(), Align2::LEFT_CENTER, word.text, FontId::proportional(11.5), color);
+        }
+    }
+}
+
+/// What all clips have: a border, the name, and how they are set.
+fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
+    let sight = painter.clip_rect();
+    let inside = painter.with_clip_rect(rect.intersect(sight));
+    let shown = clip.visible && engine.project.show_overlays;
     if !shown {
         painter.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
     }
@@ -352,11 +449,13 @@ fn paint(
     if rect.width() > 40.0 {
         let mark = match (clip.locked, shown) {
             (true, _) => format!("{}  ", icon::LOCK_SIMPLE),
-            (_, false) => format!("{}  ", icon::EYE_SLASH),
+            (_, false) => format!("{}  ", if clip.is_sound() { icon::SPEAKER_SLASH } else { icon::EYE_SLASH }),
+            _ if engine.finding_words(clip) => "Finding words in ".to_owned(),
             _ => String::new(),
         };
         // Stays in sight while part of the clip does.
-        let at = pos2(rect.left().max(sight.left()) + 12.0, rect.center().y);
+        let y = if clip.is_sound() { rect.bottom() - 10.0 } else { rect.center().y };
+        let at = pos2(rect.left().max(sight.left()) + 12.0, y);
         label(&inside, at, &format!("{mark}{}", clip.name), TEXT);
     }
 }

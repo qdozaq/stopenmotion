@@ -6,6 +6,7 @@ use crate::files;
 use crate::log::{EventLog, Level};
 use crate::settings::{Places, Settings};
 use crate::sim;
+use crate::sound::{self, Sound, Word, Words};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -15,8 +16,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use stopenmotion_camera::{self as camera, CameraInfo, Status, Stream};
 use stopenmotion_core::project::{MAX_FPS, MIN_FPS, sanitize_guide, sanitize_overlay};
-use stopenmotion_core::{Frame, Guide, Overlay, Project, Slot, pt::pt, store};
+use stopenmotion_core::overlay::SOUND_UNITS;
+use stopenmotion_core::{Frame, Guide, Kind, Overlay, Project, Slot, pt::pt, store};
 use stopenmotion_media::{self as media, ExportSpec, Progress, Trim};
+use stopenmotion_sound::{Clip, Player, Playing};
+use stopenmotion_speech as speech;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 type Outcome = Result<(), String>;
@@ -25,6 +29,7 @@ const UNDO_LIMIT: usize = 200;
 /// Changes to one thing this close together undo as one.
 const UNDO_MERGE: Duration = Duration::from_secs(1);
 const SAVE_DELAY: Duration = Duration::from_millis(600);
+const SOUND_LEAD: Duration = Duration::from_millis(130);
 /// How long a picture may wait for the camera to deliver.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Overlay clips are only looked at, so this is plenty and keeps them quick to load.
@@ -35,6 +40,8 @@ pub struct Options {
     /// Overrides the remembered camera; "none" for no camera.
     pub camera: Option<String>,
     pub open: Option<PathBuf>,
+    /// Make no sound.
+    pub silent: bool,
 }
 
 /// The part of a project that undo covers.
@@ -63,6 +70,8 @@ pub struct Job {
     epoch: u64,
     outlives_project: bool,
     copies_project: bool,
+    /// The folder of the sound it looks for words in.
+    words_in: Option<String>,
 }
 
 pub struct Notice {
@@ -76,8 +85,11 @@ pub struct Notice {
 
 enum Done {
     Frames(files::Imported),
-    Overlay(Box<Overlay>),
+    /// And whether to look for words in it.
+    Overlay(Box<Overlay>, bool),
     Exported(PathBuf),
+    /// Of the sound in this folder of the project.
+    Words { dir: String, words: Words },
     /// The pictures are in the new folder, which this process has locked.
     Copied(PathBuf, Option<store::Lock>),
 }
@@ -87,6 +99,7 @@ enum Message {
     Captured { epoch: u64, result: Result<String, String> },
     Job { id: u64, result: Result<Done, String> },
     Measured { run: u64, file: String, level: Option<Arc<[f32]>> },
+    Sound { epoch: u64, dir: String, sound: Result<Sound, String> },
 }
 
 /// What evening out brightness needs to know about the frames.
@@ -100,6 +113,27 @@ struct Evening {
     /// By frame id, worked out for the files in `gains_for`.
     gains: HashMap<u64, f32>,
     gains_for: Option<Vec<String>>,
+}
+
+/// A sound clip as it is to be heard.
+#[derive(Clone, PartialEq)]
+struct Heard {
+    dir: String,
+    start: f64,
+    end: f64,
+    from: f64,
+    loops: Option<(f64, f64)>,
+    speed: f64,
+    volume: f32,
+}
+
+#[derive(Clone, PartialEq)]
+struct Mix {
+    since: Instant,
+    from: f64,
+    span: (f64, f64),
+    looped: bool,
+    clips: Vec<Heard>,
 }
 
 impl Evening {
@@ -155,6 +189,15 @@ pub struct Engine {
     /// While one frame is being taken again: where pictures go after that.
     live_after_retake: Option<usize>,
     evening: Evening,
+    /// By folder. None while it loads or if it cannot be.
+    sounds: HashMap<String, Option<Arc<Sound>>>,
+    loading_sounds: usize,
+    player: Player,
+    /// What the player was last told.
+    mix: Option<Mix>,
+    /// The time stepped to since the last tick, to let hear what that frame sounds like.
+    stepped: Option<usize>,
+    sound_problem: Option<String>,
     playback: Option<Playback>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -171,7 +214,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(options: Options, wake: Wake) -> Engine {
-        let Options { places, camera, open } = options;
+        let Options { places, camera, open, silent } = options;
         let settings = Settings::load(&places.data);
         let (tx, rx) = channel();
         let to_save = start_saver(tx.clone(), wake.clone());
@@ -207,6 +250,12 @@ impl Engine {
             last_seq: 0,
             live_after_retake: None,
             evening: Evening::default(),
+            sounds: HashMap::new(),
+            loading_sounds: 0,
+            player: Player::new(silent),
+            mix: None,
+            stepped: None,
+            sound_problem: None,
             playback: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -265,6 +314,16 @@ impl Engine {
     pub fn measuring(&self) -> usize {
         self.evening.measuring.len()
     }
+    pub fn sound(&self, clip: &Overlay) -> Option<&Arc<Sound>> {
+        self.sounds.get(&clip.dir)?.as_ref()
+    }
+    pub fn models_dir(&self) -> PathBuf {
+        self.places.data.join("models")
+    }
+    /// Whether the words of this clip's sound are being looked for.
+    pub fn finding_words(&self, clip: &Overlay) -> bool {
+        self.jobs.iter().any(|j| j.words_in.as_deref() == Some(&clip.dir))
+    }
     pub fn overlay_path(&self, overlay: &Overlay, index: usize) -> PathBuf {
         store::overlays_dir(&self.dir).join(overlay.file(index))
     }
@@ -291,7 +350,7 @@ impl Engine {
     }
     /// True when nothing is going on in the background.
     pub fn idle(&self) -> bool {
-        self.jobs.is_empty() && self.captures_pending() == 0 && !self.listing && self.measuring() == 0
+        self.jobs.is_empty() && self.captures_pending() == 0 && !self.listing && self.measuring() == 0 && !self.loading_sound()
     }
     /// How long until playback shows its next frame.
     pub fn next_frame_in(&self) -> Option<Duration> {
@@ -327,6 +386,12 @@ impl Engine {
             "brightness_gains": self.project.even_brightness.then(|| {
                 (0..self.project.frames.len()).map(|i| self.frame_gain(i)).collect::<Vec<_>>()
             }),
+            "sounding": self.mix.as_ref().map(|m| m.clips.len()),
+            "words": self.words_state(),
+            "speech_models": speech::models().iter().map(|m| json!({
+                "id": m.id, "name": m.name, "bytes": m.bytes,
+                "here": speech::find(m.id, &self.models_dir()).is_some(),
+            })).collect::<Vec<_>>(),
             "captures_pending": self.captures_pending(),
             "jobs": self.jobs.iter().map(|j| json!({ "id": j.id, "label": j.label, "progress": j.progress.get() })).collect::<Vec<_>>(),
             "notices": self.notices.iter().map(|n| json!({ "id": n.id, "level": n.level, "text": n.text })).collect::<Vec<_>>(),
@@ -517,8 +582,20 @@ impl Engine {
                 self.project.show_overlays = on;
                 self.changed();
             }
-            Action::ImportOverlay { source, start, duration } => {
-                return self.import_overlay(source, start, duration);
+            Action::ImportOverlay { source, sound, words, start, duration } => {
+                return self.import_overlay(source, sound, words, Trim { start, duration });
+            }
+            Action::FindWords { id } => {
+                let clip = self.project.overlay(id).filter(|o| o.is_sound());
+                let dir = clip.ok_or("There is no such sound")?.dir.clone();
+                return self.find_words(dir);
+            }
+            Action::SetSpeechModel { id } => {
+                if id != "none" && !speech::models().iter().any(|m| m.id == id) {
+                    return Err(format!("There is no speech model {id}"));
+                }
+                self.settings.speech_model = id;
+                self.settings_dirty = Some(Instant::now());
             }
             Action::PutOverlay { mut overlay } => {
                 sanitize_overlay(&mut overlay);
@@ -527,6 +604,7 @@ impl Engine {
                 let old = &self.project.overlays[i];
                 // Where its pictures are is not up for change; a script may leave it out.
                 overlay = Overlay {
+                    kind: old.kind,
                     dir: old.dir.clone(),
                     ext: old.ext.clone(),
                     count: old.count,
@@ -703,7 +781,11 @@ impl Engine {
     /// and not something selected in the picture earlier.
     fn go(&mut self, pos: usize) {
         self.halt();
-        self.pos = pos.min(self.project.last_pos());
+        let pos = pos.min(self.project.last_pos());
+        if pos != self.pos {
+            self.stepped = Some(self.project.time_of(self.project.slot(pos)));
+        }
+        self.pos = pos;
         self.picked = match self.slot() {
             Slot::Frame(i) => Some((i, i)),
             Slot::Live | Slot::Empty(_) => None,
@@ -778,6 +860,8 @@ impl Engine {
         self.take_pictures();
         self.advance();
         self.even_out();
+        self.load_sounds();
+        self.play_sound();
         if self.dirty.is_some_and(|at| at.elapsed() > SAVE_DELAY)
             && let Err(e) = self.save_now()
         {
@@ -821,6 +905,16 @@ impl Engine {
                     self.evening.measuring.remove(&file);
                     self.evening.levels.insert(file, level);
                 }
+            }
+            Message::Sound { epoch, dir, sound } => {
+                self.loading_sounds = self.loading_sounds.saturating_sub(1);
+                if epoch != self.epoch {
+                    return;
+                }
+                let sound = sound.map(Arc::new).inspect_err(|e| {
+                    self.notify(Level::Warn, "sound", "sound not loaded", e.clone(), None);
+                });
+                self.sounds.insert(dir, sound.ok());
             }
             Message::Captured { epoch, result } => {
                 self.saving = self.saving.saturating_sub(1);
@@ -922,7 +1016,7 @@ impl Engine {
                     self.notify(Level::Warn, "job", "files skipped", text, None);
                 }
             }
-            Done::Overlay(overlay) => {
+            Done::Overlay(overlay, find_words) => {
                 self.edit("import overlay");
                 self.log.add(
                     Level::Info,
@@ -932,7 +1026,24 @@ impl Engine {
                 );
                 self.selected = Selected::Overlay(overlay.id);
                 self.project.show_overlays = true;
+                let words = overlay.is_sound().then(|| overlay.dir.clone()).filter(|_| find_words);
                 self.project.add_overlay(*overlay);
+                if let Some(dir) = words
+                    && let Err(e) = self.find_words(dir)
+                {
+                    self.notify(Level::Error, "job", "words not found", e, None);
+                }
+            }
+            Done::Words { dir, words } => {
+                let text = match words.words.len() {
+                    0 => "No words were found in the sound".to_owned(),
+                    n => format!("Found {}", count(n, "word", "words")),
+                };
+                if let Some(Some(sound)) = self.sounds.get_mut(&dir) {
+                    let (samples, peaks) = (sound.samples.clone(), sound.peaks.clone());
+                    *sound = Arc::new(Sound { samples, peaks, words: Some(Arc::new(words)) });
+                }
+                self.notify(Level::Info, "job", "words found", text, None);
             }
         }
     }
@@ -968,6 +1079,7 @@ impl Engine {
             epoch,
             outlives_project,
             copies_project: false,
+            words_in: None,
         });
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
@@ -1103,6 +1215,178 @@ impl Engine {
         }
     }
 
+    // ---- Sound ----
+
+    fn loading_sound(&self) -> bool {
+        self.project.overlays.iter().any(|o| o.is_sound() && !self.sounds.contains_key(&o.dir))
+            || self.loading_sounds > 0
+    }
+
+    /// Reads the sounds that the project uses and that are not in memory yet.
+    fn load_sounds(&mut self) {
+        let new: Vec<String> = self
+            .project
+            .overlays
+            .iter()
+            .filter(|o| o.is_sound() && !self.sounds.contains_key(&o.dir))
+            .map(|o| o.dir.clone())
+            .collect();
+        for dir in new {
+            if self.sounds.insert(dir.clone(), None).is_some() {
+                continue;
+            }
+            self.loading_sounds += 1;
+            let path = store::overlays_dir(&self.dir).join(&dir);
+            let (tx, wake, epoch) = (self.tx.clone(), self.wake.clone(), self.epoch);
+            std::thread::spawn(move || {
+                let _ = tx.send(Message::Sound { epoch, dir, sound: sound::load(&path) });
+                wake();
+            });
+        }
+    }
+
+    /// The sound clips that can be heard, with times in seconds.
+    fn heard(&self) -> Vec<Heard> {
+        let fps = self.project.fps;
+        let clips = self.project.overlays.iter().filter(|o| o.is_sound() && o.visible && o.volume > 0.0);
+        clips
+            .filter(|_| self.project.show_overlays)
+            .filter(|o| self.sound(o).is_some())
+            .map(|o| {
+                let (from, to) = o.used();
+                let seconds = |units: f64| units / SOUND_UNITS;
+                Heard {
+                    dir: o.dir.clone(),
+                    start: o.start as f64 / fps,
+                    end: o.end(fps).map_or(1e9, |end| end as f64 / fps),
+                    from: seconds(from + if o.looped { o.loop_from } else { 0.0 }),
+                    loops: o.looped.then(|| (seconds(from), seconds(to))),
+                    speed: o.speed(fps),
+                    volume: o.volume,
+                }
+            })
+            .collect()
+    }
+
+    fn to_play(&self, clips: &[Heard]) -> Vec<Clip> {
+        let clip = |h: &Heard| {
+            Some(Clip {
+                samples: self.sounds.get(&h.dir)?.as_ref()?.samples.clone(),
+                start: h.start,
+                end: h.end,
+                from: h.from,
+                loop_start: h.loops.map_or(0.0, |l| l.0),
+                loop_end: h.loops.map(|l| l.1),
+                speed: h.speed,
+                volume: h.volume,
+            })
+        };
+        clips.iter().filter_map(clip).collect()
+    }
+
+    /// Keeps what is heard in step with what is seen.
+    fn play_sound(&mut self) {
+        let fps = self.project.fps;
+        let stepped = self.stepped.take();
+        let span = self.project.play_span().filter(|_| self.project.play_all);
+        let mix = self.playback.as_ref().zip(span).and_then(|(p, (first, last))| {
+            let clips = self.heard();
+            (!clips.is_empty()).then(|| Mix {
+                since: p.since,
+                from: p.from.clamp(first, last) as f64 / fps,
+                span: (first as f64 / fps, (last + 1) as f64 / fps),
+                looped: self.project.looped,
+                clips,
+            })
+        });
+        if mix != self.mix {
+            match &mix {
+                Some(m) => self.player.play(Playing {
+                    clips: self.to_play(&m.clips),
+                    since: m.since,
+                    from: m.from,
+                    span: m.span,
+                    looped: m.looped,
+                }),
+                None => self.player.stop(),
+            }
+            self.mix = mix;
+        } else if self.mix.is_none()
+            && let Some(time) = stepped
+        {
+            let clips = self.heard();
+            if !clips.is_empty() {
+                // One frame of it, but never so short that it is only a click.
+                self.player.blip(self.to_play(&clips), time as f64 / fps, (1.0 / fps).max(0.06));
+            }
+        }
+        let problem = self.player.problem();
+        if problem != self.sound_problem {
+            if let Some(text) = &problem {
+                self.notify(Level::Warn, "sound", "no sound output", text.clone(), None);
+            }
+            self.sound_problem = problem;
+        }
+    }
+
+    /// Starts looking for the words in a sound of this project.
+    fn find_words(&mut self, dir: String) -> Outcome {
+        self.check_not_copying()?;
+        let id = self.settings.speech_model.clone();
+        let Some(model) = speech::models().iter().find(|m| m.id == id) else {
+            return Ok(());
+        };
+        if self.jobs.iter().any(|j| j.words_in.as_deref() == Some(&dir)) {
+            return Err("The words in this sound are already being looked for".into());
+        }
+        let (folder, models) = (store::overlays_dir(&self.dir).join(&dir), self.models_dir());
+        let here = speech::find(&id, &models);
+        let label = if here.is_some() { "Finding words" } else { "Getting the speech model, then finding words" };
+        let name = dir.clone();
+        self.start_job(label, false, move |progress| {
+            let failed = |e| match e {
+                speech::Error::Cancelled => "cancelled".to_owned(),
+                speech::Error::Failed(reason) => reason,
+            };
+            // The download is most of the wait, if there is one.
+            let share = if here.is_some() { 0.0 } else { 0.9 };
+            let step = |from: f32, to: f32| {
+                let progress = progress.clone();
+                move |done: f32| {
+                    progress.set(from + (to - from) * done);
+                    !progress.is_cancelled()
+                }
+            };
+            let path = match here {
+                Some(path) => path,
+                None => speech::download(model.id, &models, &mut step(0.0, share)).map_err(failed)?,
+            };
+            let samples = sound::for_speech(&sound::load(&folder)?.samples);
+            let found = speech::words(&path, &samples, &mut step(share, 1.0)).map_err(failed)?;
+            let words = found.into_iter().map(|w| Word { text: w.text, start: w.start, end: w.end }).collect();
+            let words = Words { model: model.id.into(), words };
+            sound::save_words(&folder, &words).map_err(|e| format!("Could not save the words: {e}"))?;
+            Ok(Done::Words { dir, words })
+        });
+        if let Some(job) = self.jobs.last_mut() {
+            job.words_in = Some(name);
+        }
+        Ok(())
+    }
+
+    /// The words of each sound clip with the frame each starts in, counted from 0.
+    fn words_state(&self) -> Value {
+        let sounds = self.project.overlays.iter().filter(|o| o.is_sound());
+        let words = sounds.filter_map(|o| {
+            let sound = self.sound(o)?;
+            sound.words.as_ref()?;
+            let said = sound.spoken(o, &self.project);
+            let said: Vec<_> = said.iter().map(|s| json!({ "text": s.text, "frame": s.start.floor() })).collect();
+            Some((o.id.to_string(), json!(said)))
+        });
+        Value::Object(words.collect())
+    }
+
     // ---- Playback ----
 
     fn play(&mut self) -> Outcome {
@@ -1112,7 +1396,10 @@ impl Engine {
             Slot::Frame(time) | Slot::Empty(time) if (first..last).contains(&time) => time,
             _ => first,
         };
-        self.playback = Some(Playback { since: Instant::now(), from, was_live: slot == Slot::Live });
+        // Opening the loudspeaker takes a moment, in which the first word would get lost.
+        let wait = if self.project.play_all && !self.heard().is_empty() { SOUND_LEAD } else { Duration::ZERO };
+        let since = Instant::now() + wait;
+        self.playback = Some(Playback { since, from, was_live: slot == Slot::Live });
         self.pos = self.project.pos_at(from as i64) as usize;
         self.picked = None;
         Ok(())
@@ -1319,6 +1606,8 @@ impl Engine {
         self.epoch += 1;
         self.on_disk = false;
         self.live_after_retake = None;
+        self.sounds.clear();
+        self.stepped = None;
         self.evening.halt();
         self.evening = Evening { run: self.evening.run, ..Default::default() };
         self.lock = lock;
@@ -1367,11 +1656,11 @@ impl Engine {
         Ok(())
     }
 
-    fn import_overlay(&mut self, source: String, start: f64, duration: Option<f64>) -> Outcome {
+    fn import_overlay(&mut self, source: String, sound: bool, words: bool, trim: Trim) -> Outcome {
         self.check_not_copying()?;
         let mut source = source.trim().to_owned();
         if source.is_empty() {
-            return Err("Choose a video or paste a link first".into());
+            return Err("Choose a file or paste a link first".into());
         }
         // A link as people type it.
         let web = ["www.", "youtube.com/", "youtu.be/", "m.youtube.com/"];
@@ -1379,7 +1668,7 @@ impl Engine {
             source.insert_str(0, "https://");
         }
         let sane = |v: f64| v.is_finite() && v >= 0.0;
-        if !sane(start) || duration.is_some_and(|d| !sane(d) || d == 0.0) {
+        if !sane(trim.start) || trim.duration.is_some_and(|d| !sane(d) || d == 0.0) {
             return Err("The start and length of the clip must be positive numbers".into());
         }
         let root = store::overlays_dir(&self.make_dir()?);
@@ -1395,14 +1684,14 @@ impl Engine {
         // An id is never used twice, but the folder of a deleted overlay may have come back by undo.
         let dir = files::free_path(&root, &overlay.dir);
         overlay.dir = folder_name(&dir);
-        let trim = Trim { start, duration };
-        let is_url = is_link(&source);
-        let label = if is_url { "Downloading reference video" } else { "Importing reference" };
+        let sound = sound || files::is_sound(Path::new(&source));
+        overlay.kind = if sound { Kind::Sound } else { Kind::Picture };
+        let label = if is_link(&source) { "Downloading reference" } else { "Importing reference" };
         self.start_job(label, false, move |progress| {
             fill_overlay(&mut overlay, &source, &dir, trim, progress).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&dir);
             })?;
-            Ok(Done::Overlay(Box::new(overlay)))
+            Ok(Done::Overlay(Box::new(overlay), words))
         });
         Ok(())
     }
@@ -1534,6 +1823,25 @@ impl Engine {
                 ..Default::default()
             });
         }
+        if !state.words.is_empty() {
+            let id = project.new_id();
+            let folder = store::overlays_dir(&dir).join(id.to_string());
+            let (samples, words) = sound::simulated(&state.words);
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| sound::write_wav(&folder.join(sound::FILE), stopenmotion_sound::RATE, &samples))
+                .and_then(|()| sound::save_words(&folder, &words))
+                .map_err(|e| format!("Could not make the test sound: {e}"))?;
+            project.add_overlay(Overlay {
+                id,
+                kind: Kind::Sound,
+                name: "Test voice".into(),
+                source: "simulated".into(),
+                dir: id.to_string(),
+                count: samples.len() / (stopenmotion_sound::RATE as usize / SOUND_UNITS as usize),
+                fps: SOUND_UNITS,
+                ..Default::default()
+            });
+        }
         project.name = if has("name") { project.name } else { "Simulated".into() };
         project.sanitize();
         self.enter_project(dir, project, None);
@@ -1611,14 +1919,25 @@ fn fill_overlay(
     let download_dir = dir.with_extension("download");
     if is_link(source) {
         std::fs::create_dir_all(&download_dir).map_err(|e| e.to_string())?;
-        path = media::download(source, &download_dir, progress).map_err(|e| {
+        let download = if overlay.is_sound() { media::download_sound } else { media::download };
+        path = download(source, &download_dir, progress).map_err(|e| {
             let _ = std::fs::remove_dir_all(&download_dir);
             e.to_string()
         })?;
         progress.set(0.0);
     }
     overlay.name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let result = if path.is_dir() || files::is_image(&path) {
+    let result = if overlay.is_sound() {
+        let wav = dir.join(sound::FILE);
+        media::extract_sound(&path, &wav, stopenmotion_sound::RATE, trim, progress)
+            .map_err(|e| e.to_string())
+            .and_then(|()| sound::load(dir))
+            .map(|sound| {
+                overlay.fps = SOUND_UNITS;
+                let seconds = sound.samples.len() as f64 / stopenmotion_sound::RATE as f64;
+                overlay.count = (seconds * SOUND_UNITS).round().max(1.0) as usize;
+            })
+    } else if path.is_dir() || files::is_image(&path) {
         files::import_sequence(&[path.clone()], dir, progress).map(|(count, ext, (width, height))| {
             (overlay.count, overlay.ext) = (count, ext);
             (overlay.width, overlay.height) = (width, height);

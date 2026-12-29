@@ -11,6 +11,6 @@ pub mod store;
 
 pub use guide::{Anchor, Easing, Guide};
 pub use onion::Onion;
-pub use overlay::{Overlay, Timing};
+pub use overlay::{Kind, Overlay, Timing};
 pub use project::{Frame, Project, Slot};
 pub use pt::Pt;

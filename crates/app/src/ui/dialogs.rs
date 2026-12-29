@@ -1,6 +1,7 @@
 //! Dialogs: export, adding a reference, settings, rename; and the system's file pickers.
 
 use super::theme::{ACCENT, LIVE, WEAK, primary_button};
+use super::inspector::{speech_download, speech_model};
 use super::{Actions, reveal};
 use crate::action::{Action, Dialog, UiState};
 use crate::engine::{Engine, count, is_link};
@@ -41,6 +42,7 @@ struct Reference {
     /// Files and folders picked or dropped.
     chosen: Vec<PathBuf>,
     typed: String,
+    only_sound: bool,
     start: f64,
     limited: bool,
     duration: f64,
@@ -48,7 +50,7 @@ struct Reference {
 
 impl Default for Reference {
     fn default() -> Self {
-        Reference { chosen: Vec::new(), typed: String::new(), start: 0.0, limited: true, duration: 60.0 }
+        Reference { chosen: Vec::new(), typed: String::new(), only_sound: false, start: 0.0, limited: true, duration: 60.0 }
     }
 }
 
@@ -109,7 +111,13 @@ impl Dialogs {
                 match dialog {
                     Dialog::Export => self.export(ui, engine, headless, out),
                     Dialog::ImportOverlay => self.reference(ui, engine, headless, out),
-                    Dialog::Settings => self.settings(ui, engine),
+                    Dialog::Settings => {
+                        // Taller than the smallest window.
+                        let most = ctx.content_rect().height() - 130.0;
+                        let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]);
+                        area.show(ui, |ui| self.settings(ui, engine, out));
+                        button_row(ui, |ui| primary_button(ui, "Done", true).clicked())
+                    }
                 }
             });
             close = shown.inner || (shown.should_close() && !self.waiting_for_key);
@@ -226,12 +234,13 @@ impl Dialogs {
     fn reference(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
         let r = &mut self.reference;
         ui.heading("Add references");
-        ui.weak("Videos or pictures to animate along with. You can add several at once.");
+        ui.weak("Videos, sounds or pictures to animate along with. You can add several at once.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Videos or pictures…").clicked() {
-                let types: Vec<&str> = files::VIDEOS.iter().chain(files::IMAGES).copied().collect();
-                r.add(pick(headless, |d| d.add_filter("Videos and pictures", &types).pick_files()).unwrap_or_default());
+            if ui.button("Videos, sounds or pictures…").clicked() {
+                let types: Vec<&str> =
+                    files::VIDEOS.iter().chain(files::SOUNDS).chain(files::IMAGES).copied().collect();
+                r.add(pick(headless, |d| d.add_filter("Videos, sounds and pictures", &types).pick_files()).unwrap_or_default());
             }
             if ui.button("Folders of pictures…").clicked() {
                 r.add(pick(headless, |d| d.pick_folders()).unwrap_or_default());
@@ -263,7 +272,8 @@ impl Dialogs {
 
         let sources = r.sources();
         let still = |source: &String| files::is_image(Path::new(source)) || Path::new(source).is_dir();
-        let any_video = sources.is_empty() || !sources.iter().all(still);
+        let sound = |source: &String| files::is_sound(Path::new(source)) && !is_link(source);
+        let any_video = sources.is_empty() || !sources.iter().all(|s| still(s) || sound(s));
         if any_video {
             ui.horizontal(|ui| {
                 ui.label("Start at");
@@ -278,11 +288,24 @@ impl Dialogs {
                     .accessible_name("Clip length");
             });
             ui.weak("Long clips take up space in the project, so use just the part you need.");
+            ui.checkbox(&mut r.only_sound, "Only the sound of the video")
+                .on_hover_text("Adds what is heard in the video as a sound, without its pictures.");
+        }
+        if sources.iter().any(sound) || (any_video && r.only_sound) {
+            ui.horizontal(|ui| {
+                ui.label("Find words with");
+                speech_model(ui, engine, 250.0, out);
+            });
+            ui.weak(match (engine.settings.speech_model.as_str(), speech_download(engine)) {
+                ("none", _) => "You see the waveform, without marks for words.".to_owned(),
+                (_, Some(download)) => format!("Marks where each word starts. {download}"),
+                (_, None) => "Marks where each word starts. The sound stays on this computer.".to_owned(),
+            });
         }
         let missing = if sources.iter().any(|s| is_link(s)) && find_tool("yt-dlp").is_none() {
             Some("Links need yt-dlp. Install it with: brew install yt-dlp")
-        } else if any_video && find_tool("ffmpeg").is_none() {
-            Some("Videos need ffmpeg. Install it with: brew install ffmpeg")
+        } else if !sources.iter().all(still) && find_tool("ffmpeg").is_none() {
+            Some("Videos and sounds need ffmpeg. Install it with: brew install ffmpeg")
         } else {
             None
         };
@@ -297,16 +320,17 @@ impl Dialogs {
         let go = buttons(ui, &add, ready).or((entered && ready).then_some(true));
         if go == Some(true) {
             for source in sources {
-                let still = still(&source);
-                let duration = (r.limited && !still).then_some(r.duration);
-                let start = if still { 0.0 } else { r.start };
-                out.push(Action::ImportOverlay { source, start, duration });
+                let whole = still(&source) || sound(&source);
+                let duration = (r.limited && !whole).then_some(r.duration);
+                let start = if whole { 0.0 } else { r.start };
+                let sound = !still(&source) && (r.only_sound || sound(&source));
+                out.push(Action::ImportOverlay { source, sound, words: true, start, duration });
             }
         }
         go.is_some()
     }
 
-    fn settings(&mut self, ui: &mut Ui, engine: &Engine) -> bool {
+    fn settings(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         ui.heading("Settings");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -347,6 +371,10 @@ impl Dialogs {
             }
         });
         ui.add_space(8.0);
+        ui.strong("Words in sounds");
+        speech_model(ui, engine, 300.0, out);
+        ui.weak(speech_download(engine).unwrap_or_else(|| "Runs on this computer. Your sounds are not sent anywhere.".into()));
+        ui.add_space(8.0);
         ui.strong("Folders");
         for (name, path) in [("New projects", &engine.places.projects), ("Settings and logs", &engine.places.data)] {
             ui.horizontal(|ui| {
@@ -357,7 +385,6 @@ impl Dialogs {
                 }
             });
         }
-        button_row(ui, |ui| primary_button(ui, "Done", true).clicked())
     }
 
     pub fn offer(&mut self, files: Vec<PathBuf>) {

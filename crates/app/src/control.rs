@@ -221,8 +221,8 @@ impl Control {
             && let Some((id, input)) = self.inputs.pop_front()
         {
             match self.expand(&input) {
-                // The empty frames let menus open and lists update before the next step.
-                Ok(batches) => self.batches.extend(batches.into_iter().chain([vec![], vec![], vec![]])),
+                // The empty frames let menus open and dialogs find their size before the next step.
+                Ok(batches) => self.batches.extend(batches.into_iter().chain(vec![vec![]; 5])),
                 Err(e) => {
                     self.inputs.retain(|(of, _)| *of != id);
                     self.input_errors.push((id, e));

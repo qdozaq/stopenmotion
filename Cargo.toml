@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["crates/speech", "crates/sound"]
 
 # Decoding and scaling pictures is unusably slow without optimisation, even while developing.
 [profile.dev]
@@ -9,5 +8,5 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
-[profile.release]
-lto = "thin"
+# No link-time optimisation: it drops a function of Rust's standard library that the C++ of the
+# speech recognition calls (__isPlatformVersionAtLeast).

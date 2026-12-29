@@ -11,6 +11,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use stopenmotion_core::guide::MAX_TICKS;
 use stopenmotion_core::pt::pt;
+use stopenmotion_speech as speech;
 use stopenmotion_core::{Easing, Guide, Onion, Overlay, Slot, Timing};
 
 const LABEL: f32 = 78.0;
@@ -55,6 +56,11 @@ fn percent<'a>(value: &'a mut f32) -> Slider<'a> {
     Slider::new(value, 0.0..=1.0)
         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
         .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0))
+}
+
+fn speaker(ui: &mut Ui, on: bool, what: &str) -> bool {
+    let (symbol, verb) = if on { (icon::SPEAKER_HIGH, "Mute") } else { (icon::SPEAKER_SLASH, "Unmute") };
+    icon_button(ui, symbol, &format!("{verb} {what}"), false, true).clicked()
 }
 
 fn eye(ui: &mut Ui, on: bool, what: &str) -> bool {
@@ -161,7 +167,7 @@ fn guides(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let chosen = engine.selected == Selected::Guide(guide.id);
         let mut edited = guide.clone();
         ui.push_id(guide.id, |ui| {
-            item(ui, chosen, &guide.name, &mut edited.visible, &mut edited.locked, |clicked, delete| {
+            item(ui, chosen, &guide.name, eye, &mut edited.visible, &mut edited.locked, |clicked, delete| {
                 if clicked {
                     out.push(Action::Select { item: toggled(chosen, Selected::Guide(guide.id)) });
                 }
@@ -184,14 +190,16 @@ fn toggled(chosen: bool, item: Selected) -> Selected {
 }
 
 /// One line in a list of paths or references.
+#[allow(clippy::too_many_arguments)]
 fn item(
-    ui: &mut Ui, chosen: bool, name: &str, visible: &mut bool, locked: &mut bool, mut act: impl FnMut(bool, bool),
+    ui: &mut Ui, chosen: bool, name: &str, toggle: fn(&mut Ui, bool, &str) -> bool, visible: &mut bool,
+    locked: &mut bool, mut act: impl FnMut(bool, bool),
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let button = egui::Button::selectable(chosen, name).truncate().min_size(vec2(142.0, 26.0));
         let clicked = ui.add_sized([142.0, 26.0], button).clicked();
-        if eye(ui, *visible, name) {
+        if toggle(ui, *visible, name) {
             *visible = !*visible;
         }
         let (symbol, verb) = if *locked { (icon::LOCK_SIMPLE, "Unlock") } else { (icon::LOCK_SIMPLE_OPEN, "Lock") };
@@ -332,14 +340,15 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         }
     });
     if project.overlays.is_empty() {
-        ui.weak("Lay a video over the picture and animate along with it. It is never part of an export.");
+        ui.weak("Lay a video over the picture, or add a voice, and animate along with it. References are never part of an export.");
         return;
     }
     for overlay in project.front_first() {
         let chosen = engine.selected == Selected::Overlay(overlay.id);
         let mut edited = overlay.clone();
         ui.push_id(overlay.id, |ui| {
-            item(ui, chosen, &overlay.name, &mut edited.visible, &mut edited.locked, |clicked, delete| {
+            let toggle = if overlay.is_sound() { speaker } else { eye };
+            item(ui, chosen, &overlay.name, toggle, &mut edited.visible, &mut edited.locked, |clicked, delete| {
                 if clicked {
                     out.push(Action::Select { item: toggled(chosen, Selected::Overlay(overlay.id)) });
                 }
@@ -360,44 +369,11 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
 fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
     let fps = engine.project.fps;
     name_field(ui, &mut o.name);
-    let tip = "How strongly the reference shows over the picture. At 0% you see none of it, at 100% \
-               it hides the picture. It is never part of an export.";
-    tipped_row(ui, "Opacity", tip, |ui, tip| {
-        ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Reference opacity");
-    });
-    let tip = "Where the middle of the reference is, counted in picture heights from the top left \
-               corner: y 0.5 is halfway down. You can also drag it in the picture.";
-    tipped_row(ui, "Position", tip, |ui, tip| {
-        for (value, prefix, name) in [(&mut o.center.x, "x ", "Position x"), (&mut o.center.y, "y ", "Position y")] {
-            let field = DragValue::new(value).speed(0.002).max_decimals(3).prefix(prefix);
-            ui.add(field).on_hover_text(tip).accessible_name(name);
-        }
-    });
-    let tip = "Width (x) and height (y) of the reference. At 100% it just fits inside the picture. \
-               You can also drag a corner in the picture; hold Alt to scale x and y separately.";
-    tipped_row(ui, "Scale", tip, |ui, tip| {
-        for (value, prefix, name) in [(&mut o.scale.x, "x ", "Scale x"), (&mut o.scale.y, "y ", "Scale y")] {
-            let field = DragValue::new(value)
-                .range(0.02..=50.0)
-                .speed(0.005)
-                .prefix(prefix)
-                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-                .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
-            ui.add(field)
-                .on_hover_text(tip)
-                .accessible_name(name);
-        }
-    });
-    let tip = "How far the reference is turned clockwise, in degrees. You can also drag the round \
-               handle in the picture; hold Shift to turn in steps of 15°.";
-    tipped_row(ui, "Rotation", tip, |ui, tip| {
-        ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
-            .on_hover_text(tip)
-            .accessible_name("Rotation");
-        if ui.small_button("Reset placement").clicked() {
-            (o.center, o.scale, o.rotation) = (pt(engine.project.aspect() / 2.0, 0.5), pt(1.0, 1.0), 0.0);
-        }
-    });
+    if o.is_sound() {
+        sound_fields(ui, engine, o, out);
+    } else {
+        placement_fields(ui, engine, o);
+    }
     let tip = "The frame of your film that shows the start of the clip. Below 1, the clip is already \
                under way when your film begins.";
     tipped_row(ui, "Starts at", tip, |ui, tip| {
@@ -411,7 +387,8 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
         }
     });
     if o.count > 1 {
-        row(ui, "Timing", |ui| {
+        let sound = o.is_sound();
+        let timing = |ui: &mut Ui, o: &mut Overlay| {
             let real = matches!(o.timing, Timing::RealTime { .. });
             if ui
                 .selectable_label(real, "Real time")
@@ -429,8 +406,14 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
             {
                 o.timing = Timing::PerFrame { step: 1.0 };
             }
-        });
+        };
+        if !sound {
+            row(ui, "Timing", |ui| timing(ui, o));
+        }
         let tip = match o.timing {
+            _ if sound => {
+                "How fast the sound plays. 100% is as it was recorded. Slower also sounds lower, and faster higher."
+            }
             Timing::RealTime { .. } => "How fast the clip plays. 100% is its own speed, 50% is half as fast, 200% twice.",
             Timing::PerFrame { .. } => {
                 "How many frames the clip moves on for each frame of yours. 1 shows every frame, 2 every \
@@ -487,15 +470,17 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
         });
         let tip = "How many frames per second the clip was made at, read from the file. Change it only \
                    if that is wrong. Real time goes by it to work out the clip's own speed.";
-        tipped_row(ui, "Clip fps", tip, |ui, tip| {
+        if !sound {
+            tipped_row(ui, "Clip fps", tip, |ui, tip| {
             ui.add(DragValue::new(&mut o.fps).range(0.1..=240.0).speed(0.1).max_decimals(3))
                 .on_hover_text(tip)
                 .accessible_name("Clip fps");
             ui.weak(format!("{} frames", o.count));
-        });
+            });
+        }
     }
     let time = engine.project.time_of(engine.slot());
-    let inside = o.source_index(time, fps).is_some() && time as i64 > o.start && !o.locked;
+    let inside = o.end(fps).is_none_or(|end| (time as i64) < end) && time as i64 > o.start && !o.locked;
     let cut = egui::Button::new(format!("{}  Cut at frame {}", icon::SCISSORS, time + 1)).shortcut_text("C");
     if ui
         .add_enabled(inside, cut)
@@ -507,4 +492,116 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
         out.push(Action::CutOverlay { id: Some(o.id), at: Some(time) });
     }
     ui.add_space(6.0);
+}
+
+fn placement_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+    let tip = "How strongly the reference shows over the picture. At 0% you see none of it, at 100% \
+               it hides the picture. It is never part of an export.";
+    tipped_row(ui, "Opacity", tip, |ui, tip| {
+        ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Reference opacity");
+    });
+    let tip = "Where the middle of the reference is, counted in picture heights from the top left \
+               corner: y 0.5 is halfway down. You can also drag it in the picture.";
+    tipped_row(ui, "Position", tip, |ui, tip| {
+        for (value, prefix, name) in [(&mut o.center.x, "x ", "Position x"), (&mut o.center.y, "y ", "Position y")] {
+            let field = DragValue::new(value).speed(0.002).max_decimals(3).prefix(prefix);
+            ui.add(field).on_hover_text(tip).accessible_name(name);
+        }
+    });
+    let tip = "Width (x) and height (y) of the reference. At 100% it just fits inside the picture. \
+               You can also drag a corner in the picture; hold Alt to scale x and y separately.";
+    tipped_row(ui, "Scale", tip, |ui, tip| {
+        for (value, prefix, name) in [(&mut o.scale.x, "x ", "Scale x"), (&mut o.scale.y, "y ", "Scale y")] {
+            let field = DragValue::new(value)
+                .range(0.02..=50.0)
+                .speed(0.005)
+                .prefix(prefix)
+                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
+            ui.add(field)
+                .on_hover_text(tip)
+                .accessible_name(name);
+        }
+    });
+    let tip = "How far the reference is turned clockwise, in degrees. You can also drag the round \
+               handle in the picture; hold Shift to turn in steps of 15°.";
+    tipped_row(ui, "Rotation", tip, |ui, tip| {
+        ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
+            .on_hover_text(tip)
+            .accessible_name("Rotation");
+        if ui.small_button("Reset placement").clicked() {
+            (o.center, o.scale, o.rotation) = (pt(engine.project.aspect() / 2.0, 0.5), pt(1.0, 1.0), 0.0);
+        }
+    });
+}
+
+fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
+    let tip = "How loud the sound is when you play or step through the film. 100% is as it was recorded. \
+               It is never part of an export.";
+    tipped_row(ui, "Volume", tip, |ui, tip| {
+        ui.add(percent(&mut o.volume)).on_hover_text(tip).accessible_name("Volume");
+    });
+    let tip = "Speech recognition marks where each word starts in the timeline. It runs on this computer; \
+               the sound is not sent anywhere.";
+    tipped_row(ui, "Words", tip, |ui, tip| {
+        let found = engine.sound(o).and_then(|s| s.words.as_ref()).map(|w| w.words.len());
+        if engine.finding_words(o) {
+            ui.weak("Looking for them…");
+            return;
+        }
+        let text = if found.is_some() { "Find again" } else { "Find words" };
+        let on = engine.settings.speech_model != "none";
+        if ui
+            .add_enabled(on, egui::Button::new(text))
+            .on_hover_text(tip)
+            .on_disabled_hover_text("Choose a speech model below first.")
+            .clicked()
+        {
+            out.push(Action::FindWords { id: o.id });
+        }
+        if let Some(n) = found {
+            ui.weak(format!("{n} found"));
+        }
+    });
+    row(ui, "Model", |ui| speech_model(ui, engine, 158.0, out));
+}
+
+/// The choice of what finds the words. Used in the settings and when adding a sound too.
+pub fn speech_model(ui: &mut Ui, engine: &Engine, width: f32, out: &mut Actions) {
+    let chosen = &engine.settings.speech_model;
+    let models = speech::models();
+    let name = models.iter().find(|m| m.id == chosen).map_or("Don’t look for words", |m| m.name);
+    let folder = engine.models_dir();
+    let combo = egui::ComboBox::from_id_salt("speech model").width(width).truncate().selected_text(name);
+    let menu = combo.show_ui(ui, |ui| {
+        ui.set_min_width(330.0);
+        for (i, model) in models.iter().enumerate() {
+            let here = if speech::find(model.id, &folder).is_some() {
+                "on this computer".to_owned()
+            } else {
+                format!("{} download", megabytes(model.bytes))
+            };
+            let best = if i == 0 { ", recommended" } else { "" };
+            let text = format!("{}{best}\n{}\n{here}", model.name, model.detail);
+            if ui.selectable_label(model.id == chosen, text).clicked() {
+                out.push(Action::SetSpeechModel { id: model.id.into() });
+            }
+        }
+        if ui.selectable_label(chosen == "none", "Don’t look for words").clicked() {
+            out.push(Action::SetSpeechModel { id: "none".into() });
+        }
+    });
+    menu.response.on_hover_text("What finds the words in your sounds.").accessible_name("Speech model");
+}
+
+/// What choosing the current model means before words can be found; None when it is ready.
+pub fn speech_download(engine: &Engine) -> Option<String> {
+    let model = speech::models().iter().find(|m| m.id == engine.settings.speech_model)?;
+    let missing = speech::find(model.id, &engine.models_dir()).is_none();
+    missing.then(|| format!("The model is downloaded first, once: {}.", megabytes(model.bytes)))
+}
+
+fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    if mb < 1000.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1000.0) }
 }

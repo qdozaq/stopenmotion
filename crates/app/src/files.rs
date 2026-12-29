@@ -14,6 +14,11 @@ use stopenmotion_media::Progress;
 pub const IMAGES: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp", "bmp"];
 pub const VIDEOS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "avi", "mpg", "mpeg", "gif"];
 
+pub const SOUNDS: &[&str] = &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "caf", "wma"];
+
+pub fn is_sound(path: &Path) -> bool {
+    SOUNDS.contains(&extension(path).as_str())
+}
 pub fn extension(path: &Path) -> String {
     path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
 }

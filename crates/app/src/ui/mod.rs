@@ -254,7 +254,7 @@ impl App {
     fn dropped_files(&mut self, ctx: &egui::Context, out: &mut Actions) {
         let paths: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
-        let (videos, pictures): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| files::is_video(p));
+        let (videos, pictures): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| files::is_video(p) || files::is_sound(p));
         if !pictures.is_empty() {
             out.push(Action::ImportFrames { paths: pictures });
         }

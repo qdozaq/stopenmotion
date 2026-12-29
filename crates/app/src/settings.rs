@@ -10,6 +10,8 @@ pub struct Settings {
     /// An egui key name such as "Space" or "F5".
     pub capture_key: String,
     pub camera: Option<String>,
+    /// Id of the model that finds the words in sounds; "none" to not look for them.
+    pub speech_model: String,
     /// Projects opened lately, newest first.
     pub recent: Vec<PathBuf>,
     pub inspector: bool,
@@ -21,6 +23,7 @@ impl Default for Settings {
         Settings {
             capture_key: "Space".into(),
             camera: None,
+            speech_model: stopenmotion_speech::models()[0].id.into(),
             recent: Vec::new(),
             inspector: true,
             timeline_zoom: 88.0,
@@ -33,6 +36,10 @@ impl Settings {
     pub fn load(dir: &Path) -> Settings {
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
         let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
+        let known = |id: &str| id == "none" || stopenmotion_speech::models().iter().any(|m| m.id == id);
+        if !known(&settings.speech_model) {
+            settings.speech_model = Settings::default().speech_model;
+        }
         settings.timeline_zoom = settings.timeline_zoom.clamp(6.0, 240.0);
         settings
     }

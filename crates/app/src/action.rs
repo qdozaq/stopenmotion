@@ -52,9 +52,15 @@ pub enum Action {
     PutGuide { guide: Guide },
     DeleteGuide { id: u64 },
     ShowOverlays { on: bool },
-    /// A video file, image, folder of images, or http(s) URL. Times are seconds into the video.
+    /// A video, image or sound file, folder of images, or http(s) URL. Times are seconds into it.
     ImportOverlay {
         source: String,
+        /// Of a video, take only the sound.
+        #[serde(default)]
+        sound: bool,
+        /// In a sound, look for words with the model in the settings. Downloads it if need be.
+        #[serde(default = "yes")]
+        words: bool,
         #[serde(default)]
         start: f64,
         #[serde(default)]
@@ -86,6 +92,10 @@ pub enum Action {
         #[serde(default)]
         at: Option<usize>,
     },
+    /// Looks for the words in a sound (again), with the model in the settings.
+    FindWords { id: u64 },
+    /// Which model finds words; "none" to not look for them. `/state` lists them.
+    SetSpeechModel { id: String },
     DeleteOverlay { id: u64 },
     Select { item: Selected },
     SetTool { tool: Tool },
@@ -181,6 +191,8 @@ pub struct Simulated {
     /// How many such clips, each in its own row; left out = one.
     pub overlay_clips: Option<usize>,
     pub overlay_fps: Option<f64>,
+    /// Add a sound in which these words are "said", half a second apart.
+    pub words: Vec<String>,
     /// Timeline position; left out = live.
     pub pos: Option<usize>,
     pub playing: bool,
@@ -189,6 +201,10 @@ pub struct Simulated {
     pub selected: Selected,
     pub tool: Tool,
     pub ui: Option<UiState>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Action {
@@ -230,11 +246,14 @@ pub const EXAMPLES: &str = r#"[
 {"type":"delete_guide","id":5},
 {"type":"show_overlays","on":true},
 {"type":"import_overlay","source":"/path/to/video.mp4","start":1.5,"duration":10},
+{"type":"import_overlay","source":"/path/to/voice.m4a","words":true},
 {"type":"put_overlay","overlay":{"id":6,"center":[0.9,0.5],"scale":[0.5,0.5],"rotation":15,"opacity":0.4,"start":4,"timing":{"mode":"real_time","speed":1.0}}},
 {"type":"move_overlay","id":6,"start":12,"row":1},
 {"type":"trim_overlay","id":6,"start":3,"end":20},
 {"type":"cut_overlay","id":6,"at":10},
 {"type":"cut_overlay"},
+{"type":"find_words","id":6},
+{"type":"set_speech_model","id":"none"},
 {"type":"delete_overlay","id":6},
 {"type":"select","item":{"guide":5}},
 {"type":"set_tool","tool":"pen"},

@@ -7,6 +7,7 @@ mod extract;
 mod files;
 mod pictures;
 mod probe;
+mod sound;
 mod process;
 mod tools;
 
@@ -89,7 +90,19 @@ pub fn extract_frames(
 /// Downloads a video by URL (YouTube or anything yt-dlp supports) into `out_dir`, at most 720p,
 /// video only. Returns the file. Accepts only http(s) URLs.
 pub fn download(url: &str, out_dir: &Path, progress: &Progress) -> Result<PathBuf> {
-    download::download(url, out_dir, progress)
+    download::download(url, out_dir, false, progress)
+}
+
+/// [`download`], but only the sound.
+pub fn download_sound(url: &str, out_dir: &Path, progress: &Progress) -> Result<PathBuf> {
+    download::download(url, out_dir, true, progress)
+}
+
+/// Writes the sound of a recording or video as a mono 16-bit WAV file at `rate` samples a second.
+pub fn extract_sound(
+    source: &Path, out: &Path, rate: u32, trim: Trim, progress: &Progress,
+) -> Result<()> {
+    sound::extract_sound(source, out, rate, trim, progress)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

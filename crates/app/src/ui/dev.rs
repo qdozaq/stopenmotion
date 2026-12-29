@@ -103,6 +103,10 @@ fn simulate(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     if ui.button("24 frames and a reference clip").clicked() {
         open(Simulated { frames: 24, overlay_frames: 48, pos: Some(6), camera: camera.clone(), ui: keep.clone(), ..Default::default() });
     }
+    if ui.button("24 frames and a voice").clicked() {
+        let words = "This is what a voice looks like".split(' ').map(str::to_owned).collect();
+        open(Simulated { frames: 24, words, pos: Some(6), camera: camera.clone(), ui: keep.clone(), ..Default::default() });
+    }
     if ui.button("24 frames that flicker").clicked() {
         open(Simulated { frames: 24, flicker: 0.2, camera: camera.clone(), ui: keep.clone(), ..Default::default() });
     }

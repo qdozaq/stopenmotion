@@ -304,6 +304,7 @@ pub fn sanitize_overlay(o: &mut Overlay) {
     o.count = o.count.min(10_000_000);
     let or = |v: f32, or: f32| if v.is_finite() { v } else { or };
     o.opacity = or(o.opacity, 0.5).clamp(0.0, 1.0);
+    o.volume = or(o.volume, 1.0).clamp(0.0, 1.0);
     o.rotation = or(o.rotation, 0.0) % 360.0;
     o.scale = crate::pt::pt(or(o.scale.x, 1.0).clamp(0.02, 50.0), or(o.scale.y, 1.0).clamp(0.02, 50.0));
     o.center = crate::pt::pt(or(o.center.x, 0.5).clamp(-20.0, 20.0), or(o.center.y, 0.5).clamp(-20.0, 20.0));
