@@ -56,7 +56,7 @@ Space takes a picture. The line under the picture always says where you are, and
 - **The app watches the set.** It says so in that line when the camera has moved or the light has changed since your last picture. Settings turns this off.
 - **Big view (Z)** shows only the picture, and in huge type where you are, to read from across the room. A click tells you that a picture was taken, two low notes that it was not.
 - **Timer:** takes a picture every few seconds by itself, when your hands are full.
-- **On twos:** "Each is up" in the side panel holds every new picture for 2, 3 or 4 frames.
+- **On twos:** "Hold new" in the side panel holds every new picture for 2, 3 or 4 frames.
 - **Grid (D)** and **Shape:** thirds to place things by, and the part of the picture that will be in the film: 16:9, 9:16, square and others. You can change the shape at any time; your pictures stay whole.
 - **Motion paths (B):** click to add points, drag to bend. Each mark is where the object should be in one picture, and the curve decides how it speeds up and slows down. The mark for the current frame is highlighted.
 
@@ -73,8 +73,8 @@ Space takes a picture. The line under the picture always says where you are, and
 
 ### Sound and text
 
-- **Sound:** music, a voice or a noise. It shows as a waveform in the timeline, plays along, and goes into the film. In a voice the app can mark where each word starts, so that you can animate a mouth to it; it listens on your own computer. Settings lets you choose what listens. If Handy or Hugging Face's tools already have it, that copy is used; otherwise it is downloaded once, if you say so.
-- **Text:** a title before the film, credits after it, or words over the pictures, in any language. "Make subtitles" on a voice writes what is said over the pictures as it is said.
+- **Sound:** music, a voice or a noise, or record your own voice while the film plays (macOS asks once for the microphone). It shows as a waveform in the timeline, plays along, and goes into the film. In a voice the app can mark where each word starts, so that you can animate a mouth to it; it listens on your own computer. Settings lets you choose what listens. If Handy or Hugging Face's tools already have it, that copy is used; otherwise it is downloaded once, if you say so.
+- **Titles and words:** a title before the film or a scene, credits after it, or words over the pictures, in any language. "Put the words on the pictures" on a voice makes subtitles.
 - **References:** videos, pictures or YouTube links laid over the picture to animate after. They are never in the film. Drag to move, corners to scale, the knob to turn. Hold Alt to scale x and y separately.
 - All of these are clips in the timeline. Drag a clip to move it, its ends to show more or less, and press C to cut it.
 
@@ -83,7 +83,7 @@ Space takes a picture. The line under the picture always says where you are, and
 - **Films** at the top left shows all of them. They save themselves as you work, in `~/Movies/stopenmotion`. A film is a folder with `project.json`, `frames/` and `overlays/`. Deleted pictures stay on disk in `frames/`, so nothing you photographed is ever erased by the app.
 - **Export (X)** makes an MP4, a GIF, a MOV for editing, or single pictures. It never replaces a file. When it is ready you can watch it or send it with AirDrop, Mail or Messages.
 - Drop files on the window: pictures become frames, videos become references, sounds become sounds.
-- Settings makes text and buttons larger.
+- Settings makes text and buttons larger, and starts the **simple view**: the picture and four large buttons, for small children or visitors at a table.
 
 ## Test it, or let an agent drive it
 

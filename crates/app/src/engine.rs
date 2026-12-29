@@ -2,6 +2,7 @@
 //! [`Action`]s. Lives on one thread; slow work goes to workers that report back in [`Engine::tick`].
 
 mod filming;
+pub mod recording;
 mod watching;
 
 use filming::{Eye, Picture, Place, Saved, Shot, start_saver};
@@ -247,6 +248,9 @@ pub struct Engine {
     stepped: Option<usize>,
     sound_problem: Option<String>,
     playback: Option<Playback>,
+    /// While the microphone is recorded.
+    take: Option<recording::Take>,
+    silent: bool,
     /// Whether the picture before is shown instead.
     flipped: bool,
     undo: Vec<Edit>,
@@ -317,6 +321,8 @@ impl Engine {
             stepped: None,
             sound_problem: None,
             playback: None,
+            take: None,
+            silent,
             flipped: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -490,6 +496,11 @@ impl Engine {
             "playing": self.playing(),
             "flipped": self.flipped_to(),
             "retaking": self.retaking(),
+            "recording": self.recording().map(|r| match r {
+                recording::Listening::Opening => json!("opening"),
+                recording::Listening::Running { seconds, level } => json!({ "seconds": seconds, "level": level }),
+                recording::Listening::Failed(why) => json!({ "failed": why }),
+            }),
             "noticed": self.watch_state(),
             "timer": self.timer_at.map(|at| at.saturating_duration_since(Instant::now()).as_secs_f64()),
             "plays": self.project.play_span().map(|(a, b)| [a, b]),
@@ -752,7 +763,7 @@ impl Engine {
                     0 | 1 => "Picture deleted".to_owned(),
                     n => format!("{n} pictures deleted"),
                 };
-                self.deed = Some(Deed { at: Instant::now(), text: "Deleted".into(), more: text.to_lowercase() });
+                self.deed = Some(Deed { at: Instant::now(), text: text.clone(), more: String::new() });
                 self.offer_undo("frames deleted", text);
                 self.picked = None;
                 self.pos = self.project.pos_of(match was {
@@ -856,6 +867,8 @@ impl Engine {
             }
 
             Action::AddCard { at, mut words, frames } => {
+                // At the live slot it is the title of what is filmed next, which goes after it.
+                let next = at == Some(self.project.live_at) && self.slot() == Slot::Live && at != Some(0);
                 words.sanitize();
                 let color = *words.card.get_or_insert([18, 18, 20]);
                 let file = self.card_file(color)?;
@@ -863,6 +876,9 @@ impl Engine {
                 let frames = frames.unwrap_or((self.project.fps * 2.0).round() as usize);
                 let before_all = at == Some(0) && self.project.frames.is_empty();
                 let first = self.project.add_card(at.unwrap_or(self.project.frames.len()), words, &file, frames);
+                if next {
+                    self.project.live_at = first + frames;
+                }
                 if before_all {
                     // It is the title of what is still to be filmed.
                     self.project.live_at = self.project.frames.len();
@@ -993,6 +1009,8 @@ impl Engine {
                 });
                 return self.import_overlay(source, sound, words, Trim { start, duration }, at);
             }
+            Action::StartRecording => return self.start_recording(),
+            Action::StopRecording { keep } => return self.stop_recording(keep),
             Action::FindWords { id } => {
                 let clip = self.project.overlay(id).filter(|o| o.is_sound());
                 let dir = clip.ok_or("There is no such sound")?.dir.clone();
@@ -1213,8 +1231,12 @@ impl Engine {
             Action::Rename { name } => return self.rename(name),
             Action::Undo => return self.step_history(true),
             Action::Redo => return self.step_history(false),
-            Action::Export { format, out, range, size, angle, sound, times } => {
-                return self.export(format, out, range, size, angle, sound, times);
+            Action::Export { format, out, range, size, angle, sound, shape, times } => {
+                let own = self.project.shape;
+                self.project.shape = shape.or(own);
+                let result = self.export(format, out, range, size, angle, sound, times);
+                self.project.shape = own;
+                return result;
             }
 
             Action::SetCaptureKey { key } => {
@@ -1387,6 +1409,7 @@ impl Engine {
         }
         self.watch_cameras();
         self.watch_eyes();
+        self.follow_recording();
         self.run_timer();
         self.recall_look();
         self.watch_set();
@@ -1754,7 +1777,8 @@ impl Engine {
     fn play_sound(&mut self) {
         let fps = self.project.fps;
         let stepped = self.stepped.take();
-        let span = self.playing_span();
+        // The film is silent while one speaks to it, or the microphone would hear that too.
+        let span = self.playing_span().filter(|_| self.take.is_none());
         let mix = self.playback.as_ref().zip(span).and_then(|(p, (first, last))| {
             let clips = self.heard();
             (!clips.is_empty()).then(|| Mix {
@@ -2105,6 +2129,10 @@ impl Engine {
     /// Finishes with the current project, so that nothing of it is lost.
     fn leave_project(&mut self) -> Outcome {
         self.halt();
+        if self.take.is_some() {
+            // It is more likely to be missed than unwanted.
+            let _ = self.stop_recording(true);
+        }
         while let Ok(message) = self.rx.try_recv() {
             self.receive(message);
         }

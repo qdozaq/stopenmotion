@@ -43,6 +43,8 @@ In a second round these eight came back, and four more joined them:
 | [Sam, 31](research/round-2/sam.md), Seattle, Deaf | to animate a voice he cannot hear | the timer only clicked; Delete removed a subtitle |
 | [Thandiwe, 27](research/round-2/thandiwe.md), Johannesburg, museum | a new family every ten minutes | visitors could reach everything |
 
+In the third round came [Kofi with his cousin Ama, 6](research/round-3/kofi-and-ama.md), [Oyelaran, 63](research/round-3/oyelaran.md) with a wooden theatre and three scenes, [Mirela, 38](research/round-3/mirela.md) with a client on the phone, [Hana, 24](research/round-3/hana.md) with a paper loop, and a [design critic](research/round-3/design-critic.md).
+
 Also read: [what other apps do](research/other-apps.md) and [how animators really work](research/how-animators-work.md).
 
 ## Decisions
@@ -61,11 +63,17 @@ Also read: [what other apps do](research/other-apps.md) and [how animators reall
 - **A picture never leaves the film before its replacement is there.** The first version of "Take again" broke rule 2, and testers found it within minutes.
 - **The simple view is a different door, not a different app.** Same film, same files, four buttons. Hiding things one by one would have made the normal view worse for everyone.
 - **The button names what the key does.** Where Delete could mean two things, the label changes with it.
+- **A picture is what you take; a frame is a unit of time.** Using "frame" for both made five pictures claim to be seven.
+- **Not everything the critic asked for.** The four speed buttons stay, although a menu would be tidier: a nine-year-old and a 74-year-old changed the speed with them at first sight. The phone code still needs a click, because showing it opens the app to the network. The side panel does not float over the picture: nothing may cover what one is lining up.
+- **One key, Delete, means the last picture, the picture shown, or what is selected,** and the button beside it names which. The critic wanted it to mean one thing only; but whoever has just clicked a sound expects it to go.
 - **Blinking is slow and starts by hand.** Fast flicker can hurt people. (Ingrid's idea.)
 
 ## Ideas kept for later
 
+- A crop that moves during a shot, for an upright film of something that walks (Mirela, Amina, Ji-woo). The most wanted of these.
+- Several shapes and formats from one export (Mirela, Ji-woo).
+- A route card: one printed page with scenes, pictures, seconds and the words to say (Oyelaran).
+- Onion skin that colours only what moved, not the whole picture (Hana).
 - A cover picture for a film that is not in the film, such as a family holding up a number (Thandiwe). A film ticket: a small picture, name and number to copy into an exercise book (Wanjiru).
 - Name a film by holding the puppet up to the camera (Kofi).
-- Several shapes from one export (Ji-woo).
 - The interface in other languages (Luana, Marguerite).

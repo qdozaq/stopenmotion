@@ -179,6 +179,10 @@ pub enum Action {
         #[serde(default)]
         at: Option<usize>,
     },
+    /// Records the microphone while the film plays from the playhead on, or from the start.
+    StartRecording,
+    /// Ends that, and puts the recording in the timeline or throws it away.
+    StopRecording { keep: bool },
     /// Looks for the words in a sound (again), with the model in the settings.
     FindWords { id: u64 },
     /// Which model finds words; "none" to not look for them. `/state` lists them.
@@ -226,6 +230,9 @@ pub enum Action {
         /// In a video, put in the sounds as they are heard when it plays.
         #[serde(default)]
         sound: bool,
+        /// Another shape than the film has, for this file only.
+        #[serde(default)]
+        shape: Option<[u32; 2]>,
         /// Go through it this many times, for a short film that is to loop.
         #[serde(default = "once")]
         times: usize,
@@ -425,6 +432,8 @@ pub const EXAMPLES: &str = r#"[
 {"type":"cut_overlay","id":6,"at":10},
 {"type":"cut_overlay"},
 {"type":"find_words","id":6},
+{"type":"start_recording"},
+{"type":"stop_recording","keep":true},
 {"type":"set_speech_model","id":"none"},
 {"type":"delete_overlay","id":6},
 {"type":"select","item":{"guide":5}},

@@ -129,7 +129,7 @@ impl Canvas {
             }
         }
         paint_shape(&picture, view.rect, engine);
-        if engine.project.show_grid && !engine.playing() {
+        if engine.project.show_grid && !engine.playing() && !empty {
             paint_grid(&picture, film_rect(view.rect, engine));
         }
 

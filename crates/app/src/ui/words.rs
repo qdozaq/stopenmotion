@@ -8,6 +8,7 @@ use crate::images::Images;
 use eframe::egui::{
     self, Button, Color32, Id, Painter, Rect, Sense, Slider, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
+use eframe::egui::containers::menu::MenuButton;
 use egui_phosphor::regular as icon;
 use stopenmotion_core::words::{Font, Place};
 use stopenmotion_core::{Overlay, Slot, Words};
@@ -69,6 +70,16 @@ fn focus_next() -> Id {
     Id::unique("focus the words")
 }
 
+/// Where a title in the middle would go: before the picture that is shown, or the next one taken.
+fn here_for_title(engine: &Engine) -> Option<usize> {
+    let project = &engine.project;
+    let at = match engine.slot() {
+        Slot::Frame(i) => project.held(i).0,
+        _ => project.live_at,
+    };
+    (at > 0).then_some(at)
+}
+
 /// Asks the timeline to show the whole film, as a title takes much of the room.
 pub fn fit_wanted() -> Id {
     Id::unique("fit the timeline")
@@ -102,12 +113,16 @@ pub fn title(ctx: &egui::Context, engine: &Engine, out: &mut Actions) {
 
 pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
-    section(ui, "Text", |ui| {
-        let add = ui.menu_button(egui::RichText::new(icon::PLUS).size(17.0), |ui| {
+    section(ui, "Titles and words", |ui| {
+        let plus = Button::new(egui::RichText::new(icon::PLUS).size(17.0)).fill(Color32::TRANSPARENT).min_size(vec2(30.0, 28.0));
+        let (add, _) = MenuButton::from_button(plus).ui(ui, |ui| {
             let mut added = true;
             let title = first_title(engine);
             if ui.button("Title before the film").clicked() {
                 out.push(Action::AddCard { at: Some(0), words: title, frames: None });
+            } else if let Some(at) = here_for_title(engine).filter(|_| ui.button("Title here, for the next scene").clicked()) {
+                let words = Words { text: "Next scene".into(), ..title };
+                out.push(Action::AddCard { at: Some(at), words, frames: None });
             } else if ui.button("Credits after the film").clicked() {
                 let words = Words { text: "The end".into(), ..title };
                 out.push(Action::AddCard { at: None, words, frames: None });
@@ -126,7 +141,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
                 ui.close();
             }
         });
-        add.response.on_hover_text("Add a title or other words").accessible_name("Add text");
+        add.on_hover_text("Add a title or other words").accessible_name("Add text");
     });
     let here = match engine.slot() {
         Slot::Frame(i) => Some(project.held(i).0),
@@ -164,7 +179,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     }
     any |= over_pictures(ui, engine, out);
     if !any {
-        ui.weak("Add a title, credits, or words over the pictures. They are part of the film.");
+        ui.weak("Add a title, credits, or words over the pictures.");
     }
 }
 
@@ -178,7 +193,7 @@ fn over_pictures(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         return false;
     }
     ui.add_space(2.0);
-    ui.weak("Over the pictures");
+    ui.weak("Words over the pictures");
     for clip in &clips {
         let Some(words) = &clip.words else { continue };
         let chosen = engine.selected == Selected::Overlay(clip.id);

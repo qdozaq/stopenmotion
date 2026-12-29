@@ -9,6 +9,7 @@ pub const PANEL: Color32 = Color32::from_rgb(28, 28, 30);
 pub const SUNKEN: Color32 = Color32::from_rgb(20, 20, 21);
 pub const RAISED: Color32 = Color32::from_rgb(46, 46, 49);
 pub const HOVER: Color32 = Color32::from_rgb(60, 60, 64);
+pub const CHOSEN: Color32 = Color32::from_rgb(92, 64, 16);
 pub const LINE: Color32 = Color32::from_rgb(52, 52, 55);
 pub const TEXT: Color32 = Color32::from_rgb(222, 222, 224);
 pub const WEAK: Color32 = Color32::from_rgb(174, 174, 180);

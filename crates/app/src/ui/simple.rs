@@ -21,6 +21,8 @@ pub struct Simple {
     pressed: Option<Instant>,
     /// Since when the button to leave is held.
     leaving: Option<f64>,
+    /// When it was only tapped, to show how it is done.
+    tapped: Option<f64>,
 }
 
 impl Simple {
@@ -63,7 +65,11 @@ impl Simple {
         Panel::bottom("simple").frame(line).exact_size(HEIGHT).resizable(false).show(ui, |ui| {
             let line = vec2(ui.available_width(), 46.0);
             ui.allocate_ui_with_layout(line, Layout::left_to_right(Align::Center), |ui| {
-                headline(ui, engine, 1.7, out);
+                if engine.project.picture_count() == 0 && engine.deed.is_none() {
+                    ui.label(RichText::new("Press the red button").size(34.0).strong());
+                } else {
+                    headline(ui, engine, 1.7, out);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.leave(ui, engine, out);
                     ui.label(RichText::new(super::words::in_order(engine.project.shown_name())).size(26.0).strong());
@@ -105,7 +111,16 @@ impl Simple {
         let r = r.on_hover_text("For grown-ups: hold this for two seconds to get everything else back");
         let now = ui.input(|i| i.time);
         if !r.is_pointer_button_down_on() {
-            self.leaving = None;
+            if self.leaving.take().is_some() || r.clicked() {
+                self.tapped = Some(now);
+            }
+            if let Some(gone) = self.tapped.map(|at| now - at).filter(|gone| *gone < 5.0) {
+                // The bar fills by itself, as it does when the lock is held.
+                let part = (gone / HOLD).fract() as f32;
+                ui.add(ProgressBar::new(part).desired_width(90.0).desired_height(8.0).fill(ACCENT));
+                ui.label(RichText::new(format!("{}  Keep it pressed", icon::HAND_POINTING)).size(20.0));
+                ui.ctx().request_repaint();
+            }
         } else {
             let since = *self.leaving.get_or_insert(now);
             ui.add(ProgressBar::new(((now - since) / HOLD) as f32).desired_width(90.0).desired_height(8.0).fill(ACCENT));

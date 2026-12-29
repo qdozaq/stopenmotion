@@ -102,7 +102,7 @@ impl Angles {
         };
         let line = picture.left_bottom() + vec2(5.0, 12.0);
         painter.circle_filled(line, 3.5, dot);
-        let title = format!("{}  {}", number + 1, shorten(name, 18));
+        let title = shorten(name, 20);
         let color = if shown { ACCENT } else { TEXT };
         painter.text(line + vec2(9.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(12.5), color);
         let camera = shorten(engine.camera_name_of(angle), 25);

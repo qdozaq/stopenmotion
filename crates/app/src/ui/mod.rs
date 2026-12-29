@@ -261,15 +261,6 @@ impl App {
                 out.push(Action::Redo);
             }
             ui.separator();
-            for (tool, symbol, name) in [
-                (Tool::Select, icon::CURSOR, "Select and move (V)"),
-                (Tool::Pen, icon::BEZIER_CURVE, "Draw a motion path (B)"),
-            ] {
-                if icon_button(ui, symbol, name, engine.tool == tool, true).clicked() {
-                    out.push(Action::SetTool { tool });
-                }
-            }
-            ui.separator();
             camera_menu(ui, engine, out);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -292,18 +283,9 @@ impl App {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Settings)));
                 }
                 ui.separator();
-                let roomy = ui.available_width() > 330.0;
                 let export = Button::new(format!("{}  Export", icon::EXPORT));
                 if ui.add_enabled(!engine.project.frames.is_empty(), export).accessible_name("Export").clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Export)));
-                }
-                if ui
-                    .button(if roomy { format!("{}  Import pictures", icon::IMAGES) } else { icon::IMAGES.to_owned() })
-                    .accessible_name("Import pictures")
-                    .on_hover_text("Add image files as if you had taken them here")
-                    .clicked()
-                {
-                    self.dialogs.pick_pictures(self.headless, false, out);
                 }
             });
         });
@@ -468,6 +450,15 @@ impl App {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
         for (key, repeat, modifiers) in pressed {
+            if self.engine.recording().is_some() {
+                // Only its end matters now.
+                if !repeat && (key == capture || matches!(key, Key::Enter | Key::P)) {
+                    out.push(Action::StopRecording { keep: true });
+                } else if !repeat && key == Key::Escape {
+                    out.push(Action::StopRecording { keep: false });
+                }
+                continue;
+            }
             // Enter may take pictures, but first it finishes the path that is being drawn.
             if key == capture && !modifiers.command && !(self.canvas.drawing() && key == Key::Enter) {
                 // Holding the key down must not fill the project with pictures.
@@ -577,8 +568,15 @@ impl App {
             Key::T if !repeat => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
             Key::M if !repeat => {
                 if let Some(i) = frame {
-                    let pinned = project.frames[project.held(i).0].pin.is_some();
-                    out.push(Action::Pin { frame: Some(i), note: (!pinned).then(String::new) });
+                    let first = project.held(i).0;
+                    let pinned = project.frames[first].pin.is_some();
+                    if engine.playing() {
+                        // What is said about it can be typed at once, while the film goes on.
+                        self.now.note = Some((project.frames[first].id, true));
+                    }
+                    if !engine.playing() || !pinned {
+                        out.push(Action::Pin { frame: Some(i), note: (!pinned).then(String::new) });
+                    }
                 }
             }
             Key::N if !repeat => out.push(Action::NextPin),
@@ -633,6 +631,8 @@ impl App {
                 out.push(Action::SelectFrames { range: None });
                 out.push(Action::Select { item: Selected::None });
             }
+            // What flies past is not what one means.
+            Key::Delete | Key::Backspace if engine.playing() => out.push(Action::Stop),
             Key::Delete | Key::Backspace if !repeat => out.extend(delete_near(engine)),
             _ => {}
         }

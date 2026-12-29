@@ -4,6 +4,7 @@
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK};
 use super::{Actions, delete_near};
 use crate::action::{Action, Selected};
+use crate::engine::recording::Listening;
 use crate::engine::{Deed, Engine, count};
 use eframe::egui::{self, Align, Button, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use egui_phosphor::regular as icon;
@@ -26,6 +27,9 @@ pub struct Now {
     pub flip: bool,
     /// Seconds typed for the timer.
     every: Option<f64>,
+    /// The first frame of the pinned picture whose note is typed while the film plays, and whether
+    /// that is still to begin.
+    pub note: Option<(u64, bool)>,
 }
 
 impl Now {
@@ -40,7 +44,11 @@ impl Now {
             _ => Look::Stacked,
         };
         ui.horizontal_centered(|ui| {
+            if let Some(recording) = engine.recording() {
+                return record(ui, engine, recording, out);
+            }
             headline(ui, engine, 1.0, out);
+            self.note(ui, engine, out);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = if look == Look::Stacked { 3.0 } else { 6.0 };
                 let bar = Bar { look };
@@ -112,7 +120,76 @@ impl Now {
     }
 }
 
+/// While one speaks to the film.
+fn record(ui: &mut Ui, engine: &Engine, recording: Listening, out: &mut Actions) {
+    ui.ctx().request_repaint_after(Duration::from_millis(40));
+    let (seconds, level) = match recording {
+        Listening::Opening => {
+            ui.label(RichText::new("Opening the microphone…").size(21.0));
+            (None, 0.0)
+        }
+        Listening::Failed(why) => {
+            ui.label(RichText::new(icon::WARNING).size(18.0).color(ACCENT));
+            ui.add(egui::Label::new(RichText::new(why).size(15.0).color(ACCENT)).wrap());
+            (None, 0.0)
+        }
+        Listening::Running { seconds, level } => (Some(seconds), level),
+    };
+    if let Some(seconds) = seconds {
+        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 5.5, LIVE);
+        ui.label(RichText::new(format!("Recording  {seconds:.1} s")).size(21.0).strong());
+        ui.add(egui::ProgressBar::new(level).desired_width(150.0).desired_height(10.0).fill(ACCENT)).on_hover_text("How loud you are");
+        if !engine.playing() && engine.project.frames.len() > 1 {
+            ui.label(RichText::new("the film is over, go on or stop").size(15.0).color(WEAK));
+        }
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let throw = Button::new(RichText::new(format!("{}  Throw away", icon::TRASH)).size(13.5)).min_size(vec2(36.0, 30.0));
+        if ui.add(throw.shortcut_text("Esc")).accessible_name("Throw away").clicked() {
+            out.push(Action::StopRecording { keep: false });
+        }
+        let keep = Button::new(RichText::new(format!("{}  Stop and keep", icon::STOP)).size(13.5).color(theme::ON_ACCENT)).fill(ACCENT);
+        if ui.add_enabled(seconds.is_some(), keep.min_size(vec2(36.0, 30.0)).shortcut_text("Space")).accessible_name("Stop and keep").clicked() {
+            out.push(Action::StopRecording { keep: true });
+        }
+    });
+}
+
 impl Now {
+    /// What is noted about the pinned picture, next to where one is: at the left, so that no button
+    /// moves. While the film plays, about the one that was just pinned.
+    fn note(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+        let project = &engine.project;
+        let at = match (self.note, engine.playing(), engine.slot()) {
+            (Some((id, _)), true, _) => project.frames.iter().position(|f| f.id == id),
+            (_, false, Slot::Frame(i)) => {
+                self.note = None;
+                Some(project.held(i).0)
+            }
+            _ => None,
+        };
+        let Some((i, note)) = at.and_then(|i| Some((i, project.frames[i].pin.as_ref()?))) else { return };
+        let mut text = note.clone();
+        ui.label(RichText::new(icon::PUSH_PIN).size(16.0).color(ACCENT));
+        let width = (ui.available_width() * 0.35).clamp(70.0, 230.0);
+        let field = TextEdit::singleline(&mut text)
+            .hint_text(if engine.playing() { "Type what is wrong, then Enter" } else { "What about it?" })
+            .char_limit(200)
+            .background_color(theme::SUNKEN)
+            .desired_width(width);
+        let r = ui.add(field).on_hover_text(note.as_str()).accessible_name("Note");
+        if let Some((id, true)) = self.note {
+            self.note = Some((id, false));
+            r.request_focus();
+        } else if r.lost_focus() {
+            self.note = None;
+        }
+        if r.changed() {
+            out.push(Action::Pin { frame: Some(i), note: Some(text) });
+        }
+    }
+
     /// Takes pictures by itself: for hands that are full, and for flowers that open.
     fn timer(&mut self, ui: &mut Ui, bar: &Bar, engine: &Engine, out: &mut Actions) {
         let text = match bar.look {
@@ -153,7 +230,12 @@ fn big(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
                     out.push(Action::SetTimer { seconds: None });
                 }
             }
-            let button = Button::new(RichText::new(format!("{}  Leave", icon::ARROWS_IN)).size(15.0)).shortcut_text("Z");
+            let large = |text: String| Button::new(RichText::new(text).size(15.0)).min_size(vec2(0.0, 34.0));
+            let (symbol, name) = if engine.playing() { (icon::STOP, "Stop") } else { (icon::PLAY, "Watch the film") };
+            if ui.add_enabled(!engine.project.frames.is_empty(), large(format!("{symbol}  {name}")).shortcut_text("P")).accessible_name(name).clicked() {
+                out.push(if engine.playing() { Action::Stop } else { Action::Watch });
+            }
+            let button = large(format!("{}  Leave", icon::ARROWS_IN)).shortcut_text("Z");
             if ui.add(button).on_hover_text("Back to everything else").accessible_name("Leave the big view").clicked() {
                 out.push(Action::Ui { ui: crate::action::UiState { big: false, ..engine.ui.clone() } });
             }
@@ -195,7 +277,7 @@ fn said(engine: &Engine) -> Option<(String, String)> {
 /// `scale` is 1 for the ordinary line.
 pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
     let project = &engine.project;
-    let (slot, n) = (engine.slot(), project.frames.len());
+    let slot = engine.slot();
     let deed = deed(engine);
     let (mut dot, mut warning) = (None, false);
     let (text, more) = match slot {
@@ -218,25 +300,22 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
         }
         Slot::Live if engine.retaking() => {
             dot = Some(LIVE);
-            let frame = engine.retaken().unwrap_or(project.live_at) + 1;
-            (format!("Frame {frame} again"), "the old one shows through, to line it up".to_owned())
+            let number = project.pictures_before(engine.retaken().unwrap_or(project.live_at) + 1);
+            (format!("Picture {number} again"), "the old one shows through, to line it up".to_owned())
         }
         Slot::Live => {
-            let next = project.live_at + 1;
             dot = engine.live_frame().is_some().then_some(LIVE);
-            let more = if project.live_at < n {
-                match project.live_at {
+            // Credits come after everything, so what is before them is the end.
+            let more = if project.frames[project.live_at..].iter().any(|f| f.words.is_none()) {
+                match project.pictures_before(project.live_at) {
                     0 => "the next picture goes first".to_owned(),
-                    at => format!("the next picture goes between {at} and {next}"),
+                    before => format!("the next picture goes after picture {before}"),
                 }
             } else {
                 match project.picture_count() {
                     0 if engine.live_frame().is_none() => String::new(),
                     0 => format!("press {} to take the first picture", engine.settings.capture_key),
-                    n_pictures => {
-                        let pictures = count(n_pictures, "picture", "pictures");
-                        format!("{pictures} so far, {:.1} seconds", n as f64 / project.fps)
-                    }
+                    taken => format!("{} so far", count(taken, "picture", "pictures")),
                 }
             };
             if let Some(noticed) = engine.noticed() {
@@ -249,16 +328,15 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
         Slot::Frame(i) => {
             let (first, last) = project.held(i);
             let held = if last > first { format!(", held for {} frames", last - first + 1) } else { String::new() };
-            let number = project.pictures_before(first + 1);
-            let what = match &project.frames[i].words {
-                Some(_) => ", a title".to_owned(),
-                // Where the two numbers are the same, one is enough.
-                None if number == i + 1 && project.picture_count() == n => String::new(),
-                None => format!(", picture {number}"),
-            };
-            (format!("Frame {}", i + 1), format!("of {n}{what}{held}"))
+            match &project.frames[i].words {
+                Some(_) => ("Title".to_owned(), format!("frames {} to {}", first + 1, last + 1)),
+                None => {
+                    let number = project.pictures_before(first + 1);
+                    (format!("Picture {number}"), format!("of {}{held}", project.picture_count()))
+                }
+            }
         }
-        Slot::Empty(time) => (format!("Frame {}", time + 1), "no picture yet".to_owned()),
+        Slot::Empty(_) => ("No picture yet".to_owned(), String::new()),
     };
     if let Some(color) = dot {
         let side = 12.0 * scale.min(3.0);
@@ -266,17 +344,19 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
         ui.painter().circle_filled(rect.center(), side * 0.46, color);
     }
     let size = 21.0 * scale;
-    // The number of a frame can be typed, to go there.
+    // The number of a picture can be typed, to go there.
     match slot {
-        Slot::Frame(i) if !engine.flipped() && !engine.playing() && scale == 1.0 => {
-            ui.label(RichText::new("Frame").size(size).color(TEXT).strong());
-            let mut number = i + 1;
+        Slot::Frame(i) if deed.is_none() && !engine.flipped() && !engine.playing() && scale == 1.0 && project.frames[i].words.is_none() => {
+            ui.label(RichText::new("Picture").size(size).color(TEXT).strong());
+            let mut number = project.pictures_before(project.held(i).0 + 1);
+            let n = project.picture_count();
             ui.scope(|ui| {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(size));
                 let field = egui::DragValue::new(&mut number).range(1..=n).speed(0.1).update_while_editing(false);
-                let tip = "Click and type a number to go to that frame";
-                if ui.add(field).on_hover_text(tip).accessible_name("Frame number").changed() {
-                    out.push(Action::GotoFrame { frame: number.clamp(1, n) - 1 });
+                let tip = "Click and type a number to go to that picture";
+                if ui.add(field).on_hover_text(tip).accessible_name("Picture number").changed() {
+                    let begins = |i: &usize| project.pictures_before(*i + 1) == number.clamp(1, n) && project.frames[*i].words.is_none();
+                    out.extend((0..project.frames.len()).find(begins).map(|frame| Action::GotoFrame { frame }));
                 }
             });
         }
@@ -284,7 +364,8 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             ui.label(RichText::new(text).size(size).color(TEXT).strong());
         }
     }
-    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none()) {
+    let on_title = matches!(slot, Slot::Frame(i) if project.frames[i].words.is_some());
+    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none() && !on_title) {
         ui.add_space(4.0);
         ui.label(RichText::new(icon::CHAT_CIRCLE_DOTS).size(size * 0.8).color(ACCENT)).on_hover_text("What is said now, and next");
         ui.label(RichText::new(now).size(size).color(ACCENT).strong());
@@ -316,7 +397,11 @@ fn frame(ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, out: &mut Actions) {
         if ui.add(small(icon::PLUS)).on_hover_text("Hold this picture one frame longer (+)").accessible_name("Hold longer").clicked() {
             wanted += 1;
         }
-        ui.add_sized([18.0, 30.0], egui::Label::new(RichText::new(frames.to_string()).size(15.0))).on_hover_text(tip);
+        ui.scope(|ui| {
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(15.0));
+            let field = egui::DragValue::new(&mut wanted).range(1..=stopenmotion_core::holds::MAX_HOLD).speed(0.1).update_while_editing(false);
+            ui.add_sized([30.0, 28.0], field).on_hover_text(tip).accessible_name("Hold for");
+        });
         if ui
             .add_enabled(frames > 1, small(icon::MINUS))
             .on_hover_text("Hold this picture one frame less (−)")
@@ -409,19 +494,6 @@ impl Bar {
         if self.button(ui, icon::PUSH_PIN, name, "M", tip, true) {
             let note = if frame.pin.is_some() { None } else { Some(String::new()) };
             out.push(Action::Pin { frame: Some(i), note });
-        }
-        if let Some(note) = &frame.pin
-            && !engine.playing()
-        {
-            let mut text = note.clone();
-            let field = TextEdit::singleline(&mut text)
-                .hint_text("What about it?")
-                .char_limit(200)
-                .background_color(theme::SUNKEN)
-                .desired_width(if self.look == Look::Full { 150.0 } else { 80.0 });
-            if ui.add(field).on_hover_text(note.as_str()).accessible_name("Note").changed() {
-                out.push(Action::Pin { frame: Some(i), note: Some(text) });
-            }
         }
     }
 }

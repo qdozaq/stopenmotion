@@ -1,7 +1,7 @@
 //! The dialog that explains how to connect each kind of camera.
 
-use super::dialogs::button_row;
-use super::theme::{ACCENT, LIVE, WEAK, primary_button};
+use super::dialogs::done;
+use super::theme::{ACCENT, LIVE, WEAK};
 use super::{Actions, camera_line};
 use crate::action::Action;
 use crate::engine::Engine;
@@ -57,7 +57,7 @@ impl Connect {
                 Page::Other => other(ui, engine, out),
             }
         });
-        button_row(ui, |ui| primary_button(ui, "Done", true).clicked())
+        done(ui)
     }
 
     fn phone(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
@@ -189,8 +189,18 @@ impl Connect {
 
 fn dslr(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     ui.label("See through the lens here, and take full-size photos that go straight into the film.");
-    if let Some(missing) = dslr_missing() {
-        ui.colored_label(LIVE, missing);
+    if dslr_missing().is_some() {
+        ui.add_space(6.0);
+        ui.label("It needs the free program libgphoto2, once. Open the program Terminal, paste this line and press Return:");
+        let command = "brew install libgphoto2";
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(command).monospace().size(14.0));
+            if ui.button(format!("{}  Copy", icon::COPY)).accessible_name("Copy the command").clicked() {
+                ui.ctx().copy_text(command.to_owned());
+            }
+        });
+        ui.weak("If Terminal does not know brew, install Homebrew from brew.sh first. Then come back here; what to do with the camera is shown next.");
+        return;
     }
     ui.add_space(4.0);
     for step in [

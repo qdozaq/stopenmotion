@@ -380,6 +380,9 @@ impl Engine {
     /// Takes a picture with every camera that is on. If one of them is not ready nothing is taken:
     /// once the scene has moved on, a missing angle cannot be made up for.
     pub(super) fn capture(&mut self) -> Outcome {
+        if self.recording().is_some() {
+            return Err("Stop the recording first".into());
+        }
         let mut parts = BTreeMap::new();
         for angle in self.project.angle_ids() {
             let problem = match self.camera_status_of(angle) {
@@ -559,7 +562,7 @@ impl Engine {
             at
         };
         self.deed = Some(match old {
-            Some(_) => Deed { at: Instant::now(), text: "Replaced".into(), more: format!("frame {} has the new picture", at + 1) },
+            Some(_) => Deed { at: Instant::now(), text: format!("Picture {} replaced", self.project.pictures_before(at + 1)), more: String::new() },
             None => Deed {
                 at: Instant::now(),
                 text: "Taken".into(),
@@ -581,8 +584,8 @@ impl Engine {
         for (angle, why) in failed {
             let name = self.project.angle_name(angle);
             let text = format!(
-                "Frame {} has no new picture from {name}. {why} Before you move anything, right-click the frame and take it again.",
-                at + 1,
+                "Picture {} has no new one from {name}. {why} Before you move anything, go to it and press T to take it again.",
+                self.project.pictures_before(at + 1),
             );
             self.notify(Level::Error, "camera", "angle missing", text, None);
         }

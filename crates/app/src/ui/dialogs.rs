@@ -50,13 +50,15 @@ struct Export {
     angle: Option<u64>,
     sound: bool,
     times: usize,
+    /// If another than the film has.
+    shape: Option<[u32; 2]>,
     /// Whether the settings that few people need are open.
     more: bool,
 }
 
 impl Default for Export {
     fn default() -> Self {
-        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], size: None, gif_size: None, film: (0, String::new()), angle: None, sound: true, times: 1, more: false }
+        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], size: None, gif_size: None, film: (0, String::new()), angle: None, sound: true, times: 1, shape: None, more: false }
     }
 }
 
@@ -92,8 +94,8 @@ impl Default for Reference {
 impl Reference {
     /// Behind the last picture is seldom where the first sound belongs.
     fn new(engine: &Engine) -> Reference {
-        let first = !engine.project.overlays.iter().any(|o| o.is_sound());
-        Reference { from_first: first && engine.slot() == Slot::Live, ..Default::default() }
+        let first = !engine.project.overlays.iter().any(|o| !o.is_text());
+        Reference { from_first: first, ..Default::default() }
     }
 
     fn add(&mut self, paths: Vec<PathBuf>) {
@@ -118,6 +120,10 @@ impl Export {
     /// Where an angle goes, which is part of the name where there are several.
     fn out(&self, project: &Project, angle: u64) -> PathBuf {
         let mut name = self.name.clone();
+        if let Some([w, h]) = self.shape {
+            // Several shapes of one film are told apart by their names.
+            name += &format!(" {w}x{h}");
+        }
         if !project.angles.is_empty() {
             name += &format!(" - {}", project.angle_name(angle));
             // Angles can have the same name.
@@ -191,7 +197,7 @@ impl Dialogs {
                     Dialog::Settings => {
                         // Taller than the smallest window.
                         let most = ctx.content_rect().height() - 130.0;
-                        let area = egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]);
+                        let area = egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
                         area.show(ui, |ui| self.settings(ui, engine, out));
                         done(ui)
                     }
@@ -234,17 +240,19 @@ impl Dialogs {
         let film = (engine.epoch, engine.project.shown_name().to_owned());
         if e.film != film {
             e.name = film.1.clone();
-            (e.film, e.size, e.gif_size) = (film, None, None);
+            (e.film, e.size, e.gif_size, e.times, e.shape) = (film, None, None, 1, None);
         }
         // Always the whole film: a range is easily set by accident, and easily forgotten.
         e.range = [1, engine.project.frames.len().max(1)];
-        e.times = 1;
     }
 
     /// Returns true to close.
     fn export(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
         let e = &mut self.export;
-        let project = &engine.project;
+        // The film as it will be in this file.
+        let mut project = engine.project.clone();
+        project.shape = e.shape.or(project.shape);
+        let project = &project;
         let n = project.frames.len();
         e.range = e.range.map(|at| at.clamp(1, n.max(1)));
         // It may have been removed since.
@@ -279,12 +287,11 @@ impl Dialogs {
                 ui.end_row();
             }
 
-            let mut shape = project.shape;
             ui.label("Shape");
-            shape_box(ui, &mut shape, 270.0);
-            if shape != project.shape {
-                out.push(Action::SetShape { shape, at: project.shape_at });
-            }
+            // For this file: the film keeps its own.
+            let mut shape = e.shape.or(project.shape);
+            shape_box(ui, &mut shape, 270.0, project.shape.is_none());
+            e.shape = shape.filter(|_| shape != engine.project.shape);
             ui.end_row();
 
             ui.label("Size");
@@ -307,7 +314,7 @@ impl Dialogs {
             }
 
             ui.label("Name");
-            let shown = egui::TextEdit::singleline(&mut e.name).desired_width(262.0).show(ui);
+            let shown = egui::TextEdit::singleline(&mut e.name).desired_width(270.0).show(ui);
             let field = shown.response.response.accessible_name("File name");
             if field.gained_focus() {
                 select_all(ui, shown.state, field.id, &e.name);
@@ -362,13 +369,6 @@ impl Dialogs {
                 });
                 ui.end_row();
             }
-
-            ui.label("Brightness");
-            let mut on = engine.project.even_brightness;
-            if ui.checkbox(&mut on, "Even out").changed() {
-                out.push(Action::SetEvenBrightness { on });
-            }
-            ui.end_row();
         });
 
         let [a, b] = e.range;
@@ -418,7 +418,7 @@ impl Dialogs {
             for (angle, path) in angles.into_iter().zip(paths) {
                 let size = (size > 0).then(|| sized(project, angle, size));
                 let range = Some([a - 1, b - 1]);
-                out.push(Action::Export { format: e.format, out: path, range, size, angle: Some(angle), sound: e.sound, times: e.times });
+                out.push(Action::Export { format: e.format, out: path, range, size, angle: Some(angle), sound: e.sound, shape: e.shape, times: e.times });
             }
         }
         go.is_some()
@@ -475,7 +475,7 @@ impl Dialogs {
         let sources = r.sources();
         let still = |source: &String| files::is_image(Path::new(source)) || Path::new(source).is_dir();
         let sound = |source: &String| files::is_sound(Path::new(source)) && !is_link(source);
-        let any_video = sources.is_empty() || !sources.iter().all(|s| still(s) || sound(s));
+        let any_video = !sources.is_empty() && !sources.iter().all(|s| still(s) || sound(s));
         if any_video {
             ui.horizontal(|ui| {
                 ui.label("Start at");
@@ -518,9 +518,13 @@ impl Dialogs {
         } else {
             let here = engine.project.time_of(engine.slot());
             ui.horizontal(|ui| {
-                ui.label("Starts");
+                ui.label("Begins");
                 ui.radio_value(&mut r.from_first, true, "with the film");
-                ui.radio_value(&mut r.from_first, false, format!("here, at frame {}", here + 1));
+                let there = match engine.slot() {
+                    Slot::Live => "at the next picture".to_owned(),
+                    _ => format!("where you are, at frame {}", here + 1),
+                };
+                ui.radio_value(&mut r.from_first, false, there);
             });
         }
         let ready = missing.is_none() && !sources.is_empty();
@@ -564,6 +568,12 @@ impl Dialogs {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Keys), ..engine.ui.clone() } });
         }
         ui.add_space(8.0);
+        ui.strong("Simple view");
+        ui.weak("Only the picture and four large buttons, for small children or for visitors at a table. Nothing can be broken there. To get out, hold the lock for two seconds.");
+        if ui.button(format!("{}  Start the simple view", icon::BABY)).accessible_name("Start the simple view").clicked() {
+            out.push(Action::Ui { ui: UiState { simple: true, big: false, dialog: None, ..engine.ui.clone() } });
+        }
+        ui.add_space(8.0);
         ui.strong("Size of text and buttons");
         ui.horizontal(|ui| {
             for (scale, name) in [(1.0, "Normal"), (1.2, "Large"), (1.4, "Larger"), (1.7, "Largest")] {
@@ -600,12 +610,6 @@ impl Dialogs {
                 out.push(Action::SetStart { like_this: false });
             }
         });
-        ui.add_space(8.0);
-        ui.strong("Simple view");
-        ui.weak("Only the picture and four large buttons, for small children or for visitors at a table. Nothing can be broken there. To get out, hold the lock for two seconds.");
-        if ui.button(format!("{}  Start the simple view", icon::BABY)).accessible_name("Start the simple view").clicked() {
-            out.push(Action::Ui { ui: UiState { simple: true, big: false, dialog: None, ..engine.ui.clone() } });
-        }
         ui.add_space(8.0);
         let mut tools = engine.ui.dev_tools;
         if ui.checkbox(&mut tools, "Developer tools").on_hover_text("The event log, the state, and made-up films for testing").changed() {
@@ -733,7 +737,12 @@ fn select_all(ui: &Ui, mut state: egui::text_edit::TextEditState, id: Id, text: 
 
 /// Whether Enter was pressed and nothing else has a use for it.
 fn enter(ui: &Ui) -> bool {
-    let busy = ui.memory(|m| m.focused().is_some()) || eframe::egui::Popup::is_any_open(ui.ctx());
+    // Also not when it has only just ended the typing of a number.
+    let last = Id::unique("focused before");
+    let focused = ui.memory(|m| m.focused().is_some());
+    let before = ui.data(|d| d.get_temp::<bool>(last).unwrap_or(false));
+    ui.data_mut(|d| d.insert_temp(last, focused));
+    let busy = focused || before || eframe::egui::Popup::is_any_open(ui.ctx());
     !busy && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
@@ -748,7 +757,8 @@ fn buttons(ui: &mut Ui, go: &str, enabled: bool) -> Option<bool> {
 
 /// The only button of a dialog that just shows something. True to close it.
 pub fn done(ui: &mut Ui) -> bool {
-    button_row(ui, |ui| primary_button(ui, "Done", true).clicked() || enter(ui))
+    // Grey: leaving is not doing something.
+    button_row(ui, |ui| ui.add(egui::Button::new("Close").min_size(vec2(84.0, 28.0))).clicked() || enter(ui))
 }
 
 pub fn button_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -772,13 +782,14 @@ const SHAPES: [([u32; 2], &str); 6] = [
 ];
 
 /// Chooses the shape of the film.
-pub fn shape_box(ui: &mut Ui, shape: &mut Option<[u32; 2]>, width: f32) {
+/// `whole`: offer all of the picture, too.
+pub fn shape_box(ui: &mut Ui, shape: &mut Option<[u32; 2]>, width: f32, whole: bool) {
     let name = |shape: Option<[u32; 2]>| match shape {
         None => "All of the picture".to_owned(),
         Some(s) => SHAPES.iter().find(|(known, _)| *known == s).map_or(format!("{}:{}", s[0], s[1]), |(_, n)| (*n).to_owned()),
     };
     egui::ComboBox::from_id_salt("shape").width(width).selected_text(name(*shape)).show_ui(ui, |ui| {
-        for option in std::iter::once(None).chain(SHAPES.map(|(s, _)| Some(s))) {
+        for option in whole.then_some(None).into_iter().chain(SHAPES.map(|(s, _)| Some(s))) {
             ui.selectable_value(shape, option, name(option));
         }
     }).response.accessible_name("Shape").on_hover_text(

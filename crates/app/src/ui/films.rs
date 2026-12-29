@@ -73,7 +73,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions
         });
     });
     let close = button_row(ui, |ui| {
-        let close = primary_button(ui, "Close", true).clicked();
+        let close = ui.add(Button::new("Close").min_size(vec2(84.0, 28.0))).clicked();
         if ui.button("Open another folder…").on_hover_text("For a film that is kept somewhere else").clicked() {
             wish = Some(Wish::Browse);
         }

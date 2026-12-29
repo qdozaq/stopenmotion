@@ -19,6 +19,7 @@ const LABEL: f32 = 78.0;
 
 pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        pins(ui, engine, out);
         // Room for the scroll bar.
         ui.set_width(ui.available_width() - 10.0);
         // What was just chosen, in the picture or the timeline, is brought into sight below.
@@ -42,37 +43,62 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     });
 }
 
+/// The pictures to come back to, with what was said about them.
+fn pins(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let project = &engine.project;
+    let pinned: Vec<usize> = (0..project.frames.len()).filter(|i| project.frames[*i].pin.is_some()).collect();
+    if pinned.is_empty() {
+        return;
+    }
+    section(ui, "Pins", |_| {});
+    for i in pinned {
+        let note = project.frames[i].pin.as_deref().unwrap_or_default();
+        ui.push_id(project.frames[i].id, |ui| {
+            let size = vec2(ui.available_width() - 10.0, 26.0);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, icon::CHECK, "Done, take this pin away", false, true).clicked() {
+                    out.push(Action::Pin { frame: Some(i), note: None });
+                }
+                let seconds = i as f64 / project.fps;
+                let what = if note.is_empty() { "–" } else { note };
+                let text = format!("{seconds:.1} s   Picture {}   {what}", project.pictures_before(i + 1));
+                let width = ui.available_width() - 4.0;
+                if left_button(ui, &text, width).on_hover_text(what).clicked() {
+                    out.push(Action::GotoFrame { frame: i });
+                }
+            });
+        });
+    }
+    ui.separator();
+}
+
 /// How the pictures come out in the film.
 fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let project = &engine.project;
     section(ui, "Picture", |_| {});
     let (mut shape, mut at) = (project.shape, project.shape_at);
-    let tip = "For how many frames each new picture is up. 2 is called filming on twos: at 24 frames a \
+    let tip = "For how many frames each new picture is held. 2 is called filming on twos: at 24 frames a \
                second you then take 12 pictures. You can change it for single pictures later.";
-    tipped_row(ui, "Each is up", tip, |ui, tip| {
+    tipped_row(ui, "Hold new", tip, |ui, tip| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for frames in 1..=4 {
             let button = egui::Button::selectable(project.per_picture == frames, frames.to_string()).min_size(vec2(26.0, 24.0));
             let name = format!("Each picture for {}", count(frames, "frame", "frames"));
             if ui.add(button).on_hover_text(tip).accessible_name(name).clicked() {
-                ui.data_mut(|d| d.insert_temp(Id::unique("each changed"), true));
                 out.push(Action::SetPerPicture { frames });
             }
         }
-        ui.weak(if project.per_picture == 1 { "frame" } else { "frames" });
+        // Always in its place, so that nothing below it moves.
+        let differ = (0..project.frames.len())
+            .any(|i| project.frames[i].words.is_none() && project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
+        let all = "Holds every picture that is there for as long. Longer holds are lost, but you can undo it.";
+        let button = egui::Button::new("All").small();
+        if ui.add_enabled(differ, button).on_hover_text(all).accessible_name("Hold all pictures as long").clicked() {
+            out.push(Action::HoldAll { frames: project.per_picture });
+        }
     });
-    // It is about new pictures. Those that are there may be meant too.
-    let differ = (0..project.frames.len())
-        .any(|i| project.frames[i].words.is_none() && project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
-    if differ && project.per_picture != 1 || differ && ui.data(|d| d.get_temp(Id::unique("each changed")).unwrap_or(false)) {
-        ui.horizontal(|ui| {
-            ui.weak("For new pictures.");
-            if ui.button("Change all").on_hover_text("Keeps every picture up for as long. Longer holds are lost, but you can undo it.").clicked() {
-                out.push(Action::HoldAll { frames: project.per_picture });
-            }
-        });
-    }
-    row(ui, "Shape", |ui| shape_box(ui, &mut shape, 158.0));
+    row(ui, "Shape", |ui| shape_box(ui, &mut shape, 158.0, true));
     if shape.is_some() {
         let tip = "Which part of the picture the film shows. You can also drag it in the picture.";
         tipped_row(ui, "Part shown", tip, |ui, tip| {
@@ -97,9 +123,14 @@ fn sounds(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         if icon_button(ui, icon::PLUS, "Add a sound", false, true).clicked() {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::AddSound), ..engine.ui.clone() } });
         }
+        let tip = "Record your voice. The film plays, from the picture you are at or from the start, so that you can speak to it.";
+        let record = icon_button(ui, icon::MICROPHONE, "Record", engine.recording().is_some(), engine.recording().is_none());
+        if record.on_hover_text(tip).clicked() {
+            out.push(Action::StartRecording);
+        }
     });
     if !clip_list(ui, engine, true, out) {
-        ui.weak("Add music or a voice. You see each word in the timeline, and it goes into the film.");
+        ui.weak("Add music or a voice, or record one. It goes into the film.");
     }
 }
 
@@ -141,6 +172,8 @@ fn eye(ui: &mut Ui, on: bool, what: &str) -> bool {
     icon_button(ui, symbol, &format!("{verb} {what}"), false, true).clicked()
 }
 
+const ONION: &str = "Faint copies of your last pictures, to see how far to move. They are not in your film.";
+
 fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let mut o = engine.project.onion;
     section(ui, "Onion skin", |ui| {
@@ -148,11 +181,14 @@ fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             o.enabled = !o.enabled;
         }
     });
-    ui.weak("Faint copies of your last pictures, to see how far to move. They are not in your film.");
+    // Until one has seen what it is.
+    if engine.project.picture_count() < 6 {
+        ui.weak(ONION);
+    }
     let more = Id::unique("more onion");
     let mut open = ui.data(|d| d.get_temp(more).unwrap_or(false));
     ui.add_enabled_ui(o.enabled, |ui| {
-        let tip = "How many earlier pictures to show through the live view, up to 10. 0 shows none.";
+        let tip = &format!("{ONION}\n\nHow many earlier pictures to show, up to 10. 0 shows none.");
         tipped_row(ui, "Pictures", tip, |ui, tip| {
             ui.add(Slider::new(&mut o.before, 0..=10)).on_hover_text(tip).accessible_name("Pictures before");
         });
@@ -223,7 +259,7 @@ fn brightness(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let text = match (engine.project.even_brightness, engine.measuring(), engine.slot()) {
             (false, ..) | (true, 0, Slot::Live | Slot::Empty(_)) => return,
             (true, 0, Slot::Frame(i)) => match ((engine.frame_gain(i) - 1.0) * 100.0).round() as i32 {
-                0 => "0%".to_owned(),
+                0 => "as it was taken".to_owned(),
                 percent => format!("{percent:+}%"),
             },
             (true, n, _) => format!("{n} to measure"),
@@ -254,7 +290,7 @@ fn guides(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let chosen = engine.selected == Selected::Guide(guide.id);
         let mut edited = guide.clone();
         ui.push_id(guide.id, |ui| {
-            item(ui, chosen, &guide.name, eye, &mut edited.visible, &mut edited.locked, |clicked, delete| {
+            item(ui, chosen, &mut edited.name, eye, &mut edited.visible, &mut edited.locked, |clicked, delete| {
                 if clicked {
                     out.push(Action::Select { item: toggled(chosen, Selected::Guide(guide.id)) });
                 }
@@ -276,58 +312,77 @@ fn toggled(chosen: bool, item: Selected) -> Selected {
     if chosen { Selected::None } else { item }
 }
 
-/// One line in a list of paths or references.
+/// One line in a list of paths, sounds or references. The name of the chosen one can be typed there.
 #[allow(clippy::too_many_arguments)]
 fn item(
-    ui: &mut Ui, chosen: bool, name: &str, toggle: fn(&mut Ui, bool, &str) -> bool, visible: &mut bool,
+    ui: &mut Ui, chosen: bool, name: &mut String, toggle: fn(&mut Ui, bool, &str) -> bool, visible: &mut bool,
     locked: &mut bool, mut act: impl FnMut(bool, bool),
 ) {
-    ui.horizontal(|ui| {
+    let shown = name.clone();
+    // Kept flush right, so that the icons of all sections stand below each other.
+    let size = vec2(ui.available_width(), 26.0);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        let button = egui::Button::selectable(chosen, name).truncate().min_size(vec2(142.0, 26.0));
-        let r = ui.add_sized([142.0, 26.0], button);
-        if chosen && ui.data(|d| d.get_temp(Id::unique("just chosen")).unwrap_or(false)) {
-            // With room for its settings.
-            let room = r.rect.with_max_y(r.rect.bottom() + 200.0);
-            ui.scroll_to_rect_animation(room, None, egui::style::ScrollAnimation::none());
-        }
-        let clicked = r.clicked();
-        if toggle(ui, *visible, name) {
-            *visible = !*visible;
-        }
+        let delete = icon_button(ui, icon::TRASH, &format!("Delete {shown}"), false, true).clicked();
         let (symbol, verb) = if *locked { (icon::LOCK_SIMPLE, "Unlock") } else { (icon::LOCK_SIMPLE_OPEN, "Lock") };
-        if icon_button(ui, symbol, &format!("{verb} {name}"), *locked, true).clicked() {
+        if icon_button(ui, symbol, &format!("{verb} {shown}"), *locked, true).clicked() {
             *locked = !*locked;
         }
-        let delete = icon_button(ui, icon::TRASH, &format!("Delete {name}"), false, true).clicked();
-        act(clicked, delete);
+        if toggle(ui, *visible, &shown) {
+            *visible = !*visible;
+        }
+        let width = ui.available_width() - 4.0;
+        if chosen {
+            let r = name_field(ui, name, width);
+            if ui.data(|d| d.get_temp(Id::unique("just chosen")).unwrap_or(false)) {
+                // With room for its settings.
+                let room = r.rect.with_max_y(r.rect.bottom() + 200.0);
+                ui.scroll_to_rect_animation(room, None, egui::style::ScrollAnimation::none());
+            }
+            act(false, delete);
+        } else {
+            let r = left_button(ui, &shown, width);
+            act(r.clicked(), delete);
+        }
     });
 }
 
-fn name_field(ui: &mut Ui, name: &mut String) {
-    row(ui, "Name", |ui| {
-        // Typed into a copy, because on the way to a new name it may be empty for a moment.
-        let id = ui.scope_id().with("name");
-        let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.clone());
-        let field = egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY).char_limit(60);
-        let r = ui.add(field).accessible_name("Name");
-        if r.changed() && !text.trim().is_empty() {
-            *name = text.trim().to_owned();
+/// A name in a list, at the left as all text in the panel.
+fn left_button(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, 6.0, theme::RAISED);
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(super::words::in_order(text), font, theme::TEXT);
+    let at = pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(at, galley, theme::TEXT);
+    r
+}
+
+fn name_field(ui: &mut Ui, name: &mut String, width: f32) -> egui::Response {
+    // Typed into a copy, because on the way to a new name it may be empty for a moment.
+    let id = ui.scope_id().with("name");
+    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.clone());
+    let field = egui::TextEdit::singleline(&mut text).desired_width(width - 10.0).char_limit(60).background_color(theme::CHOSEN);
+    let r = ui.add(field).accessible_name("Name");
+    if r.changed() && !text.trim().is_empty() {
+        *name = text.trim().to_owned();
+    }
+    // Asked first: it needs the lock that `data_mut` holds.
+    let focused = r.has_focus();
+    ui.data_mut(|d| {
+        if focused {
+            d.insert_temp(id, text);
+        } else {
+            d.remove::<String>(id);
         }
-        // Asked first: it needs the lock that `data_mut` holds.
-        let focused = r.has_focus();
-        ui.data_mut(|d| {
-            if focused {
-                d.insert_temp(id, text);
-            } else {
-                d.remove::<String>(id);
-            }
-        });
     });
+    r
 }
 
 fn guide_fields(ui: &mut Ui, engine: &Engine, g: &mut Guide) {
-    name_field(ui, &mut g.name);
     let tip = "How many frames the movement takes: one mark for each, both ends included. More \
                marks make it slower. The time next to it is at the current speed.";
     tipped_row(ui, "Marks", tip, |ui, tip| {
@@ -453,7 +508,7 @@ fn clip_list(ui: &mut Ui, engine: &Engine, sounds: bool, out: &mut Actions) -> b
         let mut edited = overlay.clone();
         ui.push_id(overlay.id, |ui| {
             let toggle = if overlay.is_sound() { speaker } else { eye };
-            item(ui, chosen, &overlay.name, toggle, &mut edited.visible, &mut edited.locked, |clicked, delete| {
+            item(ui, chosen, &mut edited.name, toggle, &mut edited.visible, &mut edited.locked, |clicked, delete| {
                 if clicked {
                     out.push(Action::Select { item: toggled(chosen, Selected::Overlay(overlay.id)) });
                 }
@@ -474,7 +529,6 @@ fn clip_list(ui: &mut Ui, engine: &Engine, sounds: bool, out: &mut Actions) -> b
 
 fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
     let fps = engine.project.fps;
-    name_field(ui, &mut o.name);
     if o.is_sound() {
         sound_fields(ui, engine, o, out);
     } else {
@@ -680,9 +734,9 @@ fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions
     let known = engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty());
     if known
         && ui
-            .button(format!("{}  Make subtitles", icon::SUBTITLES))
-            .on_hover_text("Puts what is said over the pictures, as it is said. You can change every line, also into another language.")
-            .accessible_name("Make subtitles")
+            .button(format!("{}  Put the words on the pictures", icon::SUBTITLES))
+            .on_hover_text("Subtitles: what is said, over the pictures, as it is said. You can change every line, also into another language.")
+            .accessible_name("Put the words on the pictures")
             .clicked()
     {
         out.push(Action::AddSubtitles { id: o.id });

@@ -2,6 +2,38 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, sixth round: say it once, in one place
+
+Four new test users, a design critic and a second code review.
+
+### New
+
+- **Record your voice** (the microphone next to "Sound"). The film plays from where you are and stays silent, so that you can speak to it. The recording lands where you spoke. Space keeps it, Esc throws it away.
+- **Titles between scenes:** "Title here, for the next scene". In the timeline a title shows its text and colour, so you can tell scenes apart and drag them.
+- **Pins with notes while the film plays:** press M and type. All pins are listed at the top of the side panel, with their time; tick them off as you go.
+- **Another shape for one file:** choosing a shape in Export no longer changes the film. The file says which shape it is ("Mug 9x16.mp4").
+- "Watch the film" in the big view plays it from the start, once. Very short films play a few times.
+- In a loop, onion skin goes round: the last picture shows through the first. (Turn on "Also when you look at a picture".)
+- Type how long a picture is held.
+
+### Changed
+
+- **A picture is what you take, a frame is only a unit of time.** "Picture 3 of 12, held for 2 frames" replaces "Frame 5 of 24, picture 3".
+- "Hold" is now the only word for how long a picture is up.
+- The time shows how long the film is, not where the sound ends.
+- "Take picture" and Play stay where they are when sound is added.
+- The simple view begins with a new film, so that nobody films into a finished one. Tapping the lock shows how to open it.
+- The top bar lost four buttons that existed elsewhere. Explanations disappear once you have used something.
+- Orange buttons do something; leaving is grey.
+- The DSLR page shows the one command it needs, with a button to copy it.
+- Delete while the film plays only stops it.
+
+### Fixed
+
+- Dragging a held picture took only one of its frames along.
+- Enter after typing a number in Export started the export.
+- Fifteen smaller defects found by the code review, among them: undo after an edit made while taking a picture again, pictures imported at that moment, and sound out of step after deleting the second of two titles.
+
 ## 29 December, fifth round: safe hands
 
 Twelve test users tried the app again, eight for the second time. All eight said they would use it tomorrow; two found a way to lose a picture. That came first.

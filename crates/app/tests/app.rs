@@ -174,7 +174,7 @@ fn space_takes_distinct_pictures_that_survive_a_restart() {
 #[test]
 fn the_capture_key_can_be_changed() {
     let app = App::start();
-    app.input(json!([{ "click": "Settings" }, { "click": "Capture key" }, { "key": "F5" }, { "click": "Done" }]));
+    app.input(json!([{ "click": "Settings" }, { "click": "Capture key" }, { "key": "F5" }, { "click": "Close" }]));
     let state = app.input(json!([{ "key": "Space" }, { "key": "F5" }]));
     assert_eq!(state["settings"]["capture_key"], "F5");
     assert!(app.fail(json!({ "type": "set_capture_key", "key": "P" })).contains("already does something"));
@@ -631,7 +631,7 @@ fn a_voice_becomes_subtitles() {
     let state = app.post("/simulate", json!({ "frames": 40, "words": ["Hello", "there.", "How", "are", "you?"], "pos": 0 }));
     let id = state["project"]["overlays"][0]["id"].clone();
     app.act(json!({ "type": "select", "item": { "overlay": id } }));
-    let state = app.input(json!({ "click": "Make subtitles" }));
+    let state = app.input(json!({ "click": "Put the words on the pictures" }));
     let clips: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().filter(|o| o["kind"] == "text").collect();
     let said: Vec<_> = clips.iter().map(|o| o["words"]["text"].as_str().unwrap()).collect();
     assert_eq!(said, ["Hello there.", "How are you?"]);
@@ -932,6 +932,76 @@ fn the_simple_view_starts_clean() {
     app.until("it is over", |s| s["playing"] == false);
     assert!(began.elapsed() > Duration::from_millis(400));
     assert_eq!(app.state()["project"]["looped"], true);
+}
+
+#[test]
+fn a_voice_is_recorded_to_the_film() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 30, "project": { "fps": 20 }, "camera": "sim" }));
+    app.act(json!({ "type": "goto_frame", "frame": 10 }));
+    app.input(json!({ "click": "Record" }));
+    let state = app.until("the film plays along", |s| s["recording"]["seconds"].as_f64() > Some(0.4));
+    assert_eq!(state["playing"], true);
+    // Space ends it, and takes no picture.
+    let state = app.input(json!({ "key": "Space" }));
+    let sound = &state["project"]["overlays"][0];
+    assert_eq!((&state["recording"], frames(&state), &sound["name"], &sound["kind"]), (&Value::Null, 30, &json!("Recording 1"), &json!("sound")));
+    let (start, count) = (sound["start"].as_i64().unwrap(), sound["count"].as_i64().unwrap());
+    assert!((10..=11).contains(&start) && (35..150).contains(&count), "{start} {count}");
+    assert!(Path::new(state["dir"].as_str().unwrap()).join("overlays").join(sound["dir"].as_str().unwrap()).join("sound.wav").exists());
+    // Or it is thrown away, and quitting keeps it.
+    app.act(json!({ "type": "start_recording" }));
+    assert!(app.fail(json!({ "type": "capture" })).contains("Stop the recording"));
+    let state = app.input(json!({ "key": "Escape" }));
+    assert_eq!(state["project"]["overlays"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_held_picture_is_dragged_whole() {
+    let app = App::start();
+    let start = files(&app.post("/simulate", json!({ "frames": 4 })));
+    app.act(json!([{ "type": "hold_all", "frames": 3 }, { "type": "ui", "ui": { "timeline_zoom": 60 } }, { "type": "goto_live" }]));
+    let ui = app.get("/ui");
+    let y = ui.as_array().unwrap().iter().find(|e| e["label"] == "Frames").unwrap()["rect"][1].as_f64().unwrap() + 30.0;
+    let x = |slot: f64| 12.0 + slot * 60.0;
+    // By its middle, past the third one.
+    let state = app.input(json!({ "drag": { "from": [x(4.5), y], "to": [x(9.1), y] } }));
+    let now = files(&state);
+    let wanted: Vec<_> = [0, 2, 1, 3].iter().flat_map(|i| vec![start[*i].clone(); 3]).collect();
+    assert_eq!(now, wanted);
+}
+
+#[test]
+fn a_pin_can_be_described_while_the_film_plays() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 60, "project": { "fps": 10, "looped": true }, "pos": 20 }));
+    app.input(json!([{ "key": "P" }, { "key": "M" }, { "text": "left arm" }, { "key": "Enter" }]));
+    let state = app.state();
+    assert_eq!(state["playing"], true);
+    let pins: Vec<_> = state["project"]["frames"].as_array().unwrap().iter().filter_map(|f| f["pin"].as_str()).collect();
+    assert_eq!(pins, ["left arm"]);
+    app.input(json!({ "key": "P" }));
+    assert!(app.get("/ui").to_string().contains("left arm"), "the pins are listed");
+}
+
+#[test]
+fn another_shape_is_for_that_file_only() {
+    let app = App::start();
+    let out = tempfile::tempdir().unwrap();
+    app.post("/simulate", json!({ "frames": 3 }));
+    let film = out.path().join("tall.mp4");
+    let state = app.act(json!({ "type": "export", "format": "mp4", "out": film, "shape": [9, 16], "size": [540, 960] }));
+    assert!(ffprobe(&film).starts_with("h264,540,960"));
+    assert_eq!(state["project"].get("shape"), None);
+}
+
+#[test]
+fn a_title_for_the_next_scene_goes_where_one_is() {
+    let app = App::start();
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "click": "Add text" }, { "click": "Title here, for the next scene" }, { "text": "Two" }]));
+    let state = app.input(json!([{ "click": "Live" }, { "key": "Space" }]));
+    let film = state["project"]["frames"].as_array().unwrap();
+    assert_eq!((film.len(), &film[2]["words"]["text"], film[26].get("words")), (27, &json!("Two"), None));
 }
 
 /// Mean brightness of a square of the screenshot around a canvas point.

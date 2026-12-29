@@ -145,7 +145,7 @@ impl Timeline {
                         );
                         let cell_rect = Rect::from_min_size(whole.min, cell_rect.size());
                         if held.1 > held.0 {
-                            paint_hold(&painter, whole, cell, radius);
+                            paint_hold(&painter, whole, cell, radius, project.frames[i].words.as_ref());
                         }
                         painter.rect_filled(cell_rect, radius, Color32::BLACK);
                         if engine.frame_path(i).is_none() && cell > 20.0 {
@@ -169,9 +169,13 @@ impl Timeline {
                             painter.rect_filled(whole, radius, ACCENT.gamma_multiply(0.3));
                         }
                         if project.frames[held.0].pin.is_some() {
-                            let at = whole.left_top() + vec2(10.0, 10.0);
-                            painter.circle_filled(at, 9.0, ACCENT);
-                            painter.text(at, Align2::CENTER_CENTER, icon::PUSH_PIN, FontId::proportional(12.0), theme::ON_ACCENT);
+                            // Never wider than its picture, or one clicks on the one after.
+                            let radius = 9.0_f32.min(whole.width() / 2.0);
+                            let at = whole.left_top() + vec2(radius + 1.0, radius + 1.0);
+                            painter.circle_filled(at, radius, ACCENT);
+                            if radius > 7.0 {
+                                painter.text(at, Align2::CENTER_CENTER, icon::PUSH_PIN, FontId::proportional(12.0), theme::ON_ACCENT);
+                            }
                         }
                         if picked.is_some() {
                             painter.rect_stroke(whole, radius, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
@@ -366,7 +370,7 @@ impl Timeline {
         if let Some(Drag::Frame(id)) = self.drag {
             let from = project.frames.iter().position(|f| f.id == id);
             // Dragging one of several picked frames takes them all.
-            let block = from.map(|i| engine.picked.filter(|(a, b)| (*a..=*b).contains(&i)).unwrap_or((i, i)));
+            let block = from.map(|i| engine.picked.filter(|(a, b)| (*a..=*b).contains(&i)).unwrap_or(project.held(i)));
             let pointer = r.interact_pointer_pos().or(ui.input(|i| i.pointer.latest_pos()));
             if let (Some(p), Some((from, to))) = (pointer, block) {
                 // The gap between slots nearest the pointer.
@@ -417,7 +421,11 @@ impl Timeline {
             let many = (from, to) != (i, i) && (from, to) != (first, last);
             let (from, to) = if many { (from, to) } else { (first, last) };
             let frames = to - from + 1;
-            ui.weak(if frames > 1 { format!("Frames {} to {}", from + 1, to + 1) } else { format!("Frame {}", i + 1) });
+            ui.weak(match &project.frames[i].words {
+                _ if many => format!("Frames {} to {}", from + 1, to + 1),
+                Some(words) => super::words::in_order(words.title()),
+                None => format!("Picture {}", project.pictures_before(first + 1)),
+            });
             if !many {
                 ui.horizontal(|ui| {
                     ui.label("Hold for");
@@ -514,7 +522,21 @@ pub fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect:
 }
 
 /// The time a picture stays up after its first frame, as one piece with it.
-fn paint_hold(painter: &egui::Painter, whole: Rect, cell: f32, radius: CornerRadius) {
+fn paint_hold(
+    painter: &egui::Painter, whole: Rect, cell: f32, radius: CornerRadius, title: Option<&stopenmotion_core::Words>,
+) {
+    if let Some(words) = title {
+        // As its card, with the title large enough to tell one scene from the next.
+        let colour = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+        painter.rect_filled(whole, radius, colour(words.card.unwrap_or_default()));
+        painter.rect_stroke(whole, radius, Stroke::new(1.0, theme::HOVER), StrokeKind::Inside);
+        let room = whole.with_min_x(whole.left() + cell + 8.0).with_max_x(whole.right() - 6.0);
+        let text = super::words::in_order(words.title());
+        let galley = painter.layout_no_wrap(text, FontId::proportional(14.0), colour(words.color));
+        let at = pos2(room.left(), room.center().y - galley.size().y / 2.0);
+        painter.with_clip_rect(room.intersect(painter.clip_rect())).galley(at, galley, TEXT);
+        return;
+    }
     painter.rect_filled(whole, radius, theme::RAISED);
     let y = whole.center().y;
     let line = Stroke::new(2.0, WEAK);
@@ -562,16 +584,18 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     let wide = area.width() > 1100.0;
     // Words never go on after the film, so with nothing else there is nothing to choose.
     let choice = project.overlays.iter().any(|o| !o.is_text());
-    let more = if !choice { 0.0 } else if wide { 128.0 } else { 40.0 };
-    let middle = Rect::from_center_size(area.center(), vec2(296.0 + more, BAR));
+    // The button is in its place even when there is no choice, or Take picture would move.
+    let middle = Rect::from_center_size(area.center(), vec2(if wide { 424.0 } else { 336.0 }, BAR));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
+        if choice {
+            play_all_button(ui, project.play_all, wide, out);
+        } else {
+            ui.add_space(if wide { 128.0 } else { 40.0 });
+        }
         let loops = if project.looped { "Loop is on" } else { "Loop is off" };
         if icon_button(ui, icon::REPEAT, loops, project.looped, true).clicked() {
             out.push(Action::SetLoop { on: !project.looped });
-        }
-        if choice {
-            play_all_button(ui, project.play_all, wide, out);
         }
         if icon_button(ui, icon::CARET_LEFT, "Previous frame (←)", false, engine.pos > 0).clicked() {
             out.push(Action::Step { by: -1 });
@@ -617,17 +641,18 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         }
         ui.label(RichText::new(icon::IMAGE).size(12.0).color(WEAK));
         ui.separator();
-        let total = project.play_span().map_or(0, |(_, last)| last + 1).max(n);
+        // Of the film, whatever goes on after it.
+        let total = n;
         let seconds = |frames: usize| {
             let s = frames as f64 / project.fps;
             format!("{}:{:05.2}", (s / 60.0) as u64, s % 60.0)
         };
         let text = format!("{} / {}", seconds(project.time_of(engine.slot())), seconds(total));
-        ui.label(RichText::new(text).color(WEAK)).on_hover_text("Time at this speed");
+        ui.label(RichText::new(text).color(WEAK)).on_hover_text("Where you are, and how long the film is");
         // Or someone wonders where the rest of the film has gone.
         if let Some([a, b]) = project.range {
-            let text = RichText::new(format!("Only {} to {}  {}", a + 1, b + 1, icon::X)).color(ACCENT);
-            let tip = "Only these frames play and are exported. Click to play the whole film again.";
+            let text = RichText::new(format!("Only frames {} to {}  {}", a + 1, b + 1, icon::X)).color(ACCENT);
+            let tip = "Only these frames play. Click to play the whole film again.";
             if ui.add(egui::Button::new(text)).on_hover_text(tip).accessible_name("Play the whole film").clicked() {
                 out.push(Action::SetRange { range: None });
             }
