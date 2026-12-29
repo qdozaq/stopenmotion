@@ -16,12 +16,13 @@ use stopenmotion_speech as speech;
 use stopenmotion_core::{Easing, Guide, Onion, Overlay, Slot, Timing};
 
 const LABEL: f32 = 78.0;
+/// Of what is in the panel.
+const WIDTH: f32 = 262.0;
 
 pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        pins(ui, engine, out);
-        // Room for the scroll bar.
-        ui.set_width(ui.available_width() - 10.0);
+        // Room for the scroll bar, whether it is there or not, or all would move when it comes.
+        ui.set_width(WIDTH);
         // What was just chosen, in the picture or the timeline, is brought into sight below.
         let last = Id::unique("last chosen");
         let chosen = Some(engine.selected).filter(|s| ui.data(|d| d.get_temp::<Selected>(last)) != Some(*s));
@@ -40,6 +41,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         guides(ui, engine, out);
         ui.separator();
         overlays(ui, engine, out);
+        pins(ui, engine, out);
     });
 }
 
@@ -50,11 +52,12 @@ fn pins(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     if pinned.is_empty() {
         return;
     }
+    ui.separator();
     section(ui, "Pins", |_| {});
     for i in pinned {
         let note = project.frames[i].pin.as_deref().unwrap_or_default();
         ui.push_id(project.frames[i].id, |ui| {
-            let size = vec2(ui.available_width() - 10.0, 26.0);
+            let size = vec2(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if icon_button(ui, icon::CHECK, "Done, take this pin away", false, true).clicked() {
@@ -70,7 +73,6 @@ fn pins(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             });
         });
     }
-    ui.separator();
 }
 
 /// How the pictures come out in the film.
@@ -81,9 +83,9 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     let tip = "For how many frames each new picture is held. 2 is called filming on twos: at 24 frames a \
                second you then take 12 pictures. You can change it for single pictures later.";
     tipped_row(ui, "Hold new", tip, |ui, tip| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = 2.0;
         for frames in 1..=4 {
-            let button = egui::Button::selectable(project.per_picture == frames, frames.to_string()).min_size(vec2(26.0, 24.0));
+            let button = egui::Button::selectable(project.per_picture == frames, frames.to_string()).min_size(vec2(22.0, 24.0));
             let name = format!("Each picture for {}", count(frames, "frame", "frames"));
             if ui.add(button).on_hover_text(tip).accessible_name(name).clicked() {
                 out.push(Action::SetPerPicture { frames });
@@ -93,7 +95,8 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let differ = (0..project.frames.len())
             .any(|i| project.frames[i].words.is_none() && project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
         let all = "Holds every picture that is there for as long. Longer holds are lost, but you can undo it.";
-        let button = egui::Button::new("All").small();
+        ui.add_space(2.0);
+        let button = egui::Button::new("Change all").small();
         if ui.add_enabled(differ, button).on_hover_text(all).accessible_name("Hold all pictures as long").clicked() {
             out.push(Action::HoldAll { frames: project.per_picture });
         }
@@ -145,19 +148,28 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     brightness(ui, engine, out);
 }
 
+const RECORD: &str = "Record your voice. After a count of three the film plays, from the picture you are at or from the start, so that you can speak to it.";
+
 fn sounds(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     section(ui, "Sound", |ui| {
         if icon_button(ui, icon::PLUS, "Add a sound", false, true).clicked() {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::AddSound), ..engine.ui.clone() } });
         }
-        let tip = "Record your voice. The film plays, from the picture you are at or from the start, so that you can speak to it.";
         let record = icon_button(ui, icon::MICROPHONE, "Record", engine.recording().is_some(), engine.recording().is_none());
-        if record.on_hover_text(tip).clicked() {
+        if record.on_hover_text(RECORD).clicked() {
             out.push(Action::StartRecording);
         }
     });
     if !clip_list(ui, engine, true, out) {
-        ui.weak("Add music or a voice, or record one. It goes into the film.");
+        // In words, until one knows the icons.
+        ui.horizontal(|ui| {
+            if ui.button(format!("{}  Record my voice", icon::MICROPHONE)).accessible_name("Record my voice").on_hover_text(RECORD).clicked() {
+                out.push(Action::StartRecording);
+            }
+            if ui.button(format!("{}  Add a file", icon::MUSIC_NOTES)).accessible_name("Add a sound file").clicked() {
+                out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::AddSound), ..engine.ui.clone() } });
+            }
+        });
     }
 }
 
@@ -239,7 +251,7 @@ fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             ui.add(Slider::new(&mut o.after, 0..=10)).on_hover_text(tip).accessible_name("Pictures after");
         });
         let tip = falloff_tip(&o);
-        tipped_row(ui, "Falloff", &tip, |ui, tip| {
+        tipped_row(ui, "Older ones", &tip, |ui, tip| {
             ui.add(percent(&mut o.falloff)).on_hover_text(tip).accessible_name("Onion falloff");
         });
         let tip = "Colours the frames that show through, so you can tell earlier ones from later ones.";
@@ -375,7 +387,7 @@ fn item(
 }
 
 /// A name in a list, at the left as all text in the panel.
-fn left_button(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+pub fn left_button(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     if r.hovered() || r.has_focus() {
@@ -573,6 +585,20 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
             o.start = engine.project.time_of(engine.slot()) as i64;
         }
     });
+    // Few people need the rest.
+    let open = Id::unique("more about references");
+    let mut more = ui.data(|d| d.get_temp(open).unwrap_or(false));
+    if !o.is_sound() {
+        let arrow = if more { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+        let button = egui::Button::new(RichText::new(format!("{arrow}  More")).color(WEAK)).frame(false);
+        if ui.add(button).accessible_name("More about this reference").clicked() {
+            more = !more;
+            ui.data_mut(|d| d.insert_temp(open, more));
+        }
+        if more {
+            exact_placement(ui, engine, o);
+        }
+    }
     if o.count > 1 {
         let sound = o.is_sound();
         let timing = |ui: &mut Ui, o: &mut Overlay| {
@@ -594,7 +620,7 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
                 o.timing = Timing::PerFrame { step: 1.0 };
             }
         };
-        if !sound {
+        if !sound && more {
             row(ui, "Timing", |ui| timing(ui, o));
         }
         let tip = match o.timing {
@@ -607,7 +633,7 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
                  other one, and 0.5 shows each one twice."
             }
         };
-        tipped_row(ui, "Rate", tip, |ui, tip| match &mut o.timing {
+        let rate = |ui: &mut Ui, o: &mut Overlay| tipped_row(ui, "Rate", tip, |ui, tip| match &mut o.timing {
             Timing::RealTime { speed } => {
                 let field = DragValue::new(speed)
                     .range(0.001..=1000.0)
@@ -628,6 +654,9 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
                 ui.weak("of its frames each");
             }
         });
+        if sound || more {
+            rate(ui, o);
+        }
         let (label, tip) = if sound {
             ("Lasts", "For how many frames of your film it is heard. You can also drag its ends in the timeline.")
         } else if o.looped {
@@ -659,12 +688,14 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
                 }
             }
         });
-        row(ui, "Loop", |ui| {
-            ui.checkbox(&mut o.looped, "Start over at the end");
-        });
+        if sound || more {
+            row(ui, "Loop", |ui| {
+                ui.checkbox(&mut o.looped, "Start over at the end");
+            });
+        }
         let tip = "How many frames per second the clip was made at, read from the file. Change it only \
                    if that is wrong. Real time goes by it to work out the clip's own speed.";
-        if !sound {
+        if !sound && more {
             tipped_row(ui, "Clip fps", tip, |ui, tip| {
             ui.add(DragValue::new(&mut o.fps).range(0.1..=240.0).speed(0.1).max_decimals(3))
                 .on_hover_text(tip)
@@ -691,15 +722,29 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
 fn placement_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
     let tip = "How strongly the reference shows over the picture. At 0% you see none of it, at 100% \
                it hides the picture. It is never part of an export.";
-    tipped_row(ui, "Opacity", tip, |ui, tip| {
+    tipped_row(ui, "Strength", tip, |ui, tip| {
         ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Reference opacity");
     });
-    let tip = "Where the middle of the reference is, counted in picture heights from the top left \
-               corner: y 0.5 is halfway down. You can also drag it in the picture.";
+    ui.horizontal(|ui| {
+        ui.add_space(LABEL + 8.0);
+        if ui.button("Reset placement").on_hover_text("In the middle, as large as fits, not turned").clicked() {
+            (o.center, o.scale, o.rotation) = (pt(engine.project.aspect() / 2.0, 0.5), pt(1.0, 1.0), 0.0);
+        }
+    });
+}
+
+/// In numbers, what can also be dragged in the picture.
+fn exact_placement(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
+    let middle = engine.project.aspect() / 2.0;
+    let tip = "How far the middle of the reference is from the middle of the picture, in percent of the \
+               picture's height. You can also drag it in the picture.";
     tipped_row(ui, "Position", tip, |ui, tip| {
-        for (value, prefix, name) in [(&mut o.center.x, "x ", "Position x"), (&mut o.center.y, "y ", "Position y")] {
-            let field = DragValue::new(value).speed(0.002).max_decimals(3).prefix(prefix);
-            ui.add(field).on_hover_text(tip).accessible_name(name);
+        for (value, zero, prefix, name) in [(&mut o.center.x, middle, "x ", "Position x"), (&mut o.center.y, 0.5, "y ", "Position y")] {
+            let mut percent = (*value - zero) * 100.0;
+            let field = DragValue::new(&mut percent).speed(0.2).max_decimals(1).prefix(prefix).suffix("%");
+            if ui.add(field).on_hover_text(tip).accessible_name(name).changed() {
+                *value = zero + percent / 100.0;
+            }
         }
     });
     let tip = "Width (x) and height (y) of the reference. At 100% it just fits inside the picture. \
@@ -723,9 +768,6 @@ fn placement_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
         ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
             .on_hover_text(tip)
             .accessible_name("Rotation");
-        if ui.small_button("Reset placement").clicked() {
-            (o.center, o.scale, o.rotation) = (pt(engine.project.aspect() / 2.0, 0.5), pt(1.0, 1.0), 0.0);
-        }
     });
 }
 

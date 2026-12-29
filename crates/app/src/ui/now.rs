@@ -25,6 +25,9 @@ const TAKEN: Duration = Duration::from_millis(1500);
 pub struct Now {
     /// Whether the button that shows the picture before is held down.
     pub flip: bool,
+    /// Whether the picture before and this one take turns, and whether that is to end.
+    pub blinking: bool,
+    pub still: bool,
     /// Seconds typed for the timer.
     every: Option<f64>,
     /// The first frame of the pinned picture whose note is typed while the film plays, and whether
@@ -34,6 +37,15 @@ pub struct Now {
 
 impl Now {
     pub fn show(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+        if let Some(recording) = engine.recording() {
+            // In the big view too: a microphone that listens has to be seen.
+            ui.horizontal_centered(|ui| record(ui, engine, recording, out));
+            return;
+        }
+        if self.blinking {
+            ui.horizontal_centered(|ui| self.blinks(ui, engine));
+            return;
+        }
         if engine.ui.big {
             self.flip = false;
             return big(ui, engine, out);
@@ -44,9 +56,6 @@ impl Now {
             _ => Look::Stacked,
         };
         ui.horizontal_centered(|ui| {
-            if let Some(recording) = engine.recording() {
-                return record(ui, engine, recording, out);
-            }
             headline(ui, engine, 1.0, out);
             self.note(ui, engine, out);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -54,12 +63,12 @@ impl Now {
                 let bar = Bar { look };
                 self.flip = false;
                 if engine.playing() {
-                    bar.pin(ui, engine, out);
+                    bar.pin(ui, engine, &mut self.note, out);
                     return;
                 }
                 match engine.slot() {
                     Slot::Live => self.live(ui, &bar, engine, out),
-                    Slot::Frame(i) => frame(ui, &bar, engine, i, out),
+                    Slot::Frame(i) => frame(ui, &bar, engine, i, &mut self.note, out),
                     Slot::Empty(_) => bar.back(ui, out),
                 }
             });
@@ -88,14 +97,7 @@ impl Now {
             }
         }
         if !engine.retaking() {
-            // The name says what the key does, too.
-            let name = match engine.selected {
-                Selected::Guide(_) => "Delete path",
-                Selected::Overlay(id) if project.overlay(id).is_some_and(|o| o.is_text()) => "Delete text",
-                Selected::Overlay(id) if project.overlay(id).is_some_and(|o| o.is_sound()) => "Delete sound",
-                Selected::Overlay(_) => "Delete clip",
-                Selected::None => "Delete last",
-            };
+            let name = delete_name(engine);
             let tip = if engine.selected == Selected::None {
                 "Deletes the last picture you took. You can undo it."
             } else {
@@ -123,6 +125,13 @@ impl Now {
 /// While one speaks to the film.
 fn record(ui: &mut Ui, engine: &Engine, recording: Listening, out: &mut Actions) {
     ui.ctx().request_repaint_after(Duration::from_millis(40));
+    let opening = matches!(recording, Listening::Opening);
+    if let Some(at) = engine.speak_at() {
+        let left = at.saturating_duration_since(Instant::now()).as_secs_f64().ceil();
+        ui.label(RichText::new(format!("Speak in {left}")).size(21.0).strong());
+        ui.label(RichText::new("the film begins then").size(15.0).color(WEAK));
+        return;
+    }
     let (seconds, level) = match recording {
         Listening::Opening => {
             ui.label(RichText::new("Opening the microphone…").size(21.0));
@@ -141,40 +150,58 @@ fn record(ui: &mut Ui, engine: &Engine, recording: Listening, out: &mut Actions)
         ui.label(RichText::new(format!("Recording  {seconds:.1} s")).size(21.0).strong());
         ui.add(egui::ProgressBar::new(level).desired_width(150.0).desired_height(10.0).fill(ACCENT)).on_hover_text("How loud you are");
         if !engine.playing() && engine.project.frames.len() > 1 {
-            ui.label(RichText::new("the film is over, go on or stop").size(15.0).color(WEAK));
+            ui.add(egui::Label::new(RichText::new("the film is over").size(15.0).color(WEAK)).truncate());
         }
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let throw = Button::new(RichText::new(format!("{}  Throw away", icon::TRASH)).size(13.5)).min_size(vec2(36.0, 30.0));
-        if ui.add(throw.shortcut_text("Esc")).accessible_name("Throw away").clicked() {
+        if ui.add(throw).accessible_name("Throw away").clicked() {
             out.push(Action::StopRecording { keep: false });
         }
         let keep = Button::new(RichText::new(format!("{}  Stop and keep", icon::STOP)).size(13.5).color(theme::ON_ACCENT)).fill(ACCENT);
-        if ui.add_enabled(seconds.is_some(), keep.min_size(vec2(36.0, 30.0)).shortcut_text("Space")).accessible_name("Stop and keep").clicked() {
+        if ui.add_enabled(!opening, keep.min_size(vec2(36.0, 30.0)).shortcut_text(RichText::new("Space").color(theme::ON_ACCENT))).accessible_name("Stop and keep").clicked() {
             out.push(Action::StopRecording { keep: true });
         }
     });
 }
 
 impl Now {
+    /// A mode has to be seen, and seen how to leave.
+    fn blinks(&mut self, ui: &mut Ui, engine: &Engine) {
+        let size = if engine.ui.big { 48.0 } else { 21.0 };
+        ui.label(RichText::new("Blinking").size(size).strong());
+        ui.label(RichText::new("between the picture before and this one").size(size * 0.7).color(WEAK));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let stop = Button::new(RichText::new(format!("{}  Stop", icon::STOP)).size(13.5)).min_size(vec2(36.0, 30.0));
+            if ui.add(stop.shortcut_text("F")).accessible_name("Stop blinking").clicked() {
+                self.still = true;
+            }
+        });
+    }
+
     /// What is noted about the pinned picture, next to where one is: at the left, so that no button
     /// moves. While the film plays, about the one that was just pinned.
     fn note(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let project = &engine.project;
         let at = match (self.note, engine.playing(), engine.slot()) {
             (Some((id, _)), true, _) => project.frames.iter().position(|f| f.id == id),
-            (_, false, Slot::Frame(i)) => {
-                self.note = None;
-                Some(project.held(i).0)
-            }
+            // The film may end while one types, and that is no reason to stop.
+            (Some((id, _)), ..) => project.frames.iter().position(|f| f.id == id),
+            (None, false, Slot::Frame(i)) => Some(project.held(i).0),
             _ => None,
         };
-        let Some((i, note)) = at.and_then(|i| Some((i, project.frames[i].pin.as_ref()?))) else { return };
+        let Some((i, note)) = at.and_then(|i| Some((i, project.frames[i].pin.as_ref()?))) else {
+            // Until the pin is there, which takes a moment.
+            self.note = self.note.filter(|(_, new)| *new);
+            return;
+        };
         let mut text = note.clone();
         ui.label(RichText::new(icon::PUSH_PIN).size(16.0).color(ACCENT));
         let width = (ui.available_width() * 0.35).clamp(70.0, 230.0);
         let field = TextEdit::singleline(&mut text)
-            .hint_text(if engine.playing() { "Type what is wrong, then Enter" } else { "What about it?" })
+            // Whatever comes and goes beside it, it stays the one that is typed in.
+            .id_salt("pin note")
+            .hint_text("Type what is wrong, then Enter")
             .char_limit(200)
             .background_color(theme::SUNKEN)
             .desired_width(width);
@@ -201,6 +228,7 @@ impl Now {
             .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
         let (r, _) = menu.ui(ui, |ui| {
             ui.set_width(230.0);
+            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
             ui.strong("Timer");
             ui.weak("Takes a picture by itself again and again, so that your hands stay free. It counts down in the picture, which flashes and clicks each time.");
             let every = self.every.get_or_insert(engine.settings.timer);
@@ -209,11 +237,11 @@ impl Now {
                 let field = egui::DragValue::new(every).range(1.0..=86_400.0).speed(0.1).max_decimals(1).suffix(" seconds");
                 ui.add(field).accessible_name("Seconds between pictures");
             });
-            let start = Button::new(format!("{}  Start", icon::PLAY)).min_size(vec2(90.0, 28.0));
-            if ui.add_enabled(engine.can_capture(), start).accessible_name("Start the timer").clicked() {
+            if theme::primary_button(ui, "Start", engine.can_capture()).accessible_name("Start the timer").clicked() {
                 out.push(Action::SetTimer { seconds: Some(*every) });
                 ui.close();
             }
+            });
         });
         r.on_hover_text("Timer\nTakes a picture by itself every few seconds").accessible_name("Timer");
     }
@@ -248,7 +276,8 @@ pub fn big_color(engine: &Engine) -> egui::Color32 {
     match engine.slot() {
         Slot::Live if engine.flipped() => egui::Color32::from_rgb(28, 44, 74),
         // Green for done, and it says so in words too.
-        _ if deed(engine).is_some() => egui::Color32::from_rgb(20, 84, 48),
+        _ if deed(engine).is_some_and(|d| d.good) => egui::Color32::from_rgb(20, 84, 48),
+        _ if deed(engine).is_some() => egui::Color32::from_rgb(64, 64, 68),
         Slot::Live => egui::Color32::from_rgb(92, 22, 18),
         _ => egui::Color32::from_rgb(28, 44, 74),
     }
@@ -274,6 +303,14 @@ fn said(engine: &Engine) -> Option<(String, String)> {
     }).next()
 }
 
+/// This angle has none, but others do, and they will take a picture.
+fn no_camera(ui: &mut Ui, engine: &Engine) {
+    ui.label(RichText::new("No camera here").size(21.0).strong());
+    let name = engine.project.angle_name(engine.project.view);
+    let text = format!("pictures are taken without {name}");
+    ui.add(egui::Label::new(RichText::new(text).size(15.0).color(WEAK)).truncate());
+}
+
 /// `scale` is 1 for the ordinary line.
 pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
     let project = &engine.project;
@@ -290,7 +327,8 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
         _ if deed.is_some() => {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
             let Deed { text, more, .. } = deed.expect("it was just there");
-            (format!("{}  {text}", icon::CHECK), more.clone())
+            let done = deed.is_some_and(|d| d.good);
+            (if done { format!("{}  {text}", icon::CHECK) } else { text.clone() }, more.clone())
         }
         Slot::Live if engine.timer_at.is_some() => {
             let left = engine.timer_at.unwrap_or_else(Instant::now).saturating_duration_since(Instant::now()).as_secs_f64();
@@ -305,6 +343,9 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
         }
         Slot::Live => {
             dot = engine.live_frame().is_some().then_some(LIVE);
+            if engine.camera().is_none() && engine.can_capture() {
+                return no_camera(ui, engine);
+            }
             // Credits come after everything, so what is before them is the end.
             let more = if project.frames[project.live_at..].iter().any(|f| f.words.is_none()) {
                 match project.pictures_before(project.live_at) {
@@ -364,8 +405,10 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             ui.label(RichText::new(text).size(size).color(TEXT).strong());
         }
     }
+    // A note needs the room more.
+    let noted = matches!(slot, Slot::Frame(i) if scale == 1.0 && project.frames[project.held(i).0].pin.is_some());
     let on_title = matches!(slot, Slot::Frame(i) if project.frames[i].words.is_some());
-    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none() && !on_title) {
+    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none() && !on_title && !noted) {
         ui.add_space(4.0);
         ui.label(RichText::new(icon::CHAT_CIRCLE_DOTS).size(size * 0.8).color(ACCENT)).on_hover_text("What is said now, and next");
         ui.label(RichText::new(now).size(size).color(ACCENT).strong());
@@ -380,14 +423,15 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
     ui.add(egui::Label::new(more).truncate());
 }
 
-fn frame(ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, out: &mut Actions) {
+fn frame(
+    ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, note: &mut Option<(u64, bool)>, out: &mut Actions,
+) {
     let project = &engine.project;
     bar.back(ui, out);
-    bar.pin(ui, engine, out);
+    bar.pin(ui, engine, note, out);
     let (first, last) = project.held(i);
     let frames = last - first + 1;
-    let (a, b) = engine.picked.unwrap_or((first, last));
-    let many = (a, b) != (first, last);
+    let many = engine.picked.is_some_and(|picked| picked != (first, last));
 
     if !many {
         // From right to left.
@@ -418,9 +462,8 @@ fn frame(ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, out: &mut Actions) {
         }
         ui.add_space(4.0);
     }
-    let pictures = if many { "Delete these" } else { "Delete" };
-    if bar.button(ui, icon::TRASH, pictures, "⌫", "Deletes this picture. You can undo it.", true) {
-        out.push(Action::DeleteFrames { from: a, to: b });
+    if bar.button(ui, icon::TRASH, delete_name(engine), "⌫", "You can undo it.", true) {
+        out.extend(delete_near(engine));
     }
     if project.frames[i].words.is_some() {
         // Its words are changed in the side panel.
@@ -429,6 +472,28 @@ fn frame(ui: &mut Ui, bar: &Bar, engine: &Engine, i: usize, out: &mut Actions) {
     let tip = "The next picture you take replaces this one. You see the old one through the live view, to line things up.";
     if !many && bar.button(ui, icon::CAMERA_ROTATE, "Take again", "T", tip, true) {
         out.push(Action::RetakeFrame { frame: i });
+    }
+}
+
+/// What Delete would delete now: the button says what the key does.
+fn delete_name(engine: &Engine) -> &'static str {
+    let project = &engine.project;
+    match (engine.picked, engine.selected) {
+        (None, Selected::Guide(_)) => return "Delete path",
+        (None, Selected::Overlay(id)) => {
+            return match project.overlay(id) {
+                Some(o) if o.is_text() => "Delete words",
+                Some(o) if o.is_sound() => "Delete sound",
+                _ => "Delete reference",
+            };
+        }
+        _ => {}
+    }
+    match engine.slot() {
+        Slot::Frame(i) if engine.picked.is_some_and(|picked| picked != project.held(i)) => "Delete these",
+        Slot::Frame(i) if project.frames[i].words.is_some() => "Delete title",
+        Slot::Frame(_) => "Delete picture",
+        _ => "Delete last",
     }
 }
 
@@ -471,7 +536,12 @@ impl Bar {
             button = button.shortcut_text(key);
         }
         let hint = if key.is_empty() { tip.to_owned() } else { format!("{name} ({key})\n{tip}") };
-        ui.add_enabled(enabled, button).on_hover_text(hint).accessible_name(name)
+        let r = ui.add_enabled(enabled, button).accessible_name(name);
+        // Upwards: below is Take picture, which nothing may cover.
+        let mut above = egui::Tooltip::for_enabled(&r);
+        above.popup = above.popup.align(egui::RectAlign::TOP_END);
+        above.show(|ui| ui.label(hint));
+        r
     }
 
     fn button(&self, ui: &mut Ui, icon: &str, name: &str, key: &str, tip: &str, enabled: bool) -> bool {
@@ -486,14 +556,16 @@ impl Bar {
     }
 
     /// Marks a picture to come back to, with a few words if need be.
-    fn pin(&self, ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    fn pin(&self, ui: &mut Ui, engine: &Engine, note: &mut Option<(u64, bool)>, out: &mut Actions) {
         let Slot::Frame(i) = engine.slot() else { return };
         let frame = &engine.project.frames[engine.project.held(i).0];
         let tip = "Marks this picture to come back to later, also while the film plays. N goes to the next pin.";
-        let name = if frame.pin.is_some() { "Unpin" } else { "Pin" };
+        // The same width for both, so that nothing beside it moves.
+        let name = if frame.pin.is_some() { "Unpin" } else { "  Pin  " };
         if self.button(ui, icon::PUSH_PIN, name, "M", tip, true) {
-            let note = if frame.pin.is_some() { None } else { Some(String::new()) };
-            out.push(Action::Pin { frame: Some(i), note });
+            let pinned = frame.pin.is_some();
+            *note = (!pinned).then_some((frame.id, true));
+            out.push(Action::Pin { frame: Some(i), note: (!pinned).then(String::new) });
         }
     }
 }

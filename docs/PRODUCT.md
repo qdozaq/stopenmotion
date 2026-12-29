@@ -45,6 +45,8 @@ In a second round these eight came back, and four more joined them:
 
 In the third round came [Kofi with his cousin Ama, 6](research/round-3/kofi-and-ama.md), [Oyelaran, 63](research/round-3/oyelaran.md) with a wooden theatre and three scenes, [Mirela, 38](research/round-3/mirela.md) with a client on the phone, [Hana, 24](research/round-3/hana.md) with a paper loop, and a [design critic](research/round-3/design-critic.md).
 
+In the fourth, [Marguerite](research/round-4/marguerite.md) for the third time, [Rafael, 12, with his teacher](research/round-4/rafael-and-ms-okafor.md), and [Erik, 50](research/round-4/erik.md), who runs an animation school; and [the critic](research/round-4/design-critic.md) again.
+
 Also read: [what other apps do](research/other-apps.md) and [how animators really work](research/how-animators-work.md).
 
 ## Decisions
@@ -66,11 +68,15 @@ Also read: [what other apps do](research/other-apps.md) and [how animators reall
 - **A picture is what you take; a frame is a unit of time.** Using "frame" for both made five pictures claim to be seven.
 - **Not everything the critic asked for.** The four speed buttons stay, although a menu would be tidier: a nine-year-old and a 74-year-old changed the speed with them at first sight. The phone code still needs a click, because showing it opens the app to the network. The side panel does not float over the picture: nothing may cover what one is lining up.
 - **One key, Delete, means the last picture, the picture shown, or what is selected,** and the button beside it names which. The critic wanted it to mean one thing only; but whoever has just clicked a sound expects it to go.
+- **Titles are time put in between.** What was planned for a picture belongs to the picture, not to a number on the ruler. So a title moves the plan along, wherever it goes.
+- **Every mode shows itself and ends with Esc.** Blinking, the timer, a recording, taking again.
+- **A tin of offcuts instead of an endless undo.** (Marguerite's words.) Undo ends with the session; the pictures do not.
 - **Blinking is slow and starts by hand.** Fast flicker can hurt people. (Ingrid's idea.)
 
 ## Ideas kept for later
 
-- A crop that moves during a shot, for an upright film of something that walks (Mirela, Amina, Ji-woo). The most wanted of these.
+- A teacher draws in red on a pinned picture, and the drawing shows through while it is taken again (Erik).
+- "Pass it on": children who share a laptop take turns, each with their own colour, and the credits write themselves (Rafael).
 - Several shapes and formats from one export (Mirela, Ji-woo).
 - A route card: one printed page with scenes, pictures, seconds and the words to say (Oyelaran).
 - Onion skin that colours only what moved, not the whole picture (Hana).

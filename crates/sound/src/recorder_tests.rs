@@ -225,7 +225,8 @@ fn nothing_but_zeros_means_not_allowed() {
     let recorder = desk.record();
     desk.wait_open();
     desk.say(&vec![0.0; RATE as usize * 19 / 10]);
-    until("running", || seconds(&recorder) == 1.9);
+    // Nothing has been heard yet, so it may still be asking whether it is allowed.
+    assert_eq!(recorder.state(), Recording::Opening);
     desk.say(&vec![0.0; RATE as usize / 10]);
     until("problem", || failed(&recorder, NOT_ALLOWED));
     // Allowed at last. The time until then counts too, or it would not line up.

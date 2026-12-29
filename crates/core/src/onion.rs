@@ -71,7 +71,7 @@ impl Onion {
         if project.looped && matches!(slot, Slot::Frame(_)) {
             // In a loop the last picture is before the first one, and has to fit it.
             let n = project.frames.len();
-            let back = std::iter::successors(n.checked_sub(1), |i| project.held(*i).0.checked_sub(1)).take_while(|i| *i > here);
+            let back = std::iter::successors(n.checked_sub(1), |i| project.held(*i).0.checked_sub(1)).take_while(|i| *i >= next);
             earlier.extend(back.filter(is_picture).take((self.before as usize).saturating_sub(earlier.len())));
             let on = std::iter::successors(Some(0), |i| Some(project.held(*i).1 + 1)).take_while(|i| *i < here);
             later.extend(on.filter(is_picture).take((self.after as usize).saturating_sub(later.len())));

@@ -69,8 +69,9 @@ struct Flip {
     stop: bool,
     /// What the engine was told last.
     on: bool,
-    /// How many frames there were; a new one ends the blinking.
+    /// How many frames there were; a new one ends the blinking, and so does going elsewhere.
     shots: usize,
+    at: usize,
 }
 
 impl App {
@@ -452,10 +453,9 @@ impl App {
         for (key, repeat, modifiers) in pressed {
             if self.engine.recording().is_some() {
                 // Only its end matters now.
-                if !repeat && (key == capture || matches!(key, Key::Enter | Key::P)) {
+                // Esc keeps it, too. It can be deleted afterwards, but not said again.
+                if !repeat && (key == capture || matches!(key, Key::Enter | Key::P | Key::Escape)) {
                     out.push(Action::StopRecording { keep: true });
-                } else if !repeat && key == Key::Escape {
-                    out.push(Action::StopRecording { keep: false });
                 }
                 continue;
             }
@@ -506,10 +506,15 @@ impl App {
             }
             _ => {}
         }
+        if std::mem::take(&mut self.now.still) || self.engine.ui.dialog.is_some() || self.flip.at != self.engine.pos {
+            self.flip.blinking = None;
+        }
+        self.flip.at = self.engine.pos;
         if self.engine.playing() || !self.engine.can_flip() || self.flip.shots != self.engine.project.frames.len() {
             self.flip.blinking = None;
         }
         self.flip.shots = self.engine.project.frames.len();
+        self.now.blinking = self.flip.blinking.is_some();
         let on = down || self.flip.blinking.is_some_and(|since| (((now - since) / BLINK) as u64).is_multiple_of(2));
         if self.flip.blinking.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -563,15 +568,15 @@ impl App {
                 }
             }
             Key::W if !repeat => self.timeline.fit(),
-            Key::Y if !repeat => words::title(ctx, engine, out),
+            Key::Y if !repeat => words::add_title(ctx, engine, out),
             Key::D if !repeat => out.push(Action::ShowGrid { on: !project.show_grid }),
             Key::T if !repeat => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
             Key::M if !repeat => {
                 if let Some(i) = frame {
                     let first = project.held(i).0;
                     let pinned = project.frames[first].pin.is_some();
-                    if engine.playing() {
-                        // What is said about it can be typed at once, while the film goes on.
+                    if engine.playing() || !pinned {
+                        // What is wrong can be typed at once, also while the film goes on.
                         self.now.note = Some((project.frames[first].id, true));
                     }
                     if !engine.playing() || !pinned {
@@ -581,6 +586,7 @@ impl App {
             }
             Key::N if !repeat => out.push(Action::NextPin),
             Key::Z if !repeat => out.push(Action::Ui { ui: UiState { big: !engine.ui.big, ..engine.ui.clone() } }),
+            Key::Escape if self.flip.blinking.is_some() => self.flip.blinking = None,
             Key::Escape if engine.timer_at.is_some() => out.push(Action::SetTimer { seconds: None }),
             Key::Escape if engine.ui.big => out.push(Action::Ui { ui: UiState { big: false, ..engine.ui.clone() } }),
             Key::Escape if engine.retaking() => out.push(Action::KeepOld),
@@ -736,6 +742,9 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
     }
     if item(ui, "Import a folder of pictures…", "") {
         dialogs.pick_pictures(headless, true, out);
+    }
+    if engine.dir.exists() && item(ui, "Pictures taken out…", "") {
+        out.push(open(Dialog::TakenOut));
     }
     if ui.add_enabled_ui(!engine.project.frames.is_empty(), |ui| item(ui, "Export…", "E")).inner {
         out.push(open(Dialog::Export));

@@ -79,47 +79,98 @@ impl Words {
 
 impl Project {
     /// Puts a title card before frame `at`, for `frames` frames. `file` is a picture of its colour,
-    /// for programs that do not know about words. In front of the whole film, everything else
-    /// moves along, so that sounds and paths stay with their pictures; the camera stays where it
-    /// is among the pictures. Returns the first frame of the card.
+    /// for programs that do not know about words. What belongs to the pictures after it moves along;
+    /// the camera stays where it is among the pictures. Returns the first frame of the card.
     pub fn add_card(&mut self, at: usize, words: Words, file: &str, frames: usize) -> usize {
         let at = at.min(self.frames.len());
         let frames = frames.clamp(1, crate::holds::MAX_HOLD);
         let after = at == self.frames.len();
         let live = self.live_at;
         let pictures: Pictures = self.angle_ids().map(|a| (a, file.to_owned())).collect();
-        self.insert_shots(at, vec![pictures; frames]);
         let words = Words { id: self.new_id(), ..words };
-        for frame in &mut self.frames[at..at + frames] {
-            frame.words = Some(words.clone());
-        }
+        self.with_titles(|p| {
+            p.insert_shots(at, vec![pictures; frames]);
+            for frame in &mut p.frames[at..at + frames] {
+                frame.words = Some(words.clone());
+            }
+        });
         // Pictures go on being taken in front of the credits, not after them.
         self.live_at = if after { live } else { self.live_at };
-        if at == 0 && !after {
-            self.shift_clips(frames as i64);
-        }
         at
     }
 
-    /// Moves all that goes along with the pictures.
-    pub fn shift_clips(&mut self, by: i64) {
-        self.overlays.iter_mut().for_each(|o| o.start += by);
-        self.guides.iter_mut().for_each(|g| g.start += by);
+    /// Makes a change to titles: new ones, gone ones, moved or held differently. Titles are time put
+    /// in between the pictures, so all that was planned for a picture (a sound, a path, a reference)
+    /// stays with it. A clip that starts on a title stays with the title.
+    pub fn with_titles<R>(&mut self, change: impl FnOnce(&mut Project) -> R) -> R {
+        enum Hold {
+            /// On a title, so many frames after its start.
+            Title(u64, i64),
+            /// So many frames of pictures come before it.
+            Pictures(i64),
+        }
+        let hold = |p: &Project, start: i64| {
+            let on = usize::try_from(start).ok().and_then(|i| Some((i, p.frames.get(i)?.words.as_ref()?.id)));
+            match on {
+                Some((i, id)) => Hold::Title(id, (i - p.held(i).0) as i64),
+                None => {
+                    let upto = (start.max(0) as usize).min(p.frames.len());
+                    Hold::Pictures(start - p.frames[..upto].iter().filter(|f| f.words.is_some()).count() as i64)
+                }
+            }
+        };
+        let clips: Vec<Hold> = self.overlays.iter().map(|o| hold(self, o.start)).collect();
+        let paths: Vec<Hold> = self.guides.iter().map(|g| hold(self, g.start)).collect();
+        // For what was on a title that is gone: the pictures that came before it.
+        let before = |p: &Project, id: u64| {
+            let at = p.frames.iter().position(|f| f.words.as_ref().is_some_and(|w| w.id == id))?;
+            Some(p.frames[..at].iter().filter(|f| f.words.is_none()).count() as i64)
+        };
+        let gone: std::collections::HashMap<u64, i64> =
+            self.frames.iter().filter_map(|f| f.words.as_ref()).filter_map(|w| Some((w.id, before(self, w.id)?))).collect();
+        let result = change(self);
+        // The frame in front of which there are that many frames of pictures, after any titles there.
+        let after = |p: &Project, pictures: i64| {
+            let mut left = pictures;
+            for (i, frame) in p.frames.iter().enumerate() {
+                if frame.words.is_none() {
+                    if left <= 0 {
+                        return i as i64 + left;
+                    }
+                    left -= 1;
+                }
+            }
+            // Credits do not push anything on.
+            let filmed = p.frames.iter().rposition(|f| f.words.is_none()).map_or(0, |i| i as i64 + 1);
+            filmed + left
+        };
+        let place = |p: &Project, hold: &Hold| match hold {
+            Hold::Pictures(n) => after(p, *n),
+            Hold::Title(id, into) => match p.frames.iter().position(|f| f.words.as_ref().is_some_and(|w| w.id == *id)) {
+                Some(first) => first as i64 + (*into).min((p.held(first).1 - first) as i64),
+                None => after(p, gone.get(id).copied().unwrap_or(0)),
+            },
+        };
+        let clips: Vec<i64> = clips.iter().map(|h| place(self, h)).collect();
+        let paths: Vec<i64> = paths.iter().map(|h| place(self, h)).collect();
+        // One that was removed on the way would put the lists out of step.
+        if clips.len() == self.overlays.len() && paths.len() == self.guides.len() {
+            self.overlays.iter_mut().zip(clips).for_each(|(o, start)| o.start = start);
+            self.guides.iter_mut().zip(paths).for_each(|(g, start)| g.start = start);
+            self.untangle();
+        }
+        result
     }
 
-    /// As [`remove`](Project::remove), but when a title at the start goes, all moves back again.
-    pub fn delete(&mut self, from: usize, to: usize) {
-        let titles = self.frames.iter().take_while(|f| f.words.is_some()).count();
-        self.remove(from, to);
-        let left = self.frames.iter().take_while(|f| f.words.is_some()).count();
-        if left < titles && from < titles {
-            self.shift_clips(left as i64 - titles as i64);
-        }
+    /// Whether any of these frames is of a title.
+    pub fn has_title(&self, frames: std::ops::RangeInclusive<usize>) -> bool {
+        self.frames.get(frames).is_some_and(|f| f.iter().any(|f| f.words.is_some()))
     }
 
     /// What the film is called: its name, or as long as nobody has given it one, its title.
     pub fn shown_name(&self) -> &str {
-        let title = self.frames.first().and_then(|f| f.words.as_ref()).map(Words::title);
+        // Credits are not what it is called.
+        let title = self.frames.first().and_then(|f| f.words.as_ref()).filter(|_| self.picture_count() > 0).map(Words::title);
         title.filter(|t| self.name.starts_with("Untitled") && *t != "Empty").unwrap_or(&self.name)
     }
 
@@ -302,9 +353,9 @@ mod tests {
         p.overlays.push(Overlay { id: 50, count: 5, start: 1, ..Default::default() });
         p.add_card(0, words("Bear"), "card.png", 24);
         assert_eq!((p.shown_name(), p.picture_count(), p.pictures_before(25)), ("Bear", 3, 1));
-        p.delete(25, 25);
+        p.remove(25, 25);
         assert_eq!(p.overlays[0].start, 25);
-        p.delete(0, 23);
+        p.with_titles(|p| p.remove(0, 23));
         assert_eq!((p.overlays[0].start, p.frames.len(), p.shown_name()), (1, 2, "Untitled"));
         p.hold_all(3);
         assert_eq!((p.frames.len(), p.picture_count(), p.held(4)), (6, 2, (3, 5)));
@@ -317,11 +368,37 @@ mod tests {
         p.add_card(0, words("Same"), "card.png", 10);
         p.add_card(0, words("Same"), "card.png", 10);
         assert_eq!((p.held(3), p.held(12), p.overlays[0].start), ((0, 9), (10, 19), 21));
-        p.delete(10, 19);
+        p.with_titles(|p| p.remove(10, 19));
         assert_eq!((p.overlays[0].start, p.frames.len()), (11, 13));
         p.add_card(13, words("End"), "card.png", 5);
-        p.delete(13, 17);
+        p.with_titles(|p| p.remove(13, 17));
         assert_eq!(p.overlays[0].start, 11);
+    }
+
+    #[test]
+    fn what_was_planned_for_a_picture_stays_with_it() {
+        let mut p = film(10);
+        let clip = |id, start| Overlay { id, count: 2, fps: 12.0, start, row: id as usize - 50, ..Default::default() };
+        p.overlays = vec![clip(50, 0), clip(51, 4), clip(52, 7), clip(53, 12)];
+        p.guides.push(Guide { id: 60, start: 5, ..Default::default() });
+        let starts = |p: &Project| p.overlays.iter().map(|o| o.start).chain(p.guides.iter().map(|g| g.start)).collect::<Vec<_>>();
+        // A title for the second scene, before picture 5.
+        p.add_card(4, words("Two"), "card.png", 24);
+        assert_eq!(starts(&p), [0, 28, 31, 36, 29]);
+        // Something over the title stays over it, also when that is held longer or shorter.
+        p.overlays.push(Overlay { start: 6, ..clip(54, 0) });
+        p.with_titles(|p| p.hold(4, 10));
+        assert_eq!(starts(&p), [0, 14, 17, 22, 6, 15]);
+        // The second scene with its title goes to the front.
+        p.with_titles(|p| p.move_frames(4, 19, 0));
+        assert_eq!(p.words_at(0).len(), 1);
+        assert_eq!((starts(&p)[4], p.overlays[0].start), (2, 10));
+        // Credits move nothing.
+        let now = starts(&p);
+        p.add_card(20, words("End"), "card.png", 30);
+        assert_eq!(starts(&p), now);
+        p.with_titles(|p| p.remove(0, 9));
+        assert_eq!((p.overlays[0].start, p.overlays[4].start), (0, 0));
     }
 
     #[test]

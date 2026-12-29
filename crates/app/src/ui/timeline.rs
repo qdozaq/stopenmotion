@@ -127,6 +127,8 @@ impl Timeline {
                 }
             }
 
+            // Titles in one piece however small they are, or one could not read them.
+            let grouped = |i: usize| cell > 20.0 || project.frames[i].words.is_some();
             for pos in first..last {
                 let cell_rect = Rect::from_min_size(pos2(x_of(pos), cells.top()), vec2((cell - GAP).max(1.0), CELL - 6.0));
                 let radius = CornerRadius::same(if cell > 20.0 { 4 } else { 0 });
@@ -136,9 +138,9 @@ impl Timeline {
                         painter.rect_stroke(cell_rect, radius, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
                     }
                     // The rest of a held picture is painted with its first frame.
-                    Slot::Frame(i) if cell > 20.0 && project.held(i).0 < i && pos > first => {}
+                    Slot::Frame(i) if grouped(i) && project.held(i).0 < i && pos > first => {}
                     Slot::Frame(i) => {
-                        let held = if cell > 20.0 { project.held(i) } else { (i, i) };
+                        let held = if grouped(i) { project.held(i) } else { (i, i) };
                         let whole = Rect::from_min_max(
                             pos2(x_of(pos) - (i - held.0) as f32 * cell, cell_rect.top()),
                             pos2(x_of(pos) + (held.1 - i + 1) as f32 * cell - GAP, cell_rect.bottom()),
@@ -501,7 +503,8 @@ impl Timeline {
 fn paint_film_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect, project: &stopenmotion_core::Project, at: f32) {
     let ((w, h), (width, height)) = (project.film_size(project.view), project.size_of(project.view));
     if (w, h) == (width, height) {
-        return paint_thumb(painter, texture, rect);
+        // Whole, however small: from the middle alone one cannot tell what is in it.
+        return if rect.width() > 24.0 { paint_fitted(painter, texture, rect, Color32::WHITE) } else { paint_thumb(painter, texture, rect) };
     }
     // The part of the picture, and of that the middle where the cell is too narrow.
     let part = vec2(w as f32 / width as f32, h as f32 / height as f32);
@@ -586,7 +589,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         }
     });
 
-    let wide = area.width() > 1100.0;
+    let wide = area.width() > 960.0;
     // Words never go on after the film, so with nothing else there is nothing to choose.
     let choice = project.overlays.iter().any(|o| !o.is_text());
     // The button is in its place even when there is no choice, or Take picture would move.
@@ -656,7 +659,12 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         ui.label(RichText::new(text).color(WEAK)).on_hover_text("Where you are, and how long the film is");
         // Or someone wonders where the rest of the film has gone.
         if let Some([a, b]) = project.range {
-            let text = RichText::new(format!("Only frames {} to {}  {}", a + 1, b + 1, icon::X)).color(ACCENT);
+            let text = if area.width() > 1300.0 {
+                format!("Only frames {} to {}  {}", a + 1, b + 1, icon::X)
+            } else {
+                format!("{}–{}  {}", a + 1, b + 1, icon::X)
+            };
+            let text = RichText::new(text).color(ACCENT);
             let tip = "Only these frames play. Click to play the whole film again.";
             if ui.add(egui::Button::new(text)).on_hover_text(tip).accessible_name("Play the whole film").clicked() {
                 out.push(Action::SetRange { range: None });

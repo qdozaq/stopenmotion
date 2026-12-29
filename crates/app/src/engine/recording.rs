@@ -50,8 +50,10 @@ impl Engine {
         self.make_dir()?;
         self.end_retake();
         (self.timer_at, self.flipped) = (None, false);
+        let filmed = self.project.frames.iter().rposition(|f| f.words.is_none()).unwrap_or(0);
         let from = match self.slot() {
-            Slot::Frame(i) => i,
+            // On the credits nobody wants to speak to the credits.
+            Slot::Frame(i) if i <= filmed => self.project.held(i).0,
             _ => 0,
         };
         self.halt();
@@ -63,9 +65,10 @@ impl Engine {
     /// Lets the film run once the microphone listens, so that no first word is lost.
     pub(super) fn follow_recording(&mut self) {
         let listening = matches!(self.recording(), Some(Listening::Running { .. }));
+        let began = Instant::now() + self.count_in();
         let Some(take) = self.take.as_mut().filter(|t| t.began.is_none() && listening) else { return };
-        take.began = Some(Instant::now());
         let from = take.from;
+        take.began = Some(began);
         if let Some(last) = self.project.frames.len().checked_sub(1) {
             self.start_playback(from.min(last), false, Some((from.min(last), last)));
             let since = self.playback.as_ref().map(|p| p.since);
@@ -113,15 +116,24 @@ impl Engine {
             start: (take.from + start) as i64,
             ..Default::default()
         };
-        // Only if that needs no download, which nobody has asked for.
+        // At once, so that it is there whatever comes next: another film, or the end of the app.
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| sound::write_wav(&dir.join(sound::FILE), RATE, &samples))
+            .map_err(|e| format!("The recording could not be saved: {e}"))?;
+        // Looks for words only if that needs no download, which nobody has asked for.
         let words = speech::find(&self.settings.speech_model, &self.models_dir()).is_some();
-        self.start_job("Keeping the recording", false, move |_| {
-            std::fs::create_dir_all(&dir)
-                .and_then(|()| sound::write_wav(&dir.join(sound::FILE), RATE, &samples))
-                .map_err(|e| format!("The recording could not be saved: {e}"))?;
-            Ok(Done::Overlay(Box::new(overlay), words))
-        });
-        Ok(())
+        self.finish(Done::Overlay(Box::new(overlay), words), self.epoch);
+        self.save_now()
+    }
+
+    /// How long until the film begins, for one who is about to speak.
+    pub(super) fn count_in(&self) -> Duration {
+        if self.silent { Duration::from_millis(300) } else { Duration::from_secs(3) }
+    }
+
+    /// When the film begins that one is going to speak to, while that is still to come.
+    pub fn speak_at(&self) -> Option<Instant> {
+        self.take.as_ref()?.began.filter(|at| *at > Instant::now())
     }
 }
 

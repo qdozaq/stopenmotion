@@ -136,12 +136,13 @@ impl Canvas {
 
         let playing = engine.playing();
         let time = engine.project.time_of(engine.slot());
-        if engine.project.show_guides && !engine.pictures_only() {
+        let on_title = matches!(engine.slot(), Slot::Frame(i) if engine.project.frames[i].words.is_some());
+        if engine.project.show_guides && !engine.pictures_only() && !on_title {
             for guide in engine.project.guides.iter().filter(|g| g.visible && g.angle == engine.project.view) {
                 paint_guide(&painter, view, guide, time, engine.project.per_picture);
             }
         }
-        if let Some(at) = engine.timer_at.filter(|_| engine.slot() == Slot::Live) {
+        if let Some(at) = engine.timer_at.filter(|_| engine.slot() == Slot::Live).or(engine.speak_at()) {
             countdown(&painter, view.rect, at);
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
@@ -253,7 +254,10 @@ impl Canvas {
                 paint_anchors(painter, view, &guide.anchors, current, false);
             }
             Selected::Overlay(id) if engine.project.show_overlays => {
-                let Some(overlay) = engine.project.overlay(id).filter(|o| laid_over(engine, o)) else { return };
+                // Around nothing they would only be in the way.
+                let time = engine.project.time_of(engine.slot());
+                let shown = |o: &&Overlay| laid_over(engine, o) && o.source_index(time, engine.project.fps).is_some();
+                let Some(overlay) = engine.project.overlay(id).filter(shown) else { return };
                 let corners = overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c));
                 let color = if overlay.locked { WEAK } else { ACCENT };
                 painter.add(Shape::closed_line(corners.to_vec(), Stroke::new(1.5, color)));
@@ -468,8 +472,9 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
         }
     }
     let usable = |o: &&Overlay| p.show_overlays && !o.locked && laid_over(engine, o);
+    let now = p.time_of(engine.slot());
     if let Selected::Overlay(id) = engine.selected
-        && let Some(o) = p.overlay(id).filter(usable)
+        && let Some(o) = p.overlay(id).filter(usable).filter(|o| o.source_index(now, p.fps).is_some())
     {
         if rotate_knob(view, o, p.aspect()).distance(at) <= GRAB {
             return Some(Drag::Rotate { overlay: o.clone(), from: here });
@@ -487,9 +492,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
         return Some(Drag::Guide { guide: guide.clone(), from: here });
     }
     let time = p.time_of(engine.slot());
-    let shows = |o: &&Overlay| {
-        engine.selected == Selected::Overlay(o.id) || o.source_index(time, p.fps).is_some()
-    };
+    let shows = |o: &&Overlay| o.source_index(time, p.fps).is_some();
     let overlay = p.front_first().into_iter().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()));
     if let Some(overlay) = overlay {
         return Some(Drag::Move { overlay: overlay.clone(), from: here });

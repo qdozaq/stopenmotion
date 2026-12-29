@@ -57,7 +57,7 @@ Space takes a picture. The line under the picture always says where you are, and
 - **Big view (Z)** shows only the picture, and in huge type where you are, to read from across the room. A click tells you that a picture was taken, two low notes that it was not.
 - **Timer:** takes a picture every few seconds by itself, when your hands are full.
 - **On twos:** "Hold new" in the side panel holds every new picture for 2, 3 or 4 frames.
-- **Grid (D)** and **Shape:** thirds to place things by, and the part of the picture that will be in the film: 16:9, 9:16, square and others. You can change the shape at any time; your pictures stay whole.
+- **Grid (D)** and **Shape:** thirds to place things by, and the part of the picture that will be in the film: 16:9, 9:16, square and others. You can change the shape at any time; your pictures stay whole. The part that is shown can follow the action.
 - **Motion paths (B):** click to add points, drag to bend. Each mark is where the object should be in one picture, and the curve decides how it speeds up and slows down. The mark for the current frame is highlighted.
 
 ### Repair and arrange
@@ -69,6 +69,7 @@ Space takes a picture. The line under the picture always says where you are, and
 - **Pin (M)** marks a picture to come back to, also while the film plays, with a note. N goes to the next pin.
 - Right-click a picture to take new ones after it.
 - I and O play only a part. An export is always the whole film unless you say otherwise.
+- **Pictures taken out**, in the film's menu, shows what you deleted or took again, also weeks later. Click one to put it back.
 - Even brightness (E) smooths out the flicker of automatic exposure and changing light when you play and export. Your pictures are never changed.
 
 ### Sound and text

@@ -2,6 +2,37 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, seventh round: nothing comes loose
+
+Three more test users, the design critic again and a third code review.
+
+### New
+
+- **Pictures taken out** (in the film's menu): every picture that was deleted or taken again, also after closing the app. Click one to put it back.
+- **The part that an upright or square film shows can move.** Tick "Moves during the film", go to a picture, drag the bright part to the action, go on to another picture and drag again. In between it glides.
+- **A count of three** before a recording, large in the picture.
+- Undo says what it has undone and shows you where.
+
+### Changed
+
+- **A title takes nothing apart.** Sound, paths, references and words stay with their pictures when a title is added, moved, held or deleted, also in the middle of the film. A voice that goes on across a new title is cut there; music goes on.
+- The timeline keeps its height however many sounds and references there are, so the picture and "Take picture" stay where they are.
+- Pinning a picture puts the cursor in its note.
+- Blinking shows itself, with a button to stop it. Esc ends it, and every other mode.
+- `Y` adds the title of the film, and after that the title of the next scene.
+- A film that has only gone by its title keeps that as its name when you leave it.
+- With no sound yet, the side panel says "Record my voice" and "Add a file" in words.
+- The settings of a reference are down to what most people need, the rest is under "More".
+- The simple view can begin with a new film or go on with this one.
+
+### Fixed
+
+- A recording was lost when another film was opened before it was stopped.
+- Letters typed as a pin's note could take pictures or delete them.
+- After choosing a shape in Export, there was no way back to the whole picture.
+- "Delete" in the bar could name one thing and delete another.
+- Hints covered "Take picture".
+
 ## 29 December, sixth round: say it once, in one place
 
 Four new test users, a design critic and a second code review.

@@ -1,12 +1,13 @@
 //! Titles and other words: their part of the side panel, and painting them.
 
+use super::inspector::left_button;
 use super::theme::{ACCENT, WEAK, icon_button};
 use super::{Actions, section};
 use crate::action::{Action, Selected};
 use crate::engine::Engine;
 use crate::images::Images;
 use eframe::egui::{
-    self, Button, Color32, Id, Painter, Rect, Sense, Slider, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    self, Align, Button, Color32, Id, Layout, Painter, Rect, Sense, Slider, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use eframe::egui::containers::menu::MenuButton;
 use egui_phosphor::regular as icon;
@@ -99,14 +100,15 @@ fn first_title(engine: &Engine) -> Words {
     Words { text, card: Some(CARDS[0].0), ..Default::default() }
 }
 
-/// Goes to the title of the film, making one if there is none, to type in it.
-pub fn title(ctx: &egui::Context, engine: &Engine, out: &mut Actions) {
-    if engine.project.frames.first().is_some_and(|f| f.words.is_some()) {
-        out.push(Action::Select { item: Selected::None });
-        out.push(Action::GotoFrame { frame: 0 });
-    } else {
-        out.push(Action::AddCard { at: Some(0), words: first_title(engine), frames: None });
-    }
+/// Adds the title of the film, or where it has one, of the scene that begins where one is.
+pub fn add_title(ctx: &egui::Context, engine: &Engine, out: &mut Actions) {
+    let titled = engine.project.frames.first().is_some_and(|f| f.words.is_some());
+    let (at, text) = match here_for_title(engine).filter(|_| titled) {
+        Some(at) => (at, "Next scene".to_owned()),
+        None if titled => return out.push(Action::GotoFrame { frame: 0 }),
+        None => (0, first_title(engine).text),
+    };
+    out.push(Action::AddCard { at: Some(at), words: Words { text, ..first_title(engine) }, frames: None });
     out.push(Action::Ui { ui: crate::action::UiState { inspector: true, big: false, ..engine.ui.clone() } });
     to_be_typed(ctx);
 }
@@ -198,32 +200,31 @@ fn over_pictures(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         let Some(words) = &clip.words else { continue };
         let chosen = engine.selected == Selected::Overlay(clip.id);
         ui.push_id(clip.id, |ui| {
-            ui.horizontal(|ui| {
-                let mut text = words.text.clone();
-                let width = ui.available_width() - 74.0;
-                let time = clip.start.max(0) as f64 / project.fps;
-                let from = Button::new(egui::RichText::new(format!("{time:.1}")).size(11.5).color(if chosen { ACCENT } else { WEAK }))
-                    .frame(false)
-                    .min_size(vec2(26.0, 24.0));
-                let go = ui.add(from).on_hover_text("When it starts, in seconds. Click to go there.").clicked();
-                let rows = if words.text.contains('\n') { 2 } else { 1 };
-                let field = TextEdit::multiline(&mut text).desired_rows(rows).desired_width(width).char_limit(2000);
+            let mut text = words.text.clone();
+            let lines = if words.text.contains('\n') || words.text.chars().count() > 27 { 2 } else { 1 };
+            let size = vec2(ui.available_width(), 8.0 + 17.0 * lines as f32);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, icon::TRASH, &format!("Delete “{}”", words.title()), false, true).clicked() {
+                    out.push(Action::DeleteOverlay { id: clip.id });
+                }
+                let field = TextEdit::multiline(&mut text).desired_rows(lines).desired_width(ui.available_width() - 48.0).char_limit(2000);
                 let field = if chosen { field.background_color(super::theme::RAISED) } else { field };
                 let shown = field.show(ui);
                 let r = shown.response.response.accessible_name(format!("Text: {}", words.title()));
                 focus(ui, &r, shown.state, &text, chosen);
+                let time = clip.start.max(0) as f64 / project.fps;
+                let from = Button::new(egui::RichText::new(format!("{time:.1}")).size(11.5).color(if chosen { ACCENT } else { WEAK }));
+                let go = ui.add_sized([32.0, 24.0], from.frame(false)).on_hover_text("When it starts, in seconds. Click to go there.").clicked();
                 if (r.gained_focus() || go) && !chosen {
                     out.push(Action::Goto { pos: project.pos_at(clip.start.max(0)) as usize });
                     out.push(Action::Select { item: Selected::Overlay(clip.id) });
                 }
-                if text != words.text {
-                    let words = Some(Words { text, ..words.clone() });
-                    out.push(Action::PutOverlay { overlay: Overlay { words, ..(*clip).clone() } });
-                }
-                if icon_button(ui, icon::TRASH, &format!("Delete “{}”", words.title()), false, true).clicked() {
-                    out.push(Action::DeleteOverlay { id: clip.id });
-                }
             });
+            if text != words.text {
+                let words = Some(Words { text, ..words.clone() });
+                out.push(Action::PutOverlay { overlay: Overlay { words, ..(*clip).clone() } });
+            }
         });
     }
     let chosen = clips.iter().find(|c| engine.selected == Selected::Overlay(c.id));
@@ -264,20 +265,30 @@ enum Line {
     Delete,
 }
 
-/// One entry in the list, and what was clicked in it.
+/// One entry in the list, and what was clicked in it. The words of the chosen one are in the field
+/// below.
 fn line(ui: &mut Ui, chosen: bool, symbol: &str, words: &Words) -> Option<Line> {
-    ui.horizontal(|ui| {
-        let width = ui.available_width() - 40.0;
-        let button = Button::selectable(chosen, format!("{symbol}  {}", in_order(words.title()))).truncate().min_size(vec2(width, 26.0));
-        let r = ui.add_sized([width, 26.0], button).accessible_name(format!("Text: {}", words.title()));
+    let size = vec2(ui.available_width(), 26.0);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
         let deleted = icon_button(ui, icon::TRASH, &format!("Delete “{}”", words.title()), false, true).clicked();
-        deleted.then_some(Line::Delete).or((r.clicked() && !chosen).then_some(Line::Choose))
+        let width = ui.available_width() - 4.0;
+        if chosen {
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+            ui.painter().rect_filled(rect, 6.0, super::theme::CHOSEN);
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+            left_button(&mut inside, &format!("{symbol}  {}", words.title()), width);
+            return deleted.then_some(Line::Delete);
+        }
+        let r = left_button(ui, &format!("{symbol}  {}", words.title()), width);
+        let r = r.accessible_name(format!("Text: {}", words.title()));
+        deleted.then_some(Line::Delete).or(r.clicked().then_some(Line::Choose))
     })
     .inner
 }
 
 fn fields(ui: &mut Ui, words: &mut Words, card: bool) {
-    let field = TextEdit::multiline(&mut words.text).desired_rows(2).desired_width(ui.available_width() - 4.0).char_limit(2000);
+    let field = TextEdit::multiline(&mut words.text).desired_rows(2).desired_width(ui.available_width() - 12.0).char_limit(2000);
     let shown = field.font(egui::TextStyle::Heading).show(ui);
     let r = shown.response.response.accessible_name("The words");
     focus(ui, &r, shown.state, &words.text, true);

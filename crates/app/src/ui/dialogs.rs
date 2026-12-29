@@ -4,7 +4,7 @@ use super::theme::{ACCENT, LIVE, WEAK, primary_button};
 use super::cameras::Connect;
 use super::films::{self, Wish};
 use super::keys;
-use crate::images::Images;
+use crate::images::{Images, Size};
 use super::inspector::{speech_download, speech_model};
 use super::{Actions, reveal};
 use crate::action::{Action, Dialog, UiState};
@@ -157,7 +157,11 @@ impl Dialogs {
                 Some(Dialog::Export) => self.prepare_export(engine),
                 Some(Dialog::ImportOverlay | Dialog::AddSound) => self.reference = Reference::new(engine),
                 Some(Dialog::Cameras) => self.cameras = Connect::default(),
-                Some(Dialog::Films) => out.push(Action::ListFilms),
+                Some(Dialog::Films) => {
+                    ctx.data_mut(|d| d.remove::<PathBuf>(films::to_trash()));
+                    out.push(Action::ListFilms);
+                }
+                Some(Dialog::TakenOut) => out.push(Action::ListTakenOut),
                 Some(Dialog::NewFilm) => {
                     self.alike = false;
                     let free = files::free_path(&engine.places.projects, "Untitled");
@@ -171,7 +175,7 @@ impl Dialogs {
             let shown = modal(ctx, ("dialog", dialog as u8), |ui| {
                 let shelf = (ctx.content_rect().width() - 90.0).min(1050.0);
                 ui.set_width(match dialog {
-                    Dialog::Films => shelf,
+                    Dialog::Films | Dialog::TakenOut => shelf,
                     Dialog::Keys => 640.0,
                     _ => 430.0,
                 });
@@ -189,6 +193,7 @@ impl Dialogs {
                         }
                     },
                     Dialog::Keys => keys::show(ui, engine),
+                    Dialog::TakenOut => taken_out(ui, engine, images, out),
                     Dialog::NewFilm => self.new_film(ui, engine, out),
                     Dialog::Export => self.export(ui, engine, headless, out),
                     Dialog::ImportOverlay => self.reference(ui, engine, headless, false, out),
@@ -290,7 +295,7 @@ impl Dialogs {
             ui.label("Shape");
             // For this file: the film keeps its own.
             let mut shape = e.shape.or(project.shape);
-            shape_box(ui, &mut shape, 270.0, project.shape.is_none());
+            shape_box(ui, &mut shape, 270.0, engine.project.shape.is_none());
             e.shape = shape.filter(|_| shape != engine.project.shape);
             ui.end_row();
 
@@ -478,12 +483,12 @@ impl Dialogs {
         let any_video = !sources.is_empty() && !sources.iter().all(|s| still(s) || sound(s));
         if any_video {
             ui.horizontal(|ui| {
-                ui.label("Start at");
+                ui.label("Use from");
                 ui.add(DragValue::new(&mut r.start).range(0.0..=86_400.0).speed(0.1).max_decimals(2).suffix(" s"))
                     .on_hover_text("How far into the video to begin. The same for each one you add.")
                     .accessible_name("Clip start");
                 ui.add_space(10.0);
-                ui.checkbox(&mut r.limited, "Use only");
+                ui.checkbox(&mut r.limited, "at most");
                 let length = DragValue::new(&mut r.duration).range(0.1..=86_400.0).speed(0.1).max_decimals(2).suffix(" s");
                 ui.add_enabled(r.limited, length)
                     .on_hover_text("How much of the video to use. You can cut it further in the timeline.")
@@ -570,9 +575,15 @@ impl Dialogs {
         ui.add_space(8.0);
         ui.strong("Simple view");
         ui.weak("Only the picture and four large buttons, for small children or for visitors at a table. Nothing can be broken there. To get out, hold the lock for two seconds.");
-        if ui.button(format!("{}  Start the simple view", icon::BABY)).accessible_name("Start the simple view").clicked() {
-            out.push(Action::Ui { ui: UiState { simple: true, big: false, dialog: None, ..engine.ui.clone() } });
-        }
+        let simple = Action::Ui { ui: UiState { simple: true, big: false, dialog: None, ..engine.ui.clone() } };
+        ui.horizontal(|ui| {
+            if ui.button("Start with a new film").accessible_name("Start the simple view with a new film").clicked() {
+                out.extend([Action::NewProject { path: None, name: Some("Film 1".into()), alike: false }, simple.clone()]);
+            }
+            if engine.project.picture_count() > 0 && ui.button("Go on with this film").accessible_name("Start the simple view with this film").clicked() {
+                out.push(simple);
+            }
+        });
         ui.add_space(8.0);
         ui.strong("Size of text and buttons");
         ui.horizontal(|ui| {
@@ -705,6 +716,45 @@ impl Dialogs {
             out.push(Action::SaveAs { path });
         }
     }
+}
+
+/// The tin of offcuts: what was deleted or taken again is still there, also after closing the app.
+fn taken_out(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) -> bool {
+    ui.heading("Pictures taken out");
+    ui.weak("Deleted pictures, and those you have taken again, are kept with the film. Click one to put it back.");
+    ui.add_space(8.0);
+    let height = (ui.ctx().content_rect().height() - 210.0).clamp(160.0, 520.0);
+    egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        if engine.taken_out.is_empty() {
+            ui.label("There are none.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            for path in &engine.taken_out {
+                let (rect, r) = ui.allocate_exact_size(vec2(150.0, 84.0), egui::Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Put back {file}")));
+                ui.painter().rect_filled(rect, 6.0, egui::Color32::BLACK);
+                if let Some(texture) = images.get(path, Size::Thumb, 1.0) {
+                    super::canvas::paint_fitted(ui.painter(), &texture, rect, egui::Color32::WHITE);
+                }
+                if r.hovered() || r.has_focus() {
+                    ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+                }
+                let r = match path.metadata().and_then(|m| m.modified()) {
+                    Ok(at) => r.on_hover_text(format!("Taken {}. Click to put it back.", crate::films::ago(at))),
+                    Err(_) => r,
+                };
+                if r.clicked() {
+                    out.push(Action::PutBack { file });
+                }
+            }
+        });
+    });
+    done(ui)
 }
 
 /// Runs a system dialog, except without a window, where it would wait for nobody.

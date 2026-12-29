@@ -155,10 +155,11 @@ impl Shared {
             return Recording::Failed(problem);
         }
         let tape = self.tape();
-        if tape.is_empty() {
-            Recording::Opening
-        } else if !tape.has_heard() && tape.seconds() >= SILENT {
+        if !tape.has_heard() && tape.seconds() >= SILENT {
             Recording::Failed(NOT_ALLOWED.into())
+        } else if !tape.has_heard() {
+            // Some systems send silence while they ask whether it is allowed.
+            Recording::Opening
         } else {
             Recording::Running {
                 seconds: tape.seconds(),

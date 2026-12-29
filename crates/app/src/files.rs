@@ -79,6 +79,20 @@ pub fn claim(dir: &Path, ext: &str) -> io::Result<(File, String)> {
     }
 }
 
+/// The pictures in a film's folder that the film does not show, newest first: deleted ones, those
+/// that were taken again, and what undo took back.
+pub fn unused(dir: &Path, project: &stopenmotion_core::Project) -> Vec<PathBuf> {
+    let used: std::collections::HashSet<String> = project.frames.iter().flat_map(|f| f.pictures().into_values()).collect();
+    let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = files
+        .filter(|p| p.is_file() && is_image(p) && !hidden(p))
+        .filter(|p| p.file_name().is_some_and(|n| !used.contains(&*n.to_string_lossy()) && !n.to_string_lossy().starts_with("card-")))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+        .collect();
+    found.sort_by(|a, b| b.cmp(a));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
 /// Runs `write` on a newly claimed file and removes the file again if that fails.
 fn write_claimed(
     dir: &Path, ext: &str, write: impl FnOnce(&mut File) -> io::Result<()>,

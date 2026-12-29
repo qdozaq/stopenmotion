@@ -91,12 +91,12 @@ impl Simple {
                     && self.pressed.is_none_or(|at| at.elapsed() > PAUSE)
                 {
                     self.pressed = Some(Instant::now());
+                    out.push(Action::GotoLive);
                     let project = &engine.project;
                     let last = (0..project.live_at).rev().find(|i| project.frames[*i].words.is_none());
                     if let Some((from, to)) = last.map(|i| project.held(i)) {
                         out.push(Action::DeleteFrames { from, to });
                     }
-                    out.push(Action::GotoLive);
                 }
                 if large(ui, width, icon::PLUS, "New film", theme::HOVER, has) {
                     out.push(Action::NewProject { path: None, name: Some("Film 1".into()), alike: false });

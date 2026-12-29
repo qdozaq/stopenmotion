@@ -380,9 +380,6 @@ impl Engine {
     /// Takes a picture with every camera that is on. If one of them is not ready nothing is taken:
     /// once the scene has moved on, a missing angle cannot be made up for.
     pub(super) fn capture(&mut self) -> Outcome {
-        if self.recording().is_some() {
-            return Err("Stop the recording first".into());
-        }
         let mut parts = BTreeMap::new();
         for angle in self.project.angle_ids() {
             let problem = match self.camera_status_of(angle) {
@@ -562,8 +559,15 @@ impl Engine {
             at
         };
         self.deed = Some(match old {
-            Some(_) => Deed { at: Instant::now(), text: format!("Picture {} replaced", self.project.pictures_before(at + 1)), more: String::new() },
+            Some(_) => Deed { good: true, at: Instant::now(), text: format!("Picture {} replaced", self.project.pictures_before(at + 1)), more: String::new() },
+            None if !taken.contains_key(&self.project.view) => Deed {
+                good: true,
+                at: Instant::now(),
+                text: "Taken".into(),
+                more: format!("with {} only", taken.keys().map(|a| self.project.angle_name(*a)).collect::<Vec<_>>().join(", ")),
+            },
             None => Deed {
+                good: true,
                 at: Instant::now(),
                 text: "Taken".into(),
                 more: format!("{} so far", count(self.project.picture_count(), "picture", "pictures")),
@@ -619,8 +623,13 @@ impl Engine {
             return Err(format!("A film can have at most {} angles", stopenmotion_core::angles::MAX_ANGLES));
         }
         self.edit("add angle");
+        let (view, off) = (self.project.view, camera.is_none());
         let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         self.project.add_angle(name, camera.as_deref().map(plain_id));
+        if off {
+            // There is nothing to see from there yet.
+            self.project.view = view;
+        }
         self.angle_changed();
         self.follow_angles();
         Ok(())

@@ -74,6 +74,10 @@ pub enum Action {
     /// Removes a picture, for as long as it is held, so that the next one takes its place. The one after that goes where
     /// pictures went before.
     RetakeFrame { frame: usize },
+    /// Looks for pictures on disk that are not in the film (any more).
+    ListTakenOut,
+    /// Puts one of them back in, after the picture that is shown, or where the next one would go.
+    PutBack { file: String },
     /// Ends taking a frame again, and puts back the picture it had.
     KeepOld,
     /// Marks a picture to come back to, with a note that may be empty; null = removes the mark.
@@ -297,6 +301,8 @@ pub enum Dialog {
     ImportOverlay,
     AddSound,
     Settings,
+    /// Pictures that were taken out of the film, to put back.
+    TakenOut,
     /// What all the keys do.
     Keys,
 }
@@ -410,6 +416,8 @@ pub const EXAMPLES: &str = r#"[
 {"type":"move_frames","from":0,"to":1,"pos":4},
 {"type":"retake_frame","frame":3},
 {"type":"keep_old"},
+{"type":"list_taken_out"},
+{"type":"put_back","file":"000004.png"},
 {"type":"pin","frame":3,"note":"the tail fell"},
 {"type":"next_pin"},
 {"type":"set_live_position","at":2},

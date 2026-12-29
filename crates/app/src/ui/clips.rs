@@ -19,8 +19,9 @@ const ROW: f32 = 32.0;
 const SOUND_ROW: f32 = 56.0;
 const WORDS: f32 = 17.0;
 const SPACE: f32 = 4.0;
-/// More rows than fit in this get lower ones.
-const MOST: f32 = 190.0;
+/// Always this high, or the picture and Take picture would move with everything that is added. More
+/// rows than fit get lower ones.
+const MOST: f32 = 92.0;
 const EDGE: f32 = 7.0;
 
 #[derive(Default)]
@@ -48,12 +49,13 @@ fn row_heights(project: &Project) -> Vec<f32> {
     let sound = |row| project.overlays.iter().any(|o| o.row == row && o.is_sound());
     let heights: Vec<f32> =
         (0..project.rows()).map(|row| if sound(row) { SOUND_ROW } else { ROW }).collect();
-    let fit = (MOST / heights.iter().sum::<f32>().max(1.0)).min(1.0);
+    let fit = MOST / heights.iter().sum::<f32>().max(1.0);
     heights.into_iter().map(|h| (h * fit).max(12.0)).collect()
 }
 
 pub fn height(project: &Project) -> f32 {
-    row_heights(project).iter().sum::<f32>() + if project.rows() > 0 { SPACE } else { 0.0 }
+    let rows = row_heights(project).iter().sum::<f32>();
+    if project.rows() > 0 { rows.max(MOST) + SPACE } else { 0.0 }
 }
 
 /// Where things are on screen.
@@ -228,6 +230,8 @@ impl Clips {
                 Drag::Move { id, grip } => {
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                     let (start, row) = (layout.time(p.x) - grip, layout.row(p.y));
+                    // Nearly at the start is meant to be at the start.
+                    let start = if (-2..=1).contains(&start) { 0 } else { start };
                     if let (Some(clip), Some(place)) = (project.overlay(id), project.place(id, start, row)) {
                         let length = clip.duration(project.fps);
                         let mut ghost = layout.rect(place.start, length.map(|l| place.start + l), place.row);
