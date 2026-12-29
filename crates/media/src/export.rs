@@ -29,6 +29,8 @@ const JPEG_QUALITY: u8 = 95;
 struct Run<'a> {
     path: &'a Path,
     gain: f32,
+    /// See [`ExportSpec::parts`].
+    part: f32,
     /// What to put on it, see [`Paint`](crate::Paint).
     thing: usize,
     /// Index of its first frame.
@@ -38,7 +40,7 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn load(&self, loader: &mut Loader, spec: &ExportSpec) -> Result<RgbImage> {
-        let mut picture = loader.load(self.path)?;
+        let mut picture = loader.load_part(self.path, self.part)?;
         if self.gain != 1.0 {
             let table = gain_table(self.gain);
             picture.iter_mut().for_each(|value| *value = table[usize::from(*value)]);
@@ -52,7 +54,7 @@ impl Run<'_> {
 
 pub fn export(spec: &ExportSpec, progress: &Progress) -> Result<PathBuf> {
     check(spec)?;
-    let runs = runs(&spec.frames, &spec.gains, spec.paint.as_ref().map_or(&[], |p| &p.which));
+    let runs = runs(&spec.frames, &spec.gains, &spec.parts, spec.paint.as_ref().map_or(&[], |p| &p.which));
     // Replace what a link points to, not the link.
     let out = fs::canonicalize(&spec.out).or_else(|_| absolute(&spec.out))?;
     let parent = out.parent().ok_or_else(|| failed("write", &out, "it is not a file name"))?;
@@ -93,7 +95,7 @@ fn check(spec: &ExportSpec) -> Result<()> {
         _ => {}
     }
     // Before the work rather than minutes into it.
-    for run in runs(&spec.frames, &spec.gains, &[]) {
+    for run in runs(&spec.frames, &spec.gains, &[], &[]) {
         run.path.metadata().map_err(|error| {
             Error::Failed(format!(
                 "Could not read frame {}, {}: {error}",
@@ -105,14 +107,15 @@ fn check(spec: &ExportSpec) -> Result<()> {
     Ok(())
 }
 
-fn runs<'a>(frames: &'a [PathBuf], gains: &[f32], things: &[usize]) -> Vec<Run<'a>> {
+fn runs<'a>(frames: &'a [PathBuf], gains: &[f32], parts: &[f32], things: &[usize]) -> Vec<Run<'a>> {
     let mut runs: Vec<Run> = Vec::new();
     for (first, path) in frames.iter().enumerate() {
         let gain = gains.get(first).copied().unwrap_or(1.0);
+        let part = parts.get(first).copied().unwrap_or(0.5);
         let thing = things.get(first).copied().unwrap_or(0);
         match runs.last_mut() {
-            Some(run) if run.path == path && run.gain == gain && run.thing == thing => run.count += 1,
-            _ => runs.push(Run { path, gain, thing, first, count: 1 }),
+            Some(run) if run.path == path && run.gain == gain && run.part == part && run.thing == thing => run.count += 1,
+            _ => runs.push(Run { path, gain, part, thing, first, count: 1 }),
         }
     }
     runs
@@ -430,7 +433,7 @@ mod tests {
     fn repeats_become_one_run() {
         let frames = ["a", "a", "b", "a"].map(PathBuf::from);
         let summary = |gains: &[f32]| -> Vec<_> {
-            runs(&frames, gains, &[]).iter().map(|run| (run.first, run.count)).collect()
+            runs(&frames, gains, &[], &[]).iter().map(|run| (run.first, run.count)).collect()
         };
         assert_eq!(summary(&[]), [(0, 2), (2, 1), (3, 1)]);
         assert_eq!(summary(&[1.0, 1.1, 1.0, 1.0]), [(0, 1), (1, 1), (2, 1), (3, 1)]);

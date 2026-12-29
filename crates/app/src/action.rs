@@ -126,6 +126,10 @@ pub enum Action {
         #[serde(default = "middle")]
         at: f32,
     },
+    /// Whether that part moves during the film.
+    MoveShape { on: bool },
+    /// The part to show at a picture, if it moves: it glides from one to the next. Null = not chosen.
+    SetPart { frame: usize, at: Option<f32> },
     /// Lines that divide the picture in thirds.
     ShowGrid { on: bool },
     SetOnion { onion: Onion },
@@ -416,6 +420,8 @@ pub const EXAMPLES: &str = r#"[
 {"type":"add_subtitles","id":6},
 {"type":"style_words","like":7},
 {"type":"set_shape","shape":[9,16],"at":0.4},
+{"type":"move_shape","on":true},
+{"type":"set_part","frame":4,"at":0.8},
 {"type":"show_grid","on":true},
 {"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},
 {"type":"set_even_brightness","on":true},

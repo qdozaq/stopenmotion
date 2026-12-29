@@ -45,7 +45,7 @@ pub fn solid(path: &Path, width: u32, height: u32, color: [u8; 3]) -> PathBuf {
 
 pub fn spec(frames: Vec<PathBuf>, format: Format, out: PathBuf) -> ExportSpec {
     ExportSpec { frames,
-        gains: Vec::new(), fps: 12.0, width: 64, height: 48, whole: None, part: 0.5, sound: None, format, out, name: "film".into(), paint: None }
+        gains: Vec::new(), fps: 12.0, width: 64, height: 48, whole: None, parts: Vec::new(), sound: None, format, out, name: "film".into(), paint: None }
 }
 
 pub fn assert_near(actual: Rgb<u8>, expected: [u8; 3], tolerance: u8, what: &str) {

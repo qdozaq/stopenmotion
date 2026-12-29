@@ -169,8 +169,8 @@ pub struct ExportSpec {
     pub height: u32,
     /// Make pictures this large, at least as large as the output, and keep only a part.
     pub whole: Option<(u32, u32)>,
-    /// Which part, 0 = the left or top, 1 = the right or bottom.
-    pub part: f32,
+    /// Which part of each frame, 0 = the left or top, 1 = the right or bottom; empty = the middle.
+    pub parts: Vec<f32>,
     pub format: Format,
     /// A WAV file as long as the frames, for a video that [has sound](Format::has_sound).
     pub sound: Option<PathBuf>,

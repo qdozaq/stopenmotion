@@ -465,6 +465,34 @@ fn the_shape_keeps_a_part_of_each_picture() {
 }
 
 #[test]
+fn the_part_that_is_shown_can_follow_the_action() {
+    let app = App::start();
+    let (from, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // A ramp, so that the brightness of a column says where it is.
+    let picture = image::RgbImage::from_fn(400, 100, |x, _| image::Rgb([(x / 2) as u8; 3]));
+    picture.save(from.path().join("a.png")).unwrap();
+    app.act(json!([{ "type": "import_frames", "paths": [from.path()] }]));
+    app.act(json!([{ "type": "duplicate_frames", "from": 0, "to": 0 }, { "type": "hold", "frame": 0, "frames": 5 }]));
+    app.act(json!([{ "type": "set_shape", "shape": [1, 1], "at": 0.5 }, { "type": "move_shape", "on": true }]));
+    // By dragging the bright part in the picture, all the way to the left.
+    app.act(json!({ "type": "goto_frame", "frame": 0 }));
+    let at = app.canvas();
+    let state = app.input(json!({ "drag": { "from": at(2.0, 0.5), "to": at(0.1, 0.5) } }));
+    assert_eq!(state["project"]["frames"][0]["part"], 0.0);
+    // Different pictures, so that there are two to choose it at.
+    let state = app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    let last = frames(&state) - 1;
+    app.act(json!({ "type": "set_part", "frame": last, "at": 1.0 }));
+    app.act(json!({ "type": "export", "format": "png", "out": out.path().join("p") }));
+    let mut files: Vec<_> = std::fs::read_dir(out.path().join("p")).unwrap().map(|f| f.unwrap().path()).collect();
+    files.sort();
+    let left: Vec<i32> = files.iter().map(|f| image::open(f).unwrap().to_rgb8()[(0, 50)].0[0] as i32).collect();
+    let steps: Vec<i32> = left.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(left[0] == 0 && *left.last().unwrap() == 150 && steps.iter().all(|s| (s - steps[0]).abs() <= 1), "{left:?}");
+    assert!(app.act(json!({ "type": "undo" }))["project"]["frames"][last].get("part").is_none());
+}
+
+#[test]
 fn sounds_go_into_the_film() {
     let app = App::start();
     let out = tempfile::tempdir().unwrap();

@@ -13,31 +13,37 @@ use crate::{Error, ExportSpec, Result};
 pub struct Loader {
     width: u32,
     height: u32,
-    /// Keep only a part: its left, top, width and height.
-    part: Option<[u32; 4]>,
+    /// Keep only a part of this size.
+    kept: Option<(u32, u32)>,
     resizer: Resizer,
 }
 
 impl Loader {
     pub fn new(width: u32, height: u32) -> Loader {
-        Loader { width, height, part: None, resizer: Resizer::new() }
+        Loader { width, height, kept: None, resizer: Resizer::new() }
     }
 
     /// For an export: of pictures made as large as its `whole`, keeps the part it asks for.
     pub fn of(spec: &ExportSpec) -> Loader {
         let (width, height) = spec.whole.unwrap_or((spec.width, spec.height));
         let kept = (spec.width.min(width), spec.height.min(height));
-        let offset = |room: u32| (room as f32 * spec.part.clamp(0.0, 1.0)).round() as u32;
-        let part = [offset(width - kept.0), offset(height - kept.1), kept.0, kept.1];
-        Loader { part: (kept != (width, height)).then_some(part), ..Loader::new(width, height) }
+        Loader { kept: (kept != (width, height)).then_some(kept), ..Loader::new(width, height) }
     }
 
     /// The picture upright, on black, scaled to fit and centred.
+    #[cfg(test)]
     pub fn load(&mut self, path: &Path) -> Result<RgbImage> {
+        self.load_part(path, 0.5)
+    }
+
+    /// The same, but if only a part is kept, this one: 0 = the left or top, 1 = the right or bottom.
+    pub fn load_part(&mut self, path: &Path, part: f32) -> Result<RgbImage> {
         let picture = decode(path).and_then(|picture| self.letterbox(picture)).map_err(|reason| {
             Error::Failed(format!("Could not read frame {}: {reason}", path.display()))
         })?;
-        let Some([left, top, width, height]) = self.part else { return Ok(picture) };
+        let Some((width, height)) = self.kept else { return Ok(picture) };
+        let offset = |room: u32| (room as f32 * part.clamp(0.0, 1.0)).round() as u32;
+        let (left, top) = (offset(self.width - width), offset(self.height - height));
         Ok(image::imageops::crop_imm(&picture, left, top, width, height).to_image())
     }
 

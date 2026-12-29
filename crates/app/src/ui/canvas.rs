@@ -42,7 +42,8 @@ enum Drag {
     Scale { overlay: Overlay, from: Pt },
     Rotate { overlay: Overlay, from: Pt },
     /// Which part of the picture the film shows. With how it was, and the way there is to go.
-    Part { shape: [u32; 2], at: f32, from: Pt, room: Pt },
+    /// `frame` is the picture it is for, if the part moves during the film.
+    Part { shape: [u32; 2], at: f32, frame: Option<usize>, from: Pt, room: Pt },
 }
 
 /// Between canvas units and the screen.
@@ -496,7 +497,13 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     let shape = p.shape?;
     let ((w, h), (width, height)) = (p.film_size(p.view), p.size_of(p.view));
     let room = pt((width - w) as f32 / height as f32, (height - h) as f32 / height as f32);
-    (room.len() > 0.01 && view.rect.contains(at)).then_some(Drag::Part { shape, at: p.shape_at, from: here, room })
+    (room.len() > 0.01 && view.rect.contains(at)).then_some(Drag::Part {
+        shape,
+        at: p.part_at(time),
+        frame: p.shape_moves.then(|| p.frame_near(engine.slot())).flatten(),
+        from: here,
+        room,
+    })
 }
 
 impl Drag {
@@ -522,10 +529,13 @@ impl Drag {
 
     fn moved_to(&self, to: Pt, modifiers: Modifiers) -> Action {
         match self {
-            Drag::Part { shape, at, from, room } => {
+            Drag::Part { shape, at, frame, from, room } => {
                 let by = to - *from;
                 let moved = if room.x > room.y { by.x / room.x } else { by.y / room.y };
                 let to = (at + moved).clamp(0.0, 1.0);
+                if let Some(frame) = *frame {
+                    return Action::SetPart { frame, at: Some(to) };
+                }
                 // The middle is what most people want, so it holds on a little.
                 Action::SetShape { shape: Some(*shape), at: if (to - 0.5).abs() < 0.03 { 0.5 } else { to } }
             }
@@ -675,7 +685,8 @@ fn film_rect(rect: Rect, engine: &Engine) -> Rect {
     let (p, view) = (&engine.project, engine.project.view);
     let ((w, h), (width, height)) = (p.film_size(view), p.size_of(view));
     let size = rect.size() * vec2(w as f32 / width as f32, h as f32 / height as f32);
-    Rect::from_min_size(rect.min + (rect.size() - size) * p.shape_at, size)
+    let part = p.part_at(p.time_of(engine.seen()));
+    Rect::from_min_size(rect.min + (rect.size() - size) * part, size)
 }
 
 /// Covers what the film leaves out: all but when it plays, as one still wants to see a hand there.

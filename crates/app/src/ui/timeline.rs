@@ -155,7 +155,7 @@ impl Timeline {
                         if let Some(texture) =
                             engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0).or_else(|| images.any(&p, 1.0)))
                         {
-                            paint_film_thumb(&painter, &texture, cell_rect, project);
+                            paint_film_thumb(&painter, &texture, cell_rect, project, project.part_at(i));
                         }
                         if let Some(words) = project.frames[i].words.as_ref().filter(|_| cell > 40.0) {
                             super::words::paint(&painter.with_clip_rect(cell_rect.intersect(ui.clip_rect())), images, words, cell_rect);
@@ -167,6 +167,11 @@ impl Timeline {
                         let picked = engine.picked.filter(|(a, b)| (*a..=*b).contains(&i));
                         if picked.is_some_and(|(a, _)| project.held(a) != picked.unwrap_or_default()) {
                             painter.rect_filled(whole, radius, ACCENT.gamma_multiply(0.3));
+                        }
+                        if project.shape.is_some() && project.shape_moves && project.frames[held.0].part.is_some() {
+                            let at = whole.left_bottom() + vec2(9.0_f32.min(whole.width() / 2.0), -9.0);
+                            painter.circle_filled(at, 8.0, Color32::from_black_alpha(170));
+                            painter.text(at, Align2::CENTER_CENTER, icon::CROP, FontId::proportional(12.0), TEXT);
                         }
                         if project.frames[held.0].pin.is_some() {
                             // Never wider than its picture, or one clicks on the one after.
@@ -493,14 +498,14 @@ impl Timeline {
 }
 
 /// A picture as the film shows it.
-fn paint_film_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect, project: &stopenmotion_core::Project) {
+fn paint_film_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect, project: &stopenmotion_core::Project, at: f32) {
     let ((w, h), (width, height)) = (project.film_size(project.view), project.size_of(project.view));
     if (w, h) == (width, height) {
         return paint_thumb(painter, texture, rect);
     }
     // The part of the picture, and of that the middle where the cell is too narrow.
     let part = vec2(w as f32 / width as f32, h as f32 / height as f32);
-    let from = (vec2(1.0, 1.0) - part) * project.shape_at;
+    let from = (vec2(1.0, 1.0) - part) * at;
     let aspect = w as f32 / h as f32;
     let (size, uv) = if rect.aspect_ratio() >= aspect {
         (vec2(rect.height() * aspect, rect.height()), Rect::from_min_size(from.to_pos2(), part))

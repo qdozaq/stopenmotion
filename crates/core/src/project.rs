@@ -20,6 +20,9 @@ pub struct Frame {
     /// Marked to come back to, with a note that may be empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,
+    /// If the part of the picture that the film shows moves: which part it is here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<f32>,
     /// Of a title card: what is written on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<Words>,
@@ -75,6 +78,8 @@ pub struct Project {
     pub shape: Option<[u32; 2]>,
     /// Which part of the picture that is, 0 = the left or top, 1 = the right or bottom.
     pub shape_at: f32,
+    /// Whether that part moves during the film, from one picture for which it was chosen to the next.
+    pub shape_moves: bool,
     /// Lines that divide the picture in thirds.
     pub show_grid: bool,
     pub show_guides: bool,
@@ -105,6 +110,7 @@ impl Default for Project {
             even_brightness: false,
             shape: None,
             shape_at: 0.5,
+            shape_moves: false,
             show_grid: false,
             show_guides: true,
             guides: Vec::new(),
@@ -132,6 +138,32 @@ impl Project {
             (part(height, w, h).min(width), height)
         } else {
             (width, part(width, h, w).min(height))
+        }
+    }
+
+    /// Which part of the picture the film shows at a frame: between two for which it was chosen it
+    /// glides from the one to the other.
+    pub fn part_at(&self, index: usize) -> f32 {
+        if !self.shape_moves {
+            return self.shape_at;
+        }
+        let chosen = |i: usize| self.frames[i].part.map(|part| (i, part));
+        let upto = (index + 1).min(self.frames.len());
+        let before = (0..upto).rev().find_map(chosen);
+        let after = (upto..self.frames.len()).find_map(chosen);
+        match (before, after) {
+            (Some((a, from)), Some((b, to))) => from + (to - from) * (index - a) as f32 / (b - a) as f32,
+            (Some((_, part)), None) | (None, Some((_, part))) => part,
+            (None, None) => self.shape_at,
+        }
+    }
+
+    /// Chooses the part that is shown at a picture; None = no longer there, but on the way.
+    pub fn set_part(&mut self, index: usize, part: Option<f32>) {
+        if index < self.frames.len() {
+            let (first, last) = self.held(index);
+            self.frames[first..=last].iter_mut().for_each(|f| f.part = None);
+            self.frames[first].part = part;
         }
     }
 
@@ -311,6 +343,9 @@ impl Project {
         // Beyond these no picture has any use for it.
         self.shape = self.shape.filter(|[w, h]| *w > 0 && *h > 0 && w.max(h) / w.min(h) < 10 && w.max(h) < &100_000);
         self.shape_at = if self.shape_at.is_finite() { self.shape_at.clamp(0.0, 1.0) } else { 0.5 };
+        for part in self.frames.iter_mut().map(|f| &mut f.part) {
+            *part = part.filter(|p| p.is_finite()).map(|p| p.clamp(0.0, 1.0));
+        }
         self.per_picture = self.per_picture.clamp(1, crate::holds::MAX_PER_PICTURE);
         self.live_at = self.live_at.min(self.frames.len());
         self.range = self.range.filter(|[a, b]| a <= b && *b < self.frames.len());
@@ -590,6 +625,27 @@ mod tests {
         assert_eq!(size(Some([16, 9])), (1920, 1080));
         assert_eq!(size(Some([0, 9])), (1920, 1080));
         assert_eq!(size(Some([1, 5000])), (1920, 1080));
+    }
+
+    #[test]
+    fn the_part_that_is_shown_glides_between_the_chosen_ones() {
+        let mut p = project(10);
+        p.shape_at = 0.3;
+        p.set_part(2, Some(0.0));
+        p.set_part(6, Some(1.0));
+        assert_eq!(p.part_at(4), 0.3, "it does not move until it is told to");
+        p.shape_moves = true;
+        assert_eq!([0, 2, 3, 4, 6, 9, 10].map(|i| p.part_at(i)), [0.0, 0.0, 0.25, 0.5, 1.0, 1.0, 1.0]);
+        // It belongs to its picture, however long that is held and wherever it goes.
+        p.hold(6, 3);
+        assert_eq!((p.part_at(8), p.frames.iter().filter(|f| f.part.is_some()).count()), (1.0, 2));
+        p.set_part(7, None);
+        assert_eq!(p.part_at(9), 0.0);
+        p.set_part(2, None);
+        assert_eq!(p.part_at(9), 0.3);
+        p.frames[1].part = Some(f32::NAN);
+        p.sanitize();
+        assert_eq!((p.part_at(1), project(0).part_at(5)), (0.3, 0.5));
     }
 
     #[test]

@@ -57,8 +57,8 @@ impl Project {
     pub fn replace(&mut self, index: usize, pictures: crate::Pictures) {
         let (first, last) = self.held(index);
         for frame in &mut self.frames[first..=last] {
-            let (id, pin) = (frame.id, frame.pin.take());
-            *frame = crate::Frame { pin, ..crate::Frame::new(id, pictures.clone()) };
+            let (id, pin, part) = (frame.id, frame.pin.take(), frame.part);
+            *frame = crate::Frame { pin, part, ..crate::Frame::new(id, pictures.clone()) };
         }
     }
 

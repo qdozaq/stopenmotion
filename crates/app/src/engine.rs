@@ -63,6 +63,7 @@ struct Edit {
     frames: Vec<Frame>,
     live_at: usize,
     range: Option<[usize; 2]>,
+    shape_moves: bool,
     guides: Vec<Guide>,
     overlays: Vec<Overlay>,
 }
@@ -946,6 +947,15 @@ impl Engine {
                 (self.project.shape, self.project.shape_at) = (shape, at);
                 self.project.sanitize();
                 self.changed();
+            }
+            Action::MoveShape { on } => {
+                self.edit("shape moves");
+                self.project.shape_moves = on;
+            }
+            Action::SetPart { frame, at } => {
+                self.check_frames(frame, frame)?;
+                self.edit(&format!("part {}", self.project.frames[self.project.held(frame).0].id));
+                self.project.set_part(frame, at.filter(|at| at.is_finite()).map(|at| at.clamp(0.0, 1.0)));
             }
             Action::ShowGrid { on } => {
                 self.project.show_grid = on;
@@ -1959,7 +1969,7 @@ impl Engine {
     /// Returns whether it was one of those.
     fn edit(&mut self, key: &str) -> bool {
         let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < UNDO_MERGE)
-            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("card ") || key.starts_with("overlay ") || matches!(key, "range" | "fps" | "delete"));
+            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("card ") || key.starts_with("part ") || key.starts_with("overlay ") || matches!(key, "range" | "fps" | "delete"));
         if !merge {
             self.undo.push(self.snapshot());
             if self.undo.len() > UNDO_LIMIT {
@@ -1991,6 +2001,7 @@ impl Engine {
             frames: p.frames.clone(),
             live_at: self.next_at(),
             range: p.range,
+            shape_moves: p.shape_moves,
             guides: p.guides.clone(),
             overlays: p.overlays.clone(),
         }
@@ -2025,7 +2036,7 @@ impl Engine {
         p.fps = edit.fps;
         self.picked = None;
         (p.frames, p.live_at, p.range) = (edit.frames, edit.live_at, edit.range);
-        (p.guides, p.overlays) = (edit.guides, edit.overlays);
+        (p.guides, p.overlays, p.shape_moves) = (edit.guides, edit.overlays, edit.shape_moves);
         self.angle_changed();
         if was_live {
             self.pos = self.project.live_at;
@@ -2314,7 +2325,7 @@ impl Engine {
                 let part = |side: u32, to: u32, of: u32| (side as f64 * to as f64 / of as f64).round() as u32;
                 (part(w, width, film_size.0).max(width), part(h, height, film_size.1).max(height))
             }),
-            part: self.project.shape_at,
+            parts: (a..=b).map(|i| self.project.part_at(i)).collect(),
             sound: None,
             paint: self.paint(a, b, width, height),
         };
@@ -2347,6 +2358,7 @@ impl Engine {
             }
             spec.frames = vec![spec.frames; times].concat();
             spec.gains = spec.gains.repeat(times);
+            spec.parts = spec.parts.repeat(times);
             let result = media::export(&spec, progress).map(Done::Exported).map_err(|e| e.to_string());
             let _ = std::fs::remove_file(&wav);
             result

@@ -102,11 +102,38 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     if shape.is_some() {
         let tip = "Which part of the picture the film shows. You can also drag it in the picture.";
         tipped_row(ui, "Part shown", tip, |ui, tip| {
+            if project.shape_moves {
+                // For the picture one is at, or the last one taken.
+                let here = project.frame_near(engine.slot());
+                let mut part = project.part_at(here.unwrap_or(0));
+                let slider = Slider::new(&mut part, 0.0..=1.0).show_value(false);
+                if ui.add_enabled(here.is_some(), slider).on_hover_text(tip).accessible_name("Part of the picture").changed()
+                    && let Some(frame) = here
+                {
+                    out.push(Action::SetPart { frame, at: Some(part) });
+                }
+                let chosen = here.map(|i| project.held(i).0).filter(|i| project.frames[*i].part.is_some());
+                if let Some(frame) = chosen
+                    && ui.small_button(icon::X).on_hover_text("No longer choose it at this picture; it glides past").accessible_name("Glide past").clicked()
+                {
+                    out.push(Action::SetPart { frame, at: None });
+                }
+                return;
+            }
             ui.add(Slider::new(&mut at, 0.0..=1.0).show_value(false)).on_hover_text(tip).accessible_name("Part of the picture");
             if at != 0.5 && ui.small_button("Centre").clicked() {
                 at = 0.5;
             }
         });
+        let mut moves = project.shape_moves;
+        let tip = "Go to a picture, drag the part to where the action is, go on to another picture and drag again. \
+                   In between it glides. The pictures you chose it at are marked in the timeline.";
+        if ui.checkbox(&mut moves, "Moves during the film").on_hover_text(tip).changed() {
+            out.push(Action::MoveShape { on: moves });
+        }
+        if moves && !project.frames.iter().any(|f| f.part.is_some()) {
+            ui.weak("Go to a picture and drag the bright part. Do that again at another one: in between it glides.");
+        }
     }
     if (shape, at) != (project.shape, project.shape_at) {
         out.push(Action::SetShape { shape, at });

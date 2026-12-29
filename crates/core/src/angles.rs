@@ -45,7 +45,7 @@ impl Frame {
     }
 
     pub(crate) fn new(id: u64, mut pictures: Pictures) -> Frame {
-        Frame { id, file: pictures.remove(&0).unwrap_or_default(), angles: pictures, pin: None, words: None }
+        Frame { id, file: pictures.remove(&0).unwrap_or_default(), angles: pictures, pin: None, part: None, words: None }
     }
 }
 
