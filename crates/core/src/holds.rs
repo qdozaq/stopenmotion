@@ -53,6 +53,15 @@ impl Project {
         wanted
     }
 
+    /// Puts another picture in the place of the one at a frame, for as long as that is held.
+    pub fn replace(&mut self, index: usize, pictures: crate::Pictures) {
+        let (first, last) = self.held(index);
+        for frame in &mut self.frames[first..=last] {
+            let (id, pin) = (frame.id, frame.pin.take());
+            *frame = crate::Frame { pin, ..crate::Frame::new(id, pictures.clone()) };
+        }
+    }
+
     /// The frame before the live slot, or the one the playhead is on.
     pub fn frame_near(&self, slot: Slot) -> Option<usize> {
         match slot {
@@ -78,9 +87,24 @@ impl Project {
         (from..self.frames.len()).chain(0..from).find(pinned)
     }
 
-    /// How many different pictures there are, counting one that comes back later again.
+    /// How many different pictures there are, counting one that comes back later again. Titles are
+    /// not pictures.
     pub fn picture_count(&self) -> usize {
-        (0..self.frames.len()).filter(|i| *i == 0 || !self.same_picture(i - 1, *i)).count()
+        self.pictures_before(self.frames.len())
+    }
+
+    /// How many of them begin in front of a frame.
+    pub fn pictures_before(&self, index: usize) -> usize {
+        let begins = |i: &usize| self.frames[*i].words.is_none() && (*i == 0 || !self.same_picture(i - 1, *i));
+        (0..index.min(self.frames.len())).filter(begins).count()
+    }
+
+    /// Keeps every picture up for this many frames. Titles stay as they are.
+    pub fn hold_all(&mut self, frames: usize) {
+        let mut i = 0;
+        while i < self.frames.len() {
+            i = if self.frames[i].words.is_some() { self.held(i).1 + 1 } else { self.held(i).0 + self.hold(i, frames) };
+        }
     }
 }
 

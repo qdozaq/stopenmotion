@@ -48,6 +48,8 @@ pub(super) struct Shot {
     epoch: u64,
     dir: PathBuf,
     began: Instant,
+    /// The picture that it replaces.
+    retake: Option<Retake>,
     parts: BTreeMap<u64, Part>,
 }
 
@@ -405,8 +407,13 @@ impl Engine {
         }
         let dir = store::frames_dir(&self.make_dir()?);
         self.halt();
+        let retake = self.retaking().then(|| {
+            let id = self.retake.as_ref().map_or(0, |r| r.id);
+            self.end_retake();
+            Retake { id, then: None }
+        });
         self.pos = self.project.live_at;
-        self.picked = None;
+        (self.picked, self.selected) = (None, Selected::None);
         // A camera that takes its own photos is watched by its live view, which looks the same.
         let view = self.project.view;
         if let Some(frame) = self.eyes.get(&view).filter(|e| e.takes_photos()).and_then(Eye::live_frame) {
@@ -426,7 +433,7 @@ impl Engine {
                 }
             }));
         }
-        self.shots.push_back(Shot { id, epoch: self.epoch, dir, began: Instant::now(), parts });
+        self.shots.push_back(Shot { id, epoch: self.epoch, dir, began: Instant::now(), retake, parts });
         self.take_pictures();
         Ok(())
     }
@@ -497,6 +504,12 @@ impl Engine {
                 }
             }
             if taken.is_empty() {
+                // It is still to be taken again, unless the user has moved on to something else.
+                if let Some(id) = shot.retake.map(|r| r.id).filter(|_| shot.epoch == self.epoch && self.slot() == Slot::Live)
+                    && let Some(frame) = self.project.frames.iter().position(|f| f.id == id)
+                {
+                    let _ = self.dispatch(Action::RetakeFrame { frame });
+                }
                 if let Some((_, why)) = failed.into_iter().next() {
                     let text = format!("{why} Nothing was captured.");
                     // One camera that stops can fail many at once.
@@ -510,12 +523,14 @@ impl Engine {
                 let text = format!("A picture was saved too late for its project. It is there as {}.", files.join(", "));
                 self.notify(Level::Warn, "camera", "picture late", text, None);
             } else {
-                self.add_shot(taken, sizes, failed);
+                self.add_shot(taken, sizes, failed, shot.retake);
             }
         }
     }
 
-    fn add_shot(&mut self, taken: Pictures, sizes: Vec<(u64, (u32, u32))>, failed: Vec<(u64, String)>) {
+    fn add_shot(
+        &mut self, taken: Pictures, sizes: Vec<(u64, (u32, u32))>, failed: Vec<(u64, String)>, retake: Option<Retake>,
+    ) {
         self.edit("capture");
         for (angle, size) in sizes {
             self.shutter_at = Some(Instant::now());
@@ -525,17 +540,27 @@ impl Engine {
             }
         }
         let live = self.slot() == Slot::Live;
-        let at = self.project.live_at;
-        let retake = self.retake.take();
-        // Angles that were not taken again keep the picture they had.
-        let mut pictures = retake.as_ref().map(|r| r.pictures.clone()).unwrap_or_default();
-        pictures.retain(|angle, _| self.project.has_angle(*angle));
-        pictures.extend(taken.clone());
-        let frames = retake.as_ref().map_or(self.project.per_picture, |r| r.frames);
-        self.project.insert_shots(at, vec![pictures; frames]);
-        if let Some(retake) = retake {
-            self.project.live_at = retake.live_at.min(self.project.frames.len());
-        }
+        let old = retake.as_ref().and_then(|r| self.project.frames.iter().position(|f| f.id == r.id));
+        let at = if let Some(at) = old {
+            // Angles that were not taken again keep the picture they had.
+            let mut pictures = self.project.frames[at].pictures();
+            pictures.extend(taken.clone());
+            self.project.replace(at, pictures);
+            at
+        } else {
+            // While another one is taken again, the live slot is only visiting there.
+            let at = self.retake.as_ref().map_or(self.project.live_at, |r| self.live_after(r.then));
+            self.project.insert_shots(at, vec![taken.clone(); self.project.per_picture]);
+            at
+        };
+        self.deed = Some(match old {
+            Some(_) => Deed { at: Instant::now(), text: "Replaced".into(), more: format!("frame {} has the new picture", at + 1) },
+            None => Deed {
+                at: Instant::now(),
+                text: "Taken".into(),
+                more: format!("{} so far", count(self.project.picture_count(), "picture", "pictures")),
+            },
+        });
         self.taken_at = Some(Instant::now());
         self.sound_out(sound::click());
         // What went wrong before has been overcome.

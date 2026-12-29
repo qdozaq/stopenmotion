@@ -621,6 +621,10 @@ fn moved(engine: &Engine, later: bool) -> Option<Action> {
 /// noticed right after the click.
 fn delete_near(engine: &Engine) -> Option<Action> {
     let project = &engine.project;
+    if engine.retaking() && engine.slot() == Slot::Live {
+        // This try, not a picture that happens to be near.
+        return Some(Action::KeepOld);
+    }
     let (from, to) = match (engine.picked, engine.slot()) {
         (Some(picked), _) => picked,
         (None, Slot::Live | Slot::Frame(_)) => project.held(project.frame_near(engine.slot())?),

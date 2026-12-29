@@ -437,7 +437,7 @@ fn paint_sound(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, e
 fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
     let sight = painter.clip_rect();
     let inside = painter.with_clip_rect(rect.intersect(sight));
-    let shown = clip.visible && engine.project.show_overlays;
+    let shown = clip.visible && (clip.in_film() || engine.project.show_overlays);
     if !shown || !engine.project.shows(clip) {
         painter.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
     }

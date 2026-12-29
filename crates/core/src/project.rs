@@ -185,7 +185,8 @@ impl Project {
         if !self.play_all || self.range.is_some() {
             return self.play_range();
         }
-        let shown = |o: &Overlay| o.visible && (self.show_overlays || o.in_film());
+        // Words are for pictures, and do not go on without them.
+        let shown = |o: &Overlay| o.visible && !o.is_text() && (self.show_overlays || o.in_film());
         Some((0, self.end_with(shown).checked_sub(1)?))
     }
 

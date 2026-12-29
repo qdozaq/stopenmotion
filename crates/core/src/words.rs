@@ -87,11 +87,31 @@ impl Project {
         // Pictures go on being taken in front of the credits, not after them.
         self.live_at = if after { live } else { self.live_at };
         if at == 0 && !after {
-            let by = frames as i64;
-            self.overlays.iter_mut().for_each(|o| o.start += by);
-            self.guides.iter_mut().for_each(|g| g.start += by);
+            self.shift_clips(frames as i64);
         }
         at
+    }
+
+    /// Moves all that goes along with the pictures.
+    pub fn shift_clips(&mut self, by: i64) {
+        self.overlays.iter_mut().for_each(|o| o.start += by);
+        self.guides.iter_mut().for_each(|g| g.start += by);
+    }
+
+    /// As [`remove`](Project::remove), but when a title at the start goes, all moves back again.
+    pub fn delete(&mut self, from: usize, to: usize) {
+        let titles = self.frames.iter().take_while(|f| f.words.is_some()).count();
+        self.remove(from, to);
+        let left = self.frames.iter().take_while(|f| f.words.is_some()).count();
+        if from == 0 && left < titles {
+            self.shift_clips(left as i64 - titles as i64);
+        }
+    }
+
+    /// What the film is called: its name, or as long as nobody has given it one, its title.
+    pub fn shown_name(&self) -> &str {
+        let title = self.frames.first().and_then(|f| f.words.as_ref()).map(Words::title);
+        title.filter(|t| self.name.starts_with("Untitled") && *t != "Empty").unwrap_or(&self.name)
     }
 
     /// Changes the words of the card that is up at a frame.
@@ -124,11 +144,19 @@ impl Project {
     /// Puts what is said over the pictures as it is said, in phrases short enough to read. `said`
     /// has each word with when it starts and ends, in frames of the film. All in one row.
     /// Returns how many phrases there are.
-    pub fn add_subtitles(&mut self, said: &[(String, f64, f64)], look: &Words) -> usize {
-        let phrases = phrases(said, self.fps);
+    /// `sound` is the clip they are said in: subtitles made for it before are replaced, and none
+    /// goes on after it.
+    pub fn add_subtitles(&mut self, sound: u64, said: &[(String, f64, f64)], look: &Words) -> usize {
+        let mut phrases = phrases(said, self.fps);
         if phrases.is_empty() {
             return 0;
         }
+        if let Some(end) = self.overlay(sound).and_then(|o| o.end(self.fps)) {
+            phrases.iter_mut().for_each(|p| p.2 = p.2.min(end - p.1).max(1));
+        }
+        let source = format!("said in {sound}");
+        self.overlays.retain(|o| o.source != source);
+        self.close_rows();
         self.overlays.iter_mut().for_each(|o| o.row += 1);
         for (text, start, frames) in &phrases {
             let id = self.new_id();
@@ -142,6 +170,7 @@ impl Project {
                 length: Some(*frames),
                 start: *start,
                 words: Some(words),
+                source: source.clone(),
                 ..Default::default()
             });
         }
@@ -162,29 +191,47 @@ impl Project {
     }
 }
 
-/// The most that is read easily in one go.
-const LINE: usize = 42;
+/// The most that is read easily in one go: two lines.
+const MOST_LETTERS: usize = 70;
 
-/// Words as phrases: what is said in one breath, up to a length that can be read. Each with its
-/// first frame and for how many it is up: long enough to read, but never into the next one.
+/// Words as phrases: whole sentences, or what is said in one breath. Longer ones are cut into parts
+/// of like length, after a comma if there is one near. Each with its first frame and for how many
+/// it is up: long enough to read, but never into the next one.
 fn phrases(said: &[(String, f64, f64)], fps: f64) -> Vec<(String, i64, i64)> {
-    let mut found: Vec<(String, f64, f64)> = Vec::new();
+    type Said = (String, f64, f64);
+    let mut sentences: Vec<Vec<Said>> = Vec::new();
     for (word, start, end) in said {
-        let word = word.trim();
+        let word = word.trim().to_owned();
         if word.is_empty() {
             continue;
         }
-        match found.last_mut() {
-            Some((text, _, last))
-                if start - *last < 0.35 * fps
-                    && !text.ends_with(['.', '!', '?', '…', '。', '؟'])
-                    && text.chars().count() + word.chars().count() < LINE =>
-            {
-                *text += " ";
-                *text += word;
-                *last = end.max(*last);
+        let ends = |w: &str| w.ends_with(['.', '!', '?', '…', '。', '؟']);
+        match sentences.last_mut() {
+            Some(s) if s.last().is_some_and(|(before, _, last)| !ends(before) && start - last < 0.6 * fps) => {
+                s.push((word, *start, *end));
             }
-            _ => found.push((word.to_owned(), *start, *end)),
+            _ => sentences.push(vec![(word, *start, *end)]),
+        }
+    }
+    let letters = |s: &[Said]| s.iter().map(|w| w.0.chars().count() + 1).sum::<usize>();
+    let mut found: Vec<Said> = Vec::new();
+    for sentence in sentences {
+        let parts = letters(&sentence).div_ceil(MOST_LETTERS);
+        let mut rest = &sentence[..];
+        for left in (1..=parts).rev() {
+            let goal = letters(rest) as f64 / left as f64;
+            let cost = |n: usize| {
+                let comma = rest[n - 1].0.ends_with([',', ';', ':', '،', '、']);
+                (letters(&rest[..n]) as f64 - goal).abs() - if comma { goal * 0.25 } else { 0.0 }
+            };
+            let last = (rest.len() + 1).saturating_sub(left).max(1);
+            let n = if left == 1 { rest.len() } else { (1..=last).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(1) };
+            let (part, more) = rest.split_at(n.min(rest.len()));
+            if let (Some(first), Some(end)) = (part.first(), part.last()) {
+                let text: Vec<&str> = part.iter().map(|w| w.0.as_str()).collect();
+                found.push((text.join(" "), first.1, end.2));
+            }
+            rest = more;
         }
     }
     let starts: Vec<i64> = found.iter().map(|p| p.1.floor() as i64).collect();
@@ -239,6 +286,20 @@ mod tests {
     }
 
     #[test]
+    fn without_the_title_all_is_where_it_was() {
+        let mut p = film(3);
+        p.overlays.push(Overlay { id: 50, count: 5, start: 1, ..Default::default() });
+        p.add_card(0, words("Bear"), "card.png", 24);
+        assert_eq!((p.shown_name(), p.picture_count(), p.pictures_before(25)), ("Bear", 3, 1));
+        p.delete(25, 25);
+        assert_eq!(p.overlays[0].start, 25);
+        p.delete(0, 23);
+        assert_eq!((p.overlays[0].start, p.frames.len(), p.shown_name()), (1, 2, "Untitled"));
+        p.hold_all(3);
+        assert_eq!((p.frames.len(), p.picture_count(), p.held(4)), (6, 2, (3, 5)));
+    }
+
+    #[test]
     fn pictures_go_on_before_the_credits() {
         let mut p = film(3);
         assert_eq!(p.add_card(3, words("The end"), "card.png", 2), 3);
@@ -288,18 +349,29 @@ mod tests {
         ]);
         let mut p = film(80);
         p.overlays.push(Overlay { id: 40, kind: Kind::Sound, count: 700, fps: 100.0, ..Default::default() });
-        assert_eq!(p.add_subtitles(&voice, &Words::default()), 3);
+        assert_eq!(p.add_subtitles(40, &voice, &Words::default()), 3);
         let clips: Vec<_> = p.front_first().iter().filter(|o| o.is_text()).map(|o| (o.words.as_ref().unwrap().text.clone(), o.start, o.length.unwrap())).collect();
         // The first ends where the next begins; the last is up for long enough to read.
         assert_eq!(clips, [("Hello there.".into(), 1, 9), ("Where are you?".into(), 10, 18), ("Here".into(), 60, 10)]);
         assert_eq!((p.rows(), p.overlay(40).unwrap().row), (2, 1));
         p.untangle();
         assert_eq!(p.rows(), 2, "none is on top of another");
-        // Long sentences are split, and words never lost.
+        // Again: they replace each other, and none outlasts the sound.
+        p.overlays[0].count = 540;
+        p.add_subtitles(40, &voice, &Words::default());
+        let texts: Vec<_> = p.overlays.iter().filter(|o| o.is_text()).collect();
+        assert_eq!((texts.len(), texts[2].end(p.fps)), (3, Some(65)));
+        // Long sentences are split evenly, and words never lost.
         let long: Vec<_> = (0..40).map(|i| (format!("word{i}"), i as f64 * 3.0, i as f64 * 3.0 + 3.0)).collect();
         let split = phrases(&long, 12.0);
-        assert!(split.len() > 5 && split.iter().all(|p| p.0.chars().count() <= LINE + 8));
+        let lengths: Vec<_> = split.iter().map(|p| p.0.chars().count()).collect();
+        assert!(split.len() == 4 && lengths.iter().all(|l| (55..80).contains(l)), "{lengths:?}");
         assert_eq!(split.iter().map(|p| p.0.split(' ').count()).sum::<usize>(), 40);
+        let bear = "Hello there little bear. Where are you going today? I am going to the moon.";
+        let bear: Vec<_> = bear.split(' ').enumerate().map(|(i, w)| (w.to_owned(), i as f64 * 4.0, i as f64 * 4.0 + 3.5)).collect();
+        assert_eq!(phrases(&bear, 12.0).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), [
+            "Hello there little bear.", "Where are you going today?", "I am going to the moon."
+        ]);
         assert!(phrases(&said(&[(" ", 0.0, 1.0)]), 12.0).is_empty());
     }
 

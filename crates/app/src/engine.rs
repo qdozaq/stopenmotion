@@ -75,13 +75,20 @@ struct Playback {
     only: Option<(usize, usize)>,
 }
 
+/// Taking a picture again. The old one stays in the film until the new one is there, so nothing
+/// can come between and leave a gap. Only the live slot moves in front of it.
 struct Retake {
-    /// Where pictures go after that.
-    live_at: usize,
-    /// What the frame had.
-    pictures: Pictures,
-    /// For how many frames it was held.
-    frames: usize,
+    /// The first frame of the picture.
+    id: u64,
+    /// The frame that pictures went in front of before; None = they went at the end.
+    then: Option<u64>,
+}
+
+/// What was just done, to say it in large type for a moment.
+pub struct Deed {
+    pub at: Instant,
+    pub text: String,
+    pub more: String,
 }
 
 pub struct Job {
@@ -93,6 +100,8 @@ pub struct Job {
     copies_project: bool,
     /// The folder of the sound it looks for words in.
     words_in: Option<String>,
+    /// Where an export goes.
+    out: Option<PathBuf>,
 }
 
 pub struct Notice {
@@ -102,8 +111,8 @@ pub struct Notice {
     pub at: Instant,
     /// Something to show in the file manager.
     pub path: Option<PathBuf>,
-    /// Can be undone from the message, for as long as this many edits are the last ones.
-    undo: Option<usize>,
+    /// The number of the edit it is about, which can be undone from the message while it is the last.
+    undo: Option<u64>,
     /// Takes a while to read.
     long: bool,
 }
@@ -212,6 +221,7 @@ pub struct Engine {
     pub timer_at: Option<Instant>,
     /// When the last picture was safely in the timeline.
     pub taken_at: Option<Instant>,
+    pub deed: Option<Deed>,
     opener: Arc<Cameras>,
     /// Phones that are or were connected.
     phones: Vec<CameraInfo>,
@@ -238,6 +248,10 @@ pub struct Engine {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     undo_key: Option<(String, Instant)>,
+    /// How many pictures the last edit has deleted.
+    deleted: usize,
+    /// Goes up with every edit, for messages that offer to undo one.
+    edits: u64,
     dirty: Option<Instant>,
     settings_dirty: Option<Instant>,
     simulated: bool,
@@ -282,6 +296,7 @@ impl Engine {
             shutter_at: None,
             timer_at: None,
             taken_at: None,
+            deed: None,
             opener: Arc::default(),
             phones: Vec::new(),
             looked_at: Instant::now(),
@@ -301,6 +316,8 @@ impl Engine {
             undo: Vec::new(),
             redo: Vec::new(),
             undo_key: None,
+            deleted: 0,
+            edits: 0,
             dirty: None,
             settings_dirty: None,
             simulated: false,
@@ -362,6 +379,11 @@ impl Engine {
     pub fn retaking(&self) -> bool {
         self.retake.is_some()
     }
+    /// The first frame of the picture that is being taken again.
+    pub fn retaken(&self) -> Option<usize> {
+        let id = self.retake.as_ref()?.id;
+        self.project.frames.iter().position(|f| f.id == id)
+    }
     /// First and last time that playback goes through.
     pub fn playing_span(&self) -> Option<(usize, usize)> {
         self.playback.as_ref().and_then(|p| p.only).or_else(|| self.project.play_span())
@@ -413,7 +435,8 @@ impl Engine {
     }
     /// The picture that is being replaced, from the angle that is shown.
     pub fn old_picture(&self) -> Option<PathBuf> {
-        let old = self.retake.as_ref()?.pictures.get(&self.project.view)?;
+        let id = self.retake.as_ref()?.id;
+        let old = self.project.frames.iter().find(|f| f.id == id)?.picture(self.project.view)?;
         Some(store::frames_dir(&self.dir).join(old))
     }
     /// Whether anything would be heard when all of it plays.
@@ -521,6 +544,20 @@ impl Engine {
     }
 
     fn apply(&mut self, action: Action) -> Outcome {
+        // What rearranges the film goes by where things really are.
+        if matches!(
+            action,
+            Action::DeleteFrames { .. }
+                | Action::DuplicateFrames { .. }
+                | Action::MoveFrames { .. }
+                | Action::SetLivePosition { .. }
+                | Action::ImportFrames { .. }
+                | Action::AddCard { .. }
+                | Action::AddAngle { .. }
+                | Action::RemoveAngle { .. }
+        ) {
+            self.end_retake();
+        }
         match action {
             Action::RefreshCameras => {
                 self.asked_to_look = true;
@@ -665,15 +702,21 @@ impl Engine {
             Action::DeleteFrames { from, to } => {
                 self.check_frames(from, to)?;
                 let was = self.slot();
+                let title = self.project.frames[from..=to].iter().all(|f| f.words.is_some());
                 let before = self.project.picture_count();
-                self.edit("delete");
-                self.project.remove(from, to);
-                let gone = before.saturating_sub(self.project.picture_count()).max(1);
-                let text = if gone == 1 { "Picture deleted".to_owned() } else { format!("{gone} pictures deleted") };
-                self.notify(Level::Info, "project", "frames deleted", text, None);
-                if let Some(notice) = self.notices.last_mut() {
-                    notice.undo = Some(self.undo.len());
+                // Several in quick succession are one edit, which one undo takes back.
+                if !self.edit("delete") {
+                    self.deleted = 0;
                 }
+                self.project.delete(from, to);
+                self.deleted += before.saturating_sub(self.project.picture_count());
+                let text = match self.deleted {
+                    _ if title => "Title deleted".to_owned(),
+                    0 | 1 => "Picture deleted".to_owned(),
+                    n => format!("{n} pictures deleted"),
+                };
+                self.deed = Some(Deed { at: Instant::now(), text: "Deleted".into(), more: text.to_lowercase() });
+                self.offer_undo("frames deleted", text);
                 self.picked = None;
                 self.pos = self.project.pos_of(match was {
                     Slot::Frame(i) if i > to => Slot::Frame(i - (to - from + 1)),
@@ -699,7 +742,11 @@ impl Engine {
                 if frames != last - first + 1 {
                     let was = self.slot();
                     self.edit(&format!("hold {}", self.project.frames[first].id));
+                    let title = first == 0 && self.project.frames[0].words.is_some();
                     self.project.hold(i, frames);
+                    if title {
+                        self.project.shift_clips(frames as i64 - (last - first + 1) as i64);
+                    }
                     self.pos = self.project.pos_of(match was {
                         Slot::Frame(at) if at > last => Slot::Frame(at + frames - (last - first + 1)),
                         Slot::Frame(at) if at >= first => Slot::Frame(at.min(first + frames - 1)),
@@ -718,31 +765,24 @@ impl Engine {
             }
             Action::RetakeFrame { frame } => {
                 self.check_frames(frame, frame)?;
-                let (frame, last) = self.project.held(frame);
-                if self.project.frames[frame].words.is_some() {
+                let first = self.project.held(frame).0;
+                if self.project.frames[first].words.is_some() {
                     return Err("This is a title. Change its words in the side panel.".into());
                 }
-                self.edit("retake");
-                self.taken_at = None;
-                self.retake = Some(Retake {
-                    frames: last - frame + 1,
-                    // Taking the frame out and putting one in cancel out, so this still holds then.
-                    live_at: self.project.live_at,
-                    pictures: self.project.frames[frame].pictures(),
-                });
-                self.project.remove(frame, last);
-                self.project.live_at = frame;
-                self.pos = frame;
-                self.picked = None;
+                self.end_retake();
+                self.halt();
+                let then = self.project.frames.get(self.project.live_at).map(|f| f.id);
+                self.retake = Some(Retake { id: self.project.frames[first].id, then });
+                self.project.live_at = first;
+                self.pos = first;
+                (self.picked, self.selected, self.deed) = (None, Selected::None, None);
+                self.forget_look();
             }
             Action::KeepOld => {
-                let Some(retake) = self.retake.take() else { return Err("No picture is being taken again".into()) };
-                self.edit("keep old");
-                let at = self.project.live_at;
-                self.project.insert_shots(at, vec![retake.pictures; retake.frames]);
-                self.project.live_at = retake.live_at;
-                self.pos = self.project.pos_of(Slot::Frame(at));
-                self.picked = Some(self.project.held(at));
+                let id = self.retake.as_ref().ok_or("No picture is being taken again")?.id;
+                self.end_retake();
+                let first = self.project.frames.iter().position(|f| f.id == id).unwrap_or(0);
+                self.go(self.project.pos_of(Slot::Frame(first)));
             }
             Action::Pin { frame, note } => {
                 let at = match self.slot() {
@@ -764,7 +804,6 @@ impl Engine {
             }
             Action::SetLivePosition { at } => {
                 self.edit("live");
-                self.retake = None;
                 self.project.live_at = at.min(self.project.frames.len());
                 self.pos = self.project.live_at;
                 self.picked = None;
@@ -784,9 +823,13 @@ impl Engine {
                 let color = *words.card.get_or_insert([18, 18, 20]);
                 let file = self.card_file(color)?;
                 self.edit("new card");
-                let at = at.unwrap_or(self.project.frames.len());
                 let frames = frames.unwrap_or((self.project.fps * 2.0).round() as usize);
-                let first = self.project.add_card(at, words, &file, frames);
+                let before_all = at == Some(0) && self.project.frames.is_empty();
+                let first = self.project.add_card(at.unwrap_or(self.project.frames.len()), words, &file, frames);
+                if before_all {
+                    // It is the title of what is still to be filmed.
+                    self.project.live_at = self.project.frames.len();
+                }
                 self.selected = Selected::None;
                 self.go(self.project.pos_of(Slot::Frame(first)));
             }
@@ -831,7 +874,7 @@ impl Engine {
                 }
                 self.edit("new subtitles");
                 let look = Words { place: stopenmotion_core::words::Place::Bottom, size: 0.065, ..Default::default() };
-                let n = self.project.add_subtitles(&said, &look);
+                let n = self.project.add_subtitles(id, &said, &look);
                 let text = format!("Added {}. Click one in the timeline to change what it says.", count(n, "subtitle", "subtitles"));
                 self.notify(Level::Info, "project", "subtitles", text, None);
             }
@@ -884,7 +927,9 @@ impl Engine {
                     return Err("That path is locked. Unlock it first.".into());
                 }
                 self.edit("delete guide");
+                let name = self.project.guide(id).map_or("Path".into(), |g| g.name.clone());
                 self.project.guides.retain(|g| g.id != id);
+                self.offer_undo("guide deleted", format!("{name} deleted"));
             }
             Action::ShowOverlays { on } => {
                 self.project.show_overlays = on;
@@ -955,15 +1000,17 @@ impl Engine {
             }
             Action::CutOverlay { id, at } => return self.cut(id, at),
             Action::DeleteOverlay { id } => {
-                self.unlocked(id)?;
+                let clip = self.unlocked(id)?;
+                let name = clip.words.as_ref().map_or(clip.name.clone(), |w| format!("“{}”", w.title()));
                 self.edit("delete overlay");
                 self.project.delete_overlay(id);
+                self.offer_undo("overlay deleted", format!("{name} deleted"));
             }
             Action::Select { item } => {
                 // Go to the angle it belongs to.
                 let angle = match item {
                     Selected::Guide(id) => self.project.guide(id).map(|g| g.angle),
-                    Selected::Overlay(id) => self.project.overlay(id).filter(|o| !o.is_sound()).map(|o| o.angle),
+                    Selected::Overlay(id) => self.project.overlay(id).filter(|o| !o.in_film()).map(|o| o.angle),
                     Selected::None => None,
                 };
                 if let Some(angle) = angle {
@@ -1147,6 +1194,27 @@ impl Engine {
         Ok(())
     }
 
+    /// Goes back to where pictures went before one was taken again. The old picture stays.
+    fn end_retake(&mut self) {
+        let Some(Retake { then, .. }) = self.retake.take() else { return };
+        let slot = self.slot();
+        self.project.live_at = self.live_after(then);
+        self.pos = self.project.pos_of(slot);
+        self.forget_look();
+    }
+
+    /// Where the live slot goes to be in front of this frame, or at the end.
+    fn live_after(&self, then: Option<u64>) -> usize {
+        let at = then.and_then(|id| self.project.frames.iter().position(|f| f.id == id));
+        at.unwrap_or(self.project.frames.len())
+    }
+
+    /// The film as it is without what is only for the moment.
+    fn lasting(&self) -> Project {
+        let live_at = self.retake.as_ref().map_or(self.project.live_at, |r| self.live_after(r.then));
+        Project { live_at, ..self.project.clone() }
+    }
+
     /// Moves the playhead. The frame it lands on is picked, so that Delete means that frame
     /// and not something selected in the picture earlier.
     fn go(&mut self, pos: usize) {
@@ -1249,8 +1317,8 @@ impl Engine {
                 self.log.add(Level::Warn, "app", "settings not saved", json!(e.to_string()));
             }
         }
-        let undone = self.undo.len();
-        self.notices.retain(|n| n.undo.is_none_or(|at| at == undone));
+        let last = self.edits;
+        self.notices.retain(|n| n.undo.is_none_or(|edit| edit == last));
         // Whoever exports a long film is elsewhere when it is done, and wants to know where it is.
         let stays = |n: &Notice| match (n.level, &n.path, n.undo) {
             (_, Some(_), _) => 3600,
@@ -1318,7 +1386,7 @@ impl Engine {
                             false
                         }
                     };
-                let project = Project { name: folder_name(&path), ..self.project.clone() };
+                let project = Project { name: folder_name(&path), ..self.lasting() };
                 if !gone_on {
                     let _ = std::fs::remove_dir_all(&path);
                 } else if let Err(e) = store::save(&path, &project) {
@@ -1408,7 +1476,16 @@ impl Engine {
 
     /// Whether a message still is about the last thing that was done, so that undo takes that back.
     pub fn can_take_back(&self, notice: &Notice) -> bool {
-        notice.undo == Some(self.undo.len())
+        notice.undo == Some(self.edits)
+    }
+
+    /// Says that something was deleted, and offers to undo it.
+    fn offer_undo(&mut self, event: &str, text: String) {
+        self.notices.retain(|n| n.undo.is_none());
+        self.notify(Level::Info, "project", event, text, None);
+        if let Some(notice) = self.notices.last_mut() {
+            notice.undo = Some(self.edits);
+        }
     }
 
     fn fresh_id(&mut self) -> u64 {
@@ -1432,6 +1509,7 @@ impl Engine {
             outlives_project,
             copies_project: false,
             words_in: None,
+            out: None,
         });
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
@@ -1747,9 +1825,10 @@ impl Engine {
     // ---- History ----
 
     /// Call before changing what undo covers. Quick changes with the same key undo together.
-    fn edit(&mut self, key: &str) {
+    /// Returns whether it was one of those.
+    fn edit(&mut self, key: &str) -> bool {
         let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < UNDO_MERGE)
-            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("card ") || key.starts_with("overlay ") || matches!(key, "range" | "fps"));
+            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("card ") || key.starts_with("overlay ") || matches!(key, "range" | "fps" | "delete"));
         if !merge {
             self.undo.push(self.snapshot());
             if self.undo.len() > UNDO_LIMIT {
@@ -1757,8 +1836,9 @@ impl Engine {
             }
         }
         self.undo_key = Some((key.to_owned(), Instant::now()));
+        self.edits += 1;
         self.redo.clear();
-        if matches!(key, "delete" | "live" | "move" | "retake" | "keep old" | "import") {
+        if matches!(key, "delete" | "live" | "move" | "import") {
             // The picture before the live view may be another one now.
             self.forget_look();
             self.recalled = None;
@@ -1767,6 +1847,7 @@ impl Engine {
             self.halt();
         }
         self.changed();
+        merge
     }
 
     fn snapshot(&self) -> Edit {
@@ -1785,8 +1866,13 @@ impl Engine {
     }
 
     fn step_history(&mut self, back: bool) -> Outcome {
+        if self.retaking() {
+            // Nothing has been done yet that could be taken back.
+            return self.apply(Action::KeepOld);
+        }
         let was_live = self.slot() == Slot::Live;
         self.halt();
+        self.deed = None;
         let now = self.snapshot();
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let edit = from.pop().ok_or(if back { "Nothing to undo" } else { "Nothing to redo" })?;
@@ -1807,7 +1893,6 @@ impl Engine {
         // With the clips, whose places depend on it.
         p.fps = edit.fps;
         self.picked = None;
-        self.retake = None;
         (p.frames, p.live_at, p.range) = (edit.frames, edit.live_at, edit.range);
         (p.guides, p.overlays) = (edit.guides, edit.overlays);
         self.angle_changed();
@@ -1815,6 +1900,7 @@ impl Engine {
             self.pos = self.project.live_at;
         }
         self.undo_key = None;
+        self.edits += 1;
         self.forget_look();
         self.recalled = None;
         self.changed();
@@ -1837,7 +1923,7 @@ impl Engine {
     pub fn save_now(&mut self) -> Outcome {
         if self.dirty.is_some() && self.worth_saving() {
             let dir = self.make_dir()?;
-            store::save(&dir, &self.project)
+            store::save(&dir, &self.lasting())
                 .map_err(|e| format!("Could not save the project in {}: {e}", dir.display()))?;
         }
         self.dirty = None;
@@ -1916,6 +2002,7 @@ impl Engine {
             self.receive(message);
         }
         self.finish_captures();
+        self.end_retake();
         if self.lost() {
             // Nowhere to save to, and no reason to be stuck here.
             if self.dirty.take().is_some() {
@@ -2065,6 +2152,16 @@ impl Engine {
             return Err("The export size must be between 16 and 8192 pixels".into());
         }
         // By all frames, not just the exported ones, so that it looks as it does when played.
+        // Another export may be on its way to the same place.
+        let taken = |out: &PathBuf| self.jobs.iter().any(|j| j.out.as_ref() == Some(out));
+        if taken(&out) {
+            let ending = out.extension().filter(|_| format.is_video()).map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+            let name = out.file_name().unwrap_or_default().to_string_lossy();
+            let stem = name.strip_suffix(ending.as_str()).unwrap_or(&name).to_owned();
+            let next = (2..).map(|n| out.with_file_name(format!("{stem} {n}{ending}")));
+            out = next.into_iter().find(|p| !taken(p) && !p.exists()).unwrap_or(out);
+        }
+        let place = out.clone();
         let times = times.clamp(1, 1000);
         let dir = store::frames_dir(&self.dir);
         let even = self.project.even_brightness.then(|| (dir.clone(), files.clone(), self.evening.levels.clone()));
@@ -2119,6 +2216,9 @@ impl Engine {
             let _ = std::fs::remove_file(&wav);
             result
         });
+        if let Some(job) = self.jobs.last_mut() {
+            job.out = Some(place);
+        }
         Ok(())
     }
 

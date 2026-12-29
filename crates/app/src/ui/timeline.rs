@@ -312,7 +312,8 @@ impl Timeline {
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
         {
             self.drag = match (end_at(p), project.slot(pos_at(p.x))) {
-                (Some(i), _) => Some(Drag::Hold(project.frames[i].id)),
+                // By its first frame, as the others may go.
+                (Some(i), _) => Some(Drag::Hold(project.frames[project.held(i).0].id)),
                 (None, Slot::Frame(i)) => Some(Drag::Frame(project.frames[i].id)),
                 _ => None,
             };

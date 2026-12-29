@@ -366,7 +366,7 @@ fn pictures_are_held_and_taken_on_twos() {
     assert_eq!((f.len(), &f[4]), (6, &f[5]));
     // A held picture is taken again and deleted as a whole.
     let state = app.input(json!([{ "key": "Home" }, { "key": "ArrowRight" }, { "key": "ArrowRight" }, { "key": "T" }]));
-    assert_eq!((frames(&state), &state["retaking"], state["playhead"]["pos"].as_u64()), (3, &json!(true), Some(1)));
+    assert_eq!((frames(&state), &state["retaking"], state["playhead"]["pos"].as_u64()), (6, &json!(true), Some(1)));
     let state = app.input(json!({ "key": "Space" }));
     let g = files(&state);
     assert_eq!((g.len(), &g[1], &g[3], g[1] == f[1]), (6, &g[3], &g[1], false));
@@ -380,7 +380,7 @@ fn the_old_picture_can_be_kept_after_all() {
     let before = files(&app.post("/simulate", json!({ "frames": 5, "camera": "sim" })));
     app.act(json!({ "type": "goto_frame", "frame": 2 }));
     let state = app.input(json!({ "click": "Take again" }));
-    assert_eq!((frames(&state), &state["retaking"]), (4, &json!(true)));
+    assert_eq!((frames(&state), &state["retaking"]), (5, &json!(true)));
     let state = app.input(json!({ "key": "Escape" }));
     assert_eq!((files(&state), &state["playhead"]), (before, &json!({ "pos": 2, "slot": { "frame": 2 } })));
     assert_eq!(state["project"]["live_at"], 5);
@@ -717,6 +717,99 @@ fn text_and_buttons_can_be_larger() {
     assert!(app.fail(json!({ "type": "set_scale", "scale": 9 })).contains("0.8 to 2"));
 }
 
+#[test]
+fn nothing_can_come_between_a_picture_and_its_replacement() {
+    let app = App::start();
+    let taken = files(&app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "Space" }, { "key": "Space" }, { "key": "Space" }])));
+    app.act(json!([{ "type": "pin", "frame": 2, "note": "thumb" }, { "type": "set_range", "range": [2, 2] }]));
+    let again = |frame: usize| {
+        app.act(json!({ "type": "goto_frame", "frame": frame }));
+        let state = app.input(json!({ "key": "T" }));
+        assert_eq!((files(&state), &state["retaking"], state["playhead"]["pos"].as_u64()), (taken.clone(), &json!(true), Some(frame as u64)));
+    };
+    let as_before = |state: &Value| {
+        assert_eq!((files(state), &state["retaking"], state["project"]["live_at"].as_u64()), (taken.clone(), &json!(false), Some(5)));
+        assert_eq!((&state["project"]["frames"][2]["pin"], &state["project"]["range"]), (&json!("thumb"), &json!([2, 2])));
+    };
+    // Delete means this try, not a neighbour. Undo and Esc keep the old one too.
+    for key in ["Delete", "U", "Escape"] {
+        again(2);
+        as_before(&app.input(json!({ "key": key })));
+    }
+    // Another one, or going to the end, forgets the first try.
+    again(2);
+    again(4);
+    as_before(&app.input(json!({ "key": "Escape" })));
+    again(1);
+    as_before(&app.act(json!({ "type": "set_live_position", "at": 5 })));
+    // The new picture takes the place of the old one, with its pin, and undo brings that back.
+    again(2);
+    let state = app.input(json!({ "key": "Space" }));
+    let now = files(&state);
+    assert_eq!((&now[..2], &now[3..], now.len(), now[2] == taken[2]), (&taken[..2], &taken[3..], 5, false));
+    assert_eq!((state["playhead"]["pos"].as_u64(), &state["project"]["frames"][2]["pin"]), (Some(5), &json!("thumb")));
+    as_before(&app.input(json!({ "key": "U" })));
+    // Not even closing the app.
+    again(2);
+    let dir = app.quit();
+    let app = App::start_in(dir);
+    as_before(&app.state());
+}
+
+#[test]
+fn a_late_photo_goes_where_it_was_meant_for() {
+    let app = App::start();
+    app.act(json!({ "type": "select_camera", "id": "sim-dslr" }));
+    app.until("the camera runs", |s| s["camera"]["status"] == "running" && !s["camera"]["size"].is_null());
+    let taken = files(&app.input(json!([{ "key": "Space" }, { "key": "Space" }])));
+    // While the camera is busy with one for the end, one asks to take another again.
+    let quick = |action: Value| drop(app.http("POST", "/action?wait=0", &action.to_string(), ""));
+    quick(json!([{ "type": "capture" }, { "type": "retake_frame", "frame": 0 }]));
+    let state = app.until("it arrived", |s| frames(s) == 3);
+    assert_eq!((&files(&state)[..2], &state["retaking"], &state["playhead"]["slot"]), (&taken[..], &json!(true), &json!("live")));
+    app.input(json!({ "key": "Space" }));
+    let state = app.until("it was replaced", |s| s["captures_pending"] == 0);
+    let now = files(&state);
+    assert_eq!((now.len(), &now[1], now[0] == taken[0], state["project"]["live_at"].as_u64()), (3, &taken[1], false, Some(3)));
+}
+
+#[test]
+fn several_deleted_at_once_come_back_at_once() {
+    let app = App::start();
+    let start = files(&app.post("/simulate", json!({ "frames": 12 })));
+    let state = app.input(json!(vec![json!({ "key": "Delete" }); 7]));
+    assert_eq!(frames(&state), 5);
+    assert!(state["notices"].to_string().contains("7 pictures deleted"), "{}", state["notices"]);
+    assert_eq!(files(&app.input(json!({ "click": "Undo" }))), start);
+}
+
+#[test]
+fn a_title_comes_first_and_goes_without_a_trace() {
+    let app = App::start();
+    app.act(json!({ "type": "add_card", "at": 0, "words": { "text": "Bear" }, "frames": 10 }));
+    let state = app.input(json!([{ "key": "L" }, { "key": "Space" }, { "key": "Space" }]));
+    assert!(state["project"]["frames"][0]["words"]["text"] == "Bear" && frames(&state) == 12, "pictures come after the title");
+    let state = app.post("/simulate", json!({ "frames": 6, "words": ["one", "two"] }));
+    let start = state["project"]["overlays"][0]["start"].clone();
+    app.act(json!([{ "type": "add_card", "at": 0, "words": { "text": "Bear" }, "frames": 10 }, { "type": "hold", "frame": 0, "frames": 15 }]));
+    assert_eq!(app.state()["project"]["overlays"][0]["start"].as_i64(), start.as_i64().map(|s| s + 15));
+    let state = app.act(json!({ "type": "delete_frames", "from": 0, "to": 14 }));
+    assert_eq!(state["project"]["overlays"][0]["start"], start);
+    assert!(state["notices"].to_string().contains("Title deleted"));
+}
+
+#[test]
+fn two_exports_at_once_do_not_overwrite_each_other() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 30 }));
+    let out = tempfile::tempdir().unwrap();
+    let film = out.path().join("film.mp4");
+    let export = |size: Value| json!({ "type": "export", "format": "mp4", "out": film, "size": size });
+    app.act(json!([export(json!([960, 540])), export(json!([480, 270]))]));
+    assert_eq!(ffprobe(&film).split(',').nth(1), Some("960"));
+    assert_eq!(ffprobe(&out.path().join("film 2.mp4")).split(',').nth(1), Some("480"));
+}
+
 /// Mean brightness of a square of the screenshot around a canvas point.
 fn look(image: &image::RgbImage, at: [f64; 2]) -> [f64; 3] {
     let mut sum = [0.0; 3];
@@ -982,7 +1075,7 @@ fn taking_a_frame_again_replaces_just_that_one() {
     let app = App::start();
     let before = files(&app.post("/simulate", json!({ "frames": 5 })));
     let state = app.act(json!({ "type": "retake_frame", "frame": 2 }));
-    assert_eq!((frames(&state), &state["playhead"]), (4, &json!({ "pos": 2, "slot": "live" })));
+    assert_eq!((frames(&state), &state["playhead"]), (5, &json!({ "pos": 2, "slot": "live" })));
     assert_eq!(files(&app.input(json!({ "key": "Z", "modifiers": ["command"] }))), before, "one undo is enough");
     app.act(json!({ "type": "retake_frame", "frame": 2 }));
     let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
