@@ -118,7 +118,7 @@ fn pins(f: &mut Flow, engine: &Engine, out: &mut Actions) {
             let size = vec2(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_button(ui, icon::CHECK, "Remove marker", false, true).clicked() {
+                if icon_button(ui, icon::X, "Remove marker", false, true).clicked() {
                     out.push(Action::Pin { frame: Some(i), note: None });
                 }
                 let seconds = i as f64 / project.fps;
