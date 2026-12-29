@@ -57,19 +57,10 @@ impl Timeline {
 
     pub fn show(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
         let area = ui.max_rect();
-        // From the next pass on, when what was added is there.
-        let now = ui.ctx().cumulative_pass_nr();
-        let wanted = ui.data(|d| d.get_temp::<u64>(super::words::fit_wanted())).is_some_and(|since| since < now);
-        if wanted {
-            ui.data_mut(|d| d.remove::<u64>(super::words::fit_wanted()));
-        }
-        if std::mem::take(&mut self.fit) || wanted {
+        if std::mem::take(&mut self.fit) {
             let slots = (engine.project.frames.len() + 1).max(1) as f32;
             let zoom = ((area.width() - 24.0) / slots).clamp(12.0, 108.0);
-            // After adding something only ever smaller: whoever has zoomed out wants it so.
-            if !wanted || zoom < engine.ui.timeline_zoom {
-                out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
-            }
+            out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
         let bar = Rect::from_min_size(area.min, vec2(area.width(), BAR));
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 0.0))), |ui| {
@@ -127,8 +118,7 @@ impl Timeline {
                 }
             }
 
-            // Titles in one piece however small they are, or one could not read them.
-            let grouped = |i: usize| cell > 20.0 || project.frames[i].words.is_some();
+            let grouped = cell > 20.0;
             for pos in first..last {
                 let cell_rect = Rect::from_min_size(pos2(x_of(pos), cells.top()), vec2((cell - GAP).max(1.0), CELL - 6.0));
                 let radius = CornerRadius::same(if cell > 20.0 { 4 } else { 0 });
@@ -138,16 +128,16 @@ impl Timeline {
                         painter.rect_stroke(cell_rect, radius, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
                     }
                     // The rest of a held picture is painted with its first frame.
-                    Slot::Frame(i) if grouped(i) && project.held(i).0 < i && pos > first => {}
+                    Slot::Frame(i) if grouped && project.held(i).0 < i && pos > first => {}
                     Slot::Frame(i) => {
-                        let held = if grouped(i) { project.held(i) } else { (i, i) };
+                        let held = if grouped { project.held(i) } else { (i, i) };
                         let whole = Rect::from_min_max(
                             pos2(x_of(pos) - (i - held.0) as f32 * cell, cell_rect.top()),
                             pos2(x_of(pos) + (held.1 - i + 1) as f32 * cell - GAP, cell_rect.bottom()),
                         );
                         let cell_rect = Rect::from_min_size(whole.min, cell_rect.size());
                         if held.1 > held.0 {
-                            paint_hold(&painter, whole, cell, radius, project.frames[i].words.as_ref());
+                            paint_hold(&painter, whole, cell, radius);
                         }
                         painter.rect_filled(cell_rect, radius, Color32::BLACK);
                         if engine.frame_path(i).is_none() && cell > 20.0 {
@@ -158,9 +148,6 @@ impl Timeline {
                             engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0).or_else(|| images.any(&p, 1.0)))
                         {
                             paint_film_thumb(&painter, &texture, cell_rect, project, project.part_at(i));
-                        }
-                        if let Some(words) = project.frames[i].words.as_ref().filter(|_| cell > 40.0) {
-                            super::words::paint(&painter.with_clip_rect(cell_rect.intersect(ui.clip_rect())), images, words, cell_rect);
                         }
                         let outside = project.range.is_some_and(|[a, b]| i < a || i > b);
                         if outside {
@@ -432,11 +419,7 @@ impl Timeline {
             let many = (from, to) != (i, i) && (from, to) != (first, last);
             let (from, to) = if many { (from, to) } else { (first, last) };
             let frames = to - from + 1;
-            ui.weak(match &project.frames[i].words {
-                _ if many => format!("Frames {} to {}", from + 1, to + 1),
-                Some(words) => super::words::in_order(words.title()),
-                None => format!("Frame {}", first + 1),
-            });
+            ui.weak(if many { format!("Frames {} to {}", from + 1, to + 1) } else { format!("Frame {}", first + 1) });
             if !many {
                 ui.horizontal(|ui| {
                     ui.label("Hold");
@@ -534,21 +517,7 @@ pub fn paint_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect:
 }
 
 /// The time a picture stays up after its first frame, as one piece with it.
-fn paint_hold(
-    painter: &egui::Painter, whole: Rect, cell: f32, radius: CornerRadius, title: Option<&stopenmotion_core::Words>,
-) {
-    if let Some(words) = title {
-        // As its card, with the title large enough to tell one scene from the next.
-        let colour = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-        painter.rect_filled(whole, radius, colour(words.card.unwrap_or_default()));
-        painter.rect_stroke(whole, radius, Stroke::new(1.0, theme::HOVER), StrokeKind::Inside);
-        let room = whole.with_min_x(whole.left() + cell + 8.0).with_max_x(whole.right() - 6.0);
-        let text = super::words::in_order(words.title());
-        let galley = painter.layout_no_wrap(text, FontId::proportional(14.0), colour(words.color));
-        let at = pos2(room.left(), room.center().y - galley.size().y / 2.0);
-        painter.with_clip_rect(room.intersect(painter.clip_rect())).galley(at, galley, TEXT);
-        return;
-    }
+fn paint_hold(painter: &egui::Painter, whole: Rect, cell: f32, radius: CornerRadius) {
     painter.rect_filled(whole, radius, theme::RAISED);
     let y = whole.center().y;
     let line = Stroke::new(2.0, WEAK);
@@ -593,8 +562,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
     });
 
     let wide = area.width() > 960.0;
-    // Words never go on after the film, so with nothing else there is nothing to choose.
-    let choice = project.overlays.iter().any(|o| !o.is_text());
+    let choice = !project.overlays.is_empty();
     // The button is in its place even when there is no choice, or Take picture would move.
     let middle = Rect::from_center_size(area.center(), vec2(if wide { 424.0 } else { 336.0 }, BAR));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {

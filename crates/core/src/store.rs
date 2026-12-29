@@ -38,7 +38,7 @@ pub fn overlays_dir(dir: &Path) -> PathBuf {
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let version = if project.has_words() { 3 } else if project.angles.is_empty() { 1 } else { 2 };
+    let version = if project.angles.is_empty() { 1 } else { 2 };
     let json = serde_json::to_vec_pretty(&Project { version, ..project.clone() }).map_err(io::Error::other)?;
     write_atomic(&dir.join(FILE), &json)
 }
@@ -69,12 +69,14 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
         io::ErrorKind::NotFound => format!("{} is not a stopenmotion project (no {FILE} in it)", dir.display()),
         _ => format!("Could not read {}: {e}", path.display()),
     })?;
-    let mut project: Project =
-        serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))?;
-    if project.version > crate::project::VERSION {
-        return Err("This project was made with a newer version of stopenmotion".into());
+    let damaged = |e: serde_json::Error| format!("{} is damaged: {e}", path.display());
+    // First, because a later version may hold things that cannot be read here.
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(damaged)?;
+    if json["version"].as_u64().is_some_and(|v| v > crate::project::VERSION.into()) {
+        return Err("This project was made with another version of stopenmotion, and uses something this one does not have".into());
     }
-    project.overlays.retain(|o| o.is_text() || is_plain(&o.dir) && is_plain(&o.ext));
+    let mut project: Project = serde_json::from_value(json).map_err(damaged)?;
+    project.overlays.retain(|o| is_plain(&o.dir) && is_plain(&o.ext));
     project.sanitize();
     for i in (0..project.frames.len()).rev() {
         let frame = &mut project.frames[i];
@@ -212,6 +214,6 @@ mod tests {
         fs::write(dir.path().join(FILE), "{ nope").unwrap();
         assert!(load(dir.path()).err().unwrap().contains("damaged"));
         fs::write(dir.path().join(FILE), r#"{"version": 99}"#).unwrap();
-        assert!(load(dir.path()).err().unwrap().contains("newer"));
+        assert!(load(dir.path()).err().unwrap().contains("another version"));
     }
 }

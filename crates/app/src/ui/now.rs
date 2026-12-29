@@ -351,8 +351,7 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             if engine.camera().is_none() && engine.can_capture() {
                 return no_camera(ui, engine);
             }
-            // Credits come after everything, so what is before them is the end.
-            let more = if project.frames[project.live_at..].iter().any(|f| f.words.is_none()) {
+            let more = if project.live_at < project.frames.len() {
                 format!("inserting at frame {}", project.live_at + 1)
             } else {
                 match project.picture_count() {
@@ -369,18 +368,12 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             }
         }
         Slot::Frame(i) => {
-            let (first, last) = project.held(i);
-            match &project.frames[i].words {
-                Some(_) => ("Title".to_owned(), format!("frames {} to {}", first + 1, last + 1)),
-                None => {
-                    let mut more = format!("of {}", project.frames.len());
-                    // On ones the two numbers are the same.
-                    if project.frames.iter().filter(|f| f.words.is_none()).count() != project.picture_count() {
-                        more += &format!("  ·  exposure {}/{}", project.pictures_before(first + 1), project.picture_count());
-                    }
-                    (format!("Frame {}", i + 1), more)
-                }
+            let mut more = format!("of {}", project.frames.len());
+            // On ones the two numbers are the same.
+            if project.frames.len() != project.picture_count() {
+                more += &format!("  ·  exposure {}/{}", project.pictures_before(i + 1), project.picture_count());
             }
+            (format!("Frame {}", i + 1), more)
         }
         Slot::Empty(_) => ("No frame".to_owned(), String::new()),
     };
@@ -392,7 +385,7 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
     let size = 21.0 * scale;
     // The number of a frame can be typed, to go there.
     match slot {
-        Slot::Frame(i) if deed.is_none() && !engine.flipped() && !engine.playing() && scale == 1.0 && project.frames[i].words.is_none() => {
+        Slot::Frame(i) if deed.is_none() && !engine.flipped() && !engine.playing() && scale == 1.0 => {
             ui.label(RichText::new("Frame").size(size).color(TEXT).strong());
             let mut number = i + 1;
             let n = project.frames.len();
@@ -411,8 +404,7 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
     }
     // A note needs the room more.
     let noted = matches!(slot, Slot::Frame(i) if scale == 1.0 && project.frames[project.held(i).0].pin.is_some());
-    let on_title = matches!(slot, Slot::Frame(i) if project.frames[i].words.is_some());
-    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none() && !on_title && !noted) {
+    if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none() && !noted) {
         ui.add_space(4.0);
         ui.label(RichText::new(icon::CHAT_CIRCLE_DOTS).size(size * 0.8).color(ACCENT)).on_hover_text("Current and next word of the dialogue");
         ui.label(RichText::new(now).size(size).color(ACCENT).strong());
@@ -469,10 +461,6 @@ fn frame(
     if bar.button(ui, icon::TRASH, delete_name(engine), "⌫", "Deletes it from the timeline. The file stays in the project.", true) {
         out.extend(delete_near(engine));
     }
-    if project.frames[i].words.is_some() {
-        // Its words are changed in the side panel.
-        return;
-    }
     let tip = "The next capture replaces this frame. The original is onion skinned over the live view until then.";
     if !many && bar.button(ui, icon::CAMERA_ROTATE, "Retake", "T", tip, true) {
         out.push(Action::RetakeFrame { frame: i });
@@ -484,17 +472,11 @@ fn delete_name(engine: &Engine) -> &'static str {
     let project = &engine.project;
     match (engine.picked, engine.selected) {
         (None, Selected::Guide(_)) => return "Delete path",
-        (None, Selected::Overlay(id)) => {
-            return match project.overlay(id) {
-                Some(o) if o.is_text() => "Delete text",
-                _ => "Delete reference",
-            };
-        }
+        (None, Selected::Overlay(_)) => return "Delete reference",
         _ => {}
     }
     match engine.slot() {
         Slot::Frame(i) if engine.picked.is_some_and(|picked| picked != project.held(i)) => "Delete frames",
-        Slot::Frame(i) if project.frames[i].words.is_some() => "Delete title",
         Slot::Frame(_) => "Delete frame",
         _ => "Delete last",
     }

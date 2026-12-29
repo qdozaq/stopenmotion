@@ -57,24 +57,20 @@ impl Onion {
             }
             Slot::Frame(_) | Slot::Empty(_) => return Vec::new(),
         };
-        // Nothing can be lined up with a title.
-        let is_picture = |i: &usize| project.frames[*i].words.is_none();
         let mut earlier: Vec<usize> = std::iter::successors(here.checked_sub(1), |i| project.held(*i).0.checked_sub(1))
-            .filter(is_picture)
             .take(self.before as usize)
             .collect();
         let mut later: Vec<usize> = std::iter::successors(Some(next), |i| Some(project.held(*i).1 + 1))
             .take_while(|i| *i < project.frames.len())
-            .filter(is_picture)
             .take(self.after as usize)
             .collect();
         if project.looped && matches!(slot, Slot::Frame(_)) {
             // In a loop the last picture is before the first one, and has to fit it.
             let n = project.frames.len();
             let back = std::iter::successors(n.checked_sub(1), |i| project.held(*i).0.checked_sub(1)).take_while(|i| *i >= next);
-            earlier.extend(back.filter(is_picture).take((self.before as usize).saturating_sub(earlier.len())));
+            earlier.extend(back.take((self.before as usize).saturating_sub(earlier.len())));
             let on = std::iter::successors(Some(0), |i| Some(project.held(*i).1 + 1)).take_while(|i| *i < here);
-            later.extend(on.filter(is_picture).take((self.after as usize).saturating_sub(later.len())));
+            later.extend(on.take((self.after as usize).saturating_sub(later.len())));
         }
         let mut skins = Vec::new();
         for distance in (1..=self.before.max(self.after)).rev() {

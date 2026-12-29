@@ -28,7 +28,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         let chosen = Some(engine.selected).filter(|s| ui.data(|d| d.get_temp::<Selected>(last)) != Some(*s));
         let home = match chosen {
             Some(Selected::Guide(_)) => Some("paths"),
-            Some(Selected::Overlay(id)) => Some(if engine.project.overlay(id).is_some_and(|o| o.is_text()) { "text" } else { "references" }),
+            Some(Selected::Overlay(_)) => Some("references"),
             _ => None,
         };
         if let Some(section) = home.filter(|s| engine.settings.collapsed.contains(*s)) {
@@ -45,8 +45,6 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         picture(ui, engine, out);
         ui.separator();
         overlays(ui, engine, out);
-        ui.separator();
-        super::words::show(ui, engine, out);
         ui.separator();
         guides(ui, engine, out);
         pins(ui, engine, out);
@@ -106,7 +104,7 @@ fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         }
         // Always in its place, so that nothing below it moves.
         let differ = (0..project.frames.len())
-            .any(|i| project.frames[i].words.is_none() && project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
+            .any(|i| project.held(i).1 - project.held(i).0 + 1 != project.per_picture);
         let all = "Re-times every captured frame to this exposure. Existing holds are replaced.";
         ui.add_space(2.0);
         let button = egui::Button::new("Apply").small();
@@ -380,14 +378,14 @@ fn item(
 }
 
 /// A name in a list, at the left as all text in the panel.
-pub fn left_button(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+fn left_button(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     if r.hovered() || r.has_focus() {
         ui.painter().rect_filled(rect, 6.0, theme::RAISED);
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(super::words::in_order(text), font, theme::TEXT);
+    let galley = ui.painter().layout_no_wrap(super::in_order(text), font, theme::TEXT);
     let at = pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(at, galley, theme::TEXT);
     r
@@ -527,7 +525,7 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     if !open {
         return;
     }
-    let mut here = project.front_first().into_iter().filter(|o| project.shows(o) && !o.is_text()).peekable();
+    let mut here = project.front_first().into_iter().filter(|o| project.shows(o)).peekable();
     if here.peek().is_none() {
         ui.weak("Video, images or audio to animate against.");
     }
@@ -777,16 +775,6 @@ fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions
             None => {}
         }
     });
-    let known = engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty());
-    if known
-        && ui
-            .button(format!("{}  Create subtitles", icon::SUBTITLES))
-            .on_hover_text("Creates editable subtitle clips from the transcript")
-            .accessible_name("Create subtitles")
-            .clicked()
-    {
-        out.push(Action::AddSubtitles { id: o.id });
-    }
     if let Some(download) = speech_download(engine) {
         ui.weak(download);
     }
@@ -817,7 +805,7 @@ pub fn speech_model(ui: &mut Ui, engine: &Engine, width: f32, out: &mut Actions)
             out.push(Action::SetSpeechModel { id: "none".into() });
         }
     });
-    menu.response.on_hover_text("Local speech recognition, for lip sync and subtitles").accessible_name("Transcription model");
+    menu.response.on_hover_text("Local speech recognition, for lip sync").accessible_name("Transcription model");
 }
 
 /// What choosing the current model means before words can be found; None when it is ready.

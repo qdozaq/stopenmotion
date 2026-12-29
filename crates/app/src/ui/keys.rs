@@ -60,7 +60,6 @@ pub fn show(ui: &mut Ui, engine: &Engine) -> bool {
             ("Home  End".into(), "First / last frame"),
             ("[  ]".into(), "Frame rate down / up"),
             ("I  O".into(), "Set in / out point"),
-            ("Y".into(), "Title card"),
             ("X".into(), "Export"),
         ]),
     ];

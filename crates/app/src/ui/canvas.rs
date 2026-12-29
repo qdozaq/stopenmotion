@@ -106,8 +106,7 @@ impl Canvas {
             paint_skins(&picture, view.rect, engine, images);
         }
         if engine.project.show_overlays && !engine.pictures_only() {
-            let on_title = matches!(engine.slot(), Slot::Frame(i) if engine.project.frames[i].words.is_some());
-            for overlay in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o) && !on_title) {
+            for overlay in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o)) {
                 paint_overlay(&picture, view, engine, images, overlay);
             }
         }
@@ -117,19 +116,6 @@ impl Canvas {
             ui.ctx().request_repaint();
         }
 
-        // Not over the camera: one has to see the set.
-        if let Slot::Frame(time) | Slot::Empty(time) = engine.seen()
-            && engine.flipped_to_old().is_none()
-        {
-            let film = film_rect(view.rect, engine);
-            for words in engine.project.words_at(time) {
-                super::words::paint(&picture, images, words, film);
-                if words.card.is_some() && !engine.playing() {
-                    // A dark card is hard to tell from what is around it.
-                    painter.rect_stroke(film, 0.0, Stroke::new(1.0, theme::LINE), StrokeKind::Outside);
-                }
-            }
-        }
         paint_shape(&picture, view.rect, engine);
         if engine.project.show_grid && !engine.playing() && !empty {
             paint_grid(&picture, film_rect(view.rect, engine));
@@ -137,10 +123,9 @@ impl Canvas {
 
         let playing = engine.playing();
         let time = engine.project.time_of(engine.slot());
-        let on_title = matches!(engine.slot(), Slot::Frame(i) if engine.project.frames[i].words.is_some());
-        if engine.project.show_guides && !engine.pictures_only() && !on_title {
+        if engine.project.show_guides && !engine.pictures_only() {
             for guide in engine.project.guides.iter().filter(|g| g.visible && g.angle == engine.project.view) {
-                paint_guide(&painter, view, guide, engine.project.tick_for(guide, time), engine.project.per_picture);
+                paint_guide(&painter, view, guide, guide.tick_for(time), engine.project.per_picture);
             }
         }
         if let Some(at) = engine.timer_at.filter(|_| engine.slot() == Slot::Live).or(engine.speak_at()) {

@@ -94,7 +94,7 @@ impl Default for Reference {
 impl Reference {
     /// Behind the last picture is seldom where the first sound belongs.
     fn new(engine: &Engine) -> Reference {
-        let first = !engine.project.overlays.iter().any(|o| !o.is_text());
+        let first = engine.project.overlays.is_empty();
         Reference { from_first: first, ..Default::default() }
     }
 
@@ -219,7 +219,7 @@ impl Dialogs {
     fn new_film(&mut self, ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         let name = self.new_name.get_or_insert_default();
         ui.heading("New project");
-        ui.weak(format!("{} is saved.", engine.project.shown_name()));
+        ui.weak(format!("{} is saved.", engine.project.name));
         ui.add_space(6.0);
         ui.label("Name");
         let entered = name_box(ui, name, "Project name");
@@ -241,7 +241,7 @@ impl Dialogs {
             e.folder = if movies.is_dir() { movies } else { home() };
         }
         // A name that was typed is kept until another film is open, or this one is called differently.
-        let film = (engine.epoch, engine.project.shown_name().to_owned());
+        let film = (engine.epoch, engine.project.name.clone());
         if e.film != film {
             e.name = film.1.clone();
             (e.film, e.size, e.gif_size, e.times, e.shape) = (film, None, None, 1, None);
@@ -709,13 +709,12 @@ impl Dialogs {
 
 /// A few pictures as they will be in the file, or someone sends a film of an empty table.
 fn glimpses(ui: &mut Ui, engine: &Engine, film: &Project, images: &mut Images) {
-    let filmed: Vec<usize> = (0..film.frames.len()).filter(|i| film.frames[*i].words.is_none()).collect();
-    let Some(last) = filmed.len().checked_sub(1) else { return };
+    let Some(last) = film.frames.len().checked_sub(1) else { return };
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for part in 0..5 {
-            let i = filmed[last * part / 4];
+            let i = last * part / 4;
             let (rect, _) = ui.allocate_exact_size(vec2(80.0, 80.0), egui::Sense::hover());
             if let Some(texture) = engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0)) {
                 super::timeline::paint_film_thumb(ui.painter(), &texture, rect, film, film.part_at(i));

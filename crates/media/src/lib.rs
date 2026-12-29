@@ -178,18 +178,6 @@ pub struct ExportSpec {
     pub out: PathBuf,
     /// File-name stem for image sequences.
     pub name: String,
-    pub paint: Option<Paint>,
-}
-
-type Draw = dyn Fn(usize, &mut image::RgbImage) + Send + Sync;
-
-/// Puts things such as titles on the pictures of an export.
-pub struct Paint {
-    /// For each frame, which of the things to put on it; 0 = nothing. Neighbouring frames with the
-    /// same source and number are made only once.
-    pub which: Vec<usize>,
-    /// Puts thing number so-and-so on a picture of the size of the export. Called on several threads.
-    pub draw: Box<Draw>,
 }
 
 /// Returns the path written (the file, or the folder for a sequence).

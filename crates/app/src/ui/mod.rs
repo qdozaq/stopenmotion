@@ -13,7 +13,6 @@ mod now;
 mod simple;
 mod theme;
 mod timeline;
-mod words;
 
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
 use crate::control::Control;
@@ -248,7 +247,7 @@ impl App {
             }
             // Always as wide, so that a longer name moves nothing.
             let room = if ui.available_width() > 1000.0 { 24 } else { 12 };
-            let name = format!("{}  {}", words::in_order(&shorten(engine.project.shown_name(), room)), icon::CARET_DOWN);
+            let name = format!("{}  {}", in_order(&shorten(&engine.project.name, room)), icon::CARET_DOWN);
             let name = Button::new(RichText::new(name).strong()).min_size(vec2(room as f32 * 7.0, 0.0));
             MenuButton::from_button(name)
                 .ui(ui, |ui| project_menu(ui, engine, &mut self.dialogs, self.headless, out))
@@ -486,7 +485,7 @@ impl App {
                 }
             } else if !self.canvas.key(key, modifiers, &self.engine, out) {
                 let first = out.len();
-                self.shortcut(ctx, key, modifiers, repeat, out);
+                self.shortcut(key, modifiers, repeat, out);
                 said.extend(out[first..].iter().filter_map(switched));
             }
         }
@@ -548,7 +547,7 @@ impl App {
         }
     }
 
-    fn shortcut(&mut self, ctx: &egui::Context, key: Key, modifiers: Modifiers, repeat: bool, out: &mut Actions) {
+    fn shortcut(&mut self, key: Key, modifiers: Modifiers, repeat: bool, out: &mut Actions) {
         let engine = &self.engine;
         let project = &engine.project;
         let frame = match engine.slot() {
@@ -591,7 +590,6 @@ impl App {
                 }
             }
             Key::W if !repeat => self.timeline.fit(),
-            Key::Y if !repeat => words::add_title(ctx, engine, out),
             Key::D if !repeat => out.push(Action::ShowGrid { on: !project.show_grid }),
             Key::T if !repeat => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
             Key::M if !repeat => {
@@ -856,8 +854,27 @@ fn reveal(path: &std::path::Path) {
     }
 }
 
+/// For labels in scripts that run from right to left: the letters come out right by themselves, but
+/// the words would stand in the wrong order.
+pub fn in_order(text: &str) -> String {
+    let leftward = |c: char| matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff);
+    if !text.chars().any(leftward) {
+        return text.to_owned();
+    }
+    let mut words: Vec<&str> = text.split(' ').collect();
+    words.reverse();
+    // Words of the other kind among them stay in their own order.
+    let mut i = 0;
+    while i < words.len() {
+        let run = words[i..].iter().take_while(|w| !w.chars().any(leftward)).count();
+        words[i..i + run].reverse();
+        i += run.max(1);
+    }
+    words.join(" ")
+}
+
 /// The sections of the inspector, as they are called in the settings and in actions.
-pub const SECTIONS: [&str; 6] = ["onion", "shot", "references", "text", "paths", "markers"];
+pub const SECTIONS: [&str; 5] = ["onion", "shot", "references", "paths", "markers"];
 
 /// A section title that opens and closes the section, with room for buttons at its right end. They stay
 /// when it is closed. Returns whether it is open.
@@ -876,4 +893,16 @@ fn section(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| buttons(ui, out));
     });
     open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_order;
+
+    #[test]
+    fn names_from_right_to_left_keep_their_order() {
+        assert_eq!(in_order("Theo's fox"), "Theo's fox");
+        assert_eq!(in_order("الثعلب والقمر"), "والقمر الثعلب");
+        assert_eq!(in_order("فيلم by Amina K"), "by Amina K فيلم");
+    }
 }

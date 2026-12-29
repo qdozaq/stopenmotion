@@ -72,7 +72,7 @@ impl Simple {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.leave(ui, engine, out);
-                    ui.label(RichText::new(super::words::in_order(engine.project.shown_name())).size(26.0).strong());
+                    ui.label(RichText::new(super::in_order(&engine.project.name)).size(26.0).strong());
                 });
             });
             ui.add_space(6.0);
@@ -93,7 +93,7 @@ impl Simple {
                     self.pressed = Some(Instant::now());
                     out.push(Action::GotoLive);
                     let project = &engine.project;
-                    let last = (0..project.live_at).rev().find(|i| project.frames[*i].words.is_none());
+                    let last = project.live_at.checked_sub(1);
                     if let Some((from, to)) = last.map(|i| project.held(i)) {
                         out.push(Action::DeleteFrames { from, to });
                     }

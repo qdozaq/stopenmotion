@@ -45,7 +45,7 @@ impl Frame {
     }
 
     pub(crate) fn new(id: u64, mut pictures: Pictures) -> Frame {
-        Frame { id, file: pictures.remove(&0).unwrap_or_default(), angles: pictures, pin: None, part: None, words: None }
+        Frame { id, file: pictures.remove(&0).unwrap_or_default(), angles: pictures, pin: None, part: None }
     }
 }
 
@@ -87,11 +87,10 @@ impl Project {
     }
 
     pub fn has_pictures(&self, angle: u64) -> bool {
-        // A title card has no size of its own.
-        self.frames.iter().any(|f| f.words.is_none() && f.picture(angle).is_some())
+        self.frames.iter().any(|f| f.picture(angle).is_some())
     }
 
-    /// Whether a clip has to do with the angle that is shown. Sounds and words are for all.
+    /// Whether a clip has to do with the angle that is shown. Sounds are for all.
     pub fn shows(&self, overlay: &Overlay) -> bool {
         overlay.in_film() || overlay.angle == self.view
     }

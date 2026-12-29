@@ -16,6 +16,10 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 - Frames after is next to frames before, no longer under More. Speed, duration and loop of a reference are too.
 - The simple view is called kiosk mode. American spelling.
 
+### Removed
+
+- **Titles, credits, text overlays and subtitles,** with their key Y. Transcribing dialogue for lip sync stays. A project saved with titles does not open in this version, and is left as it is.
+
 ## 29 December, seventh round: nothing comes loose
 
 Three more test users, the design critic again and a third code review.

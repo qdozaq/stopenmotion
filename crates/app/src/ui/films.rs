@@ -118,7 +118,7 @@ fn card(ui: &mut Ui, film: &Film, open: bool, engine: &Engine, images: &mut Imag
     {
         let ui = &mut ui.new_child(place(below.with_max_x(below.right() - 30.0)));
         ui.spacing_mut().item_spacing.y = 1.0;
-        ui.add(Label::new(RichText::new(super::words::in_order(&film.name)).size(15.0)).truncate());
+        ui.add(Label::new(RichText::new(super::in_order(&film.name)).size(15.0)).truncate());
         let about = if open { "open now".to_owned() } else { ago(film.changed) };
         ui.add(Label::new(RichText::new(format!("{}, {about}", count(film.pictures, "exposure", "exposures"))).color(WEAK)).truncate());
     }

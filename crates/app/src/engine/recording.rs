@@ -50,10 +50,8 @@ impl Engine {
         self.make_dir()?;
         self.end_retake();
         (self.timer_at, self.flipped) = (None, false);
-        let filmed = self.project.frames.iter().rposition(|f| f.words.is_none()).unwrap_or(0);
         let from = match self.slot() {
-            // On the credits nobody wants to speak to the credits.
-            Slot::Frame(i) if i <= filmed => self.project.held(i).0,
+            Slot::Frame(i) => self.project.held(i).0,
             _ => 0,
         };
         self.halt();

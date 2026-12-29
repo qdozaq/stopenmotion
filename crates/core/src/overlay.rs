@@ -1,7 +1,6 @@
 //! Clips in the timeline: references to animate along with, which are videos or pictures laid over
-//! the picture and never part of the film, and the sounds and words that are.
+//! the picture and never part of the film, and the sounds that are.
 
-use crate::Words;
 use crate::pt::{Pt, pt};
 use serde::{Deserialize, Serialize};
 
@@ -23,8 +22,6 @@ pub enum Kind {
     Picture,
     /// Heard, not seen. Its `count` and `fps` are in units of [`SOUND_UNITS`] a second.
     Sound,
-    /// Words over the pictures. It is one still, looped for as long as it is to be read.
-    Text,
 }
 
 /// How many "frames" a second of sound has. Fine enough for any cut to be exact to the ear.
@@ -70,9 +67,6 @@ pub struct Overlay {
     pub loop_from: f64,
     /// Looped only: how many project frames it lasts; None = for ever.
     pub length: Option<i64>,
-    /// Of a text only: what it says.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub words: Option<Words>,
     /// Its row in the timeline. Row 0 is at the top, and in front in the picture.
     pub row: usize,
 }
@@ -105,7 +99,6 @@ impl Default for Overlay {
             source_out: 0.0,
             loop_from: 0.0,
             length: None,
-            words: None,
             row: 0,
         }
     }
@@ -119,9 +112,6 @@ fn frames(length: f64) -> i64 {
 impl Overlay {
     pub fn is_sound(&self) -> bool {
         self.kind == Kind::Sound
-    }
-    pub fn is_text(&self) -> bool {
-        self.kind == Kind::Text
     }
     /// Whether it is part of the film, unlike a reference.
     pub fn in_film(&self) -> bool {

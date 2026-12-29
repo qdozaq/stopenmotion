@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use stopenmotion_core::{Guide, Onion, Overlay, Words};
+use stopenmotion_core::{Guide, Onion, Overlay};
 use stopenmotion_media::Format;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,7 +29,7 @@ pub enum Action {
     /// Whether the app keeps an eye on the set: did the camera move, did the light change, was a
     /// hand in the picture?
     SetWatch { on: bool },
-    /// Closes or opens a section of the inspector: onion, shot, references, text, paths or markers.
+    /// Closes or opens a section of the inspector: onion, shot, references, paths or markers.
     CollapseSection { section: String, on: bool },
     /// For the angle that is shown. `id: null` turns the camera off.
     SelectCamera { id: Option<String> },
@@ -95,33 +95,6 @@ pub enum Action {
     SetLivePosition { at: usize },
     /// Image files or folders of them. They land where the next picture would.
     ImportFrames { paths: Vec<PathBuf> },
-
-    // Words
-    /// Puts a title card before frame `at`; null = after the film. It is up for two seconds unless
-    /// `frames` says otherwise.
-    AddCard {
-        #[serde(default)]
-        at: Option<usize>,
-        words: Words,
-        #[serde(default)]
-        frames: Option<usize>,
-    },
-    /// Changes the title card at this frame.
-    SetCard { frame: usize, words: Words },
-    /// Puts words over the pictures from frame `start` on; null = the playhead. `put_overlay`,
-    /// `move_overlay` and `trim_overlay` change them.
-    AddWords {
-        words: Words,
-        #[serde(default)]
-        start: Option<usize>,
-        #[serde(default)]
-        frames: Option<usize>,
-    },
-
-    /// Makes all words over the pictures look like those of this clip.
-    StyleWords { like: u64 },
-    /// Puts the words found in a sound over the pictures as they are said.
-    AddSubtitles { id: u64 },
 
     // Drawing aids
     /// The shape of the finished film, as width and height such as [9, 16]. The rest of each picture
@@ -424,11 +397,6 @@ pub const EXAMPLES: &str = r#"[
 {"type":"next_pin"},
 {"type":"set_live_position","at":2},
 {"type":"import_frames","paths":["/path/to/folder","/path/to/a.jpg"]},
-{"type":"add_card","at":0,"words":{"text":"The red goat","font":"book","card":[24,38,74]}},
-{"type":"set_card","frame":0,"words":{"text":"The red goat\\nA film by Ann","size":0.15,"card":[24,38,74]}},
-{"type":"add_words","words":{"text":"Hello!","place":"bottom","font":"hand"},"start":3,"frames":12},
-{"type":"add_subtitles","id":6},
-{"type":"style_words","like":7},
 {"type":"set_shape","shape":[9,16],"at":0.4},
 {"type":"move_shape","on":true},
 {"type":"set_part","frame":4,"at":0.8},

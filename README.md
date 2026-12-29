@@ -1,6 +1,6 @@
 # stopenmotion
 
-An open source stop motion app, written in Rust. Capture from any camera with onion skinning, motion paths with easing, reference video and audio, and export with sound and titles.
+An open source stop motion app, written in Rust. Capture from any camera with onion skinning, motion paths with easing, reference video and audio, and export with sound.
 
 [CHANGELOG.md](CHANGELOG.md) says what is new. [docs/PRODUCT.md](docs/PRODUCT.md) says where this is going and why.
 
@@ -77,11 +77,7 @@ Video, images, audio and YouTube links share one list, one Add button and the sa
 
 - **Video and images** lie over the viewer. Drag to move, corners to scale (Alt for x and y separately), the knob to rotate. They are never exported.
 - **Audio** shows as a waveform. "Include audio" in the export dialog decides whether it goes into the film. The microphone records a voice-over during playback; macOS asks once for access.
-- **Transcribe** marks each word on the timeline for lip sync, and can create subtitles. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
-
-### Titles and text
-
-Opening title, title cards, end credits and text overlays, in four typefaces. A title card is a run of frames: hold it, move it, delete it.
+- **Transcribe** marks each word on the timeline for lip sync. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
 
 ### Inspector
 
@@ -137,7 +133,6 @@ The app does not contain any; it downloads the one you choose from [handy-comput
 | `crates/media` | ffmpeg and yt-dlp: reading videos, exporting |
 | `crates/sound` | Playing sounds in step with the pictures |
 | `crates/speech` | Finding words in a sound, with transcribe.cpp |
-| `crates/text` | Drawing titles and subtitles, the same in the window and in the film |
 | `crates/watch` | Comparing two pictures: did the camera move, did the light change, is a hand in it? |
 | `crates/app` | The engine, the interface (egui) and the control API |
 

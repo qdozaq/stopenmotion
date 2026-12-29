@@ -14,7 +14,7 @@ impl Project {
     /// Whether two frames show the same picture from every angle.
     pub fn same_picture(&self, a: usize, b: usize) -> bool {
         let [Some(a), Some(b)] = [a, b].map(|i| self.frames.get(i)) else { return false };
-        a.file == b.file && a.angles == b.angles && a.words == b.words
+        a.file == b.file && a.angles == b.angles
     }
 
     /// First and last frame of the picture that is up at a frame. The live slot ends a run:
@@ -44,9 +44,7 @@ impl Project {
         } else if wanted > now {
             let range = self.range;
             let more = wanted - now;
-            let (copies, words) = (vec![self.frames[last].pictures(); more], self.frames[last].words.clone());
-            self.insert_shots(last + 1, copies);
-            self.frames[last + 1..=last + more].iter_mut().for_each(|f| f.words = words.clone());
+            self.insert_shots(last + 1, vec![self.frames[last].pictures(); more]);
             let moved = |end: usize, by: bool| if by { end + more } else { end };
             self.range = range.map(|[a, b]| [moved(a, a > last), moved(b, b >= last)]);
         }
@@ -87,23 +85,22 @@ impl Project {
         (from..self.frames.len()).chain(0..from).find(pinned)
     }
 
-    /// How many different pictures there are, counting one that comes back later again. Titles are
-    /// not pictures.
+    /// How many different pictures there are, counting one that comes back later again.
     pub fn picture_count(&self) -> usize {
         self.pictures_before(self.frames.len())
     }
 
     /// How many of them begin in front of a frame.
     pub fn pictures_before(&self, index: usize) -> usize {
-        let begins = |i: &usize| self.frames[*i].words.is_none() && (*i == 0 || !self.same_picture(i - 1, *i));
+        let begins = |i: &usize| *i == 0 || !self.same_picture(i - 1, *i);
         (0..index.min(self.frames.len())).filter(begins).count()
     }
 
-    /// Keeps every picture up for this many frames. Titles stay as they are.
+    /// Keeps every picture up for this many frames.
     pub fn hold_all(&mut self, frames: usize) {
         let mut i = 0;
         while i < self.frames.len() {
-            i = if self.frames[i].words.is_some() { self.held(i).1 + 1 } else { self.held(i).0 + self.hold(i, frames) };
+            i = self.held(i).0 + self.hold(i, frames);
         }
     }
 }

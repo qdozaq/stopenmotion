@@ -1,10 +1,11 @@
 //! The project: its frames in playing order, and everything drawn around them.
 
-use crate::{Angle, Guide, Onion, Overlay, Pictures, Words};
+use crate::{Angle, Guide, Onion, Overlay, Pictures};
 use serde::{Deserialize, Serialize};
 
-/// 2 has angles, 3 has words. Projects without any are still saved as 1, which older versions can open.
-pub const VERSION: u32 = 3;
+/// 2 has angles. Projects without any are still saved as 1, which older versions can open.
+/// 3 had titles for a few days: such a project is left alone rather than opened without them.
+pub const VERSION: u32 = 2;
 pub const MIN_FPS: f64 = 1.0;
 pub const MAX_FPS: f64 = 60.0;
 
@@ -23,9 +24,6 @@ pub struct Frame {
     /// If the part of the picture that the film shows moves: which part it is here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<f32>,
-    /// Of a title card: what is written on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub words: Option<Words>,
 }
 
 /// What the playhead is on.
@@ -103,8 +101,6 @@ pub struct TakenOut {
     pub after: String,
     /// The picture after it; empty = it was the last.
     pub before: String,
-    /// The title right in front of it; 0 = none.
-    pub title: u64,
     /// The picture that was taken instead; empty = it was deleted.
     pub now: String,
 }
@@ -180,10 +176,7 @@ impl Project {
         let after = (upto..self.frames.len()).find_map(chosen);
         match (before, after) {
             (Some((a, from)), Some((b, to))) => {
-                // Titles do not count: nobody would see it move there.
-                let filmed = |upto: usize| self.frames[a..upto].iter().filter(|f| f.words.is_none()).count() as f32;
-                let all = filmed(b);
-                if all == 0.0 { to } else { from + (to - from) * filmed(index).min(all) / all }
+                from + (to - from) * (index - a) as f32 / (b - a) as f32
             }
             (Some((_, part)), None) | (None, Some((_, part))) => part,
             (None, None) => self.shape_at,
@@ -193,24 +186,18 @@ impl Project {
     /// Remembers where pictures are that are about to go.
     pub fn note_taken_out(&mut self, from: usize, to: usize) {
         let file = |f: &Frame| f.pictures().into_values().next().unwrap_or_default();
-        let filmed = |f: &&Frame| f.words.is_none();
         let mut at = from;
         while at <= to && at < self.frames.len() {
             let (first, last) = self.held(at);
-            if self.frames[at].words.is_none() {
-                let pictures = self.frames[at].pictures();
-                let title = first.checked_sub(1).and_then(|i| self.frames[i].words.as_ref()).map_or(0, |w| w.id);
-                let out = TakenOut {
-                    frames: last - first + 1,
-                    after: self.frames[..first].iter().rfind(filmed).map_or(String::new(), file),
-                    before: self.frames[last + 1..].iter().find(filmed).map_or(String::new(), file),
-                    title,
-                    now: String::new(),
-                    pictures,
-                };
-                self.taken_out.retain(|t| t.pictures != out.pictures);
-                self.taken_out.push(out);
-            }
+            let out = TakenOut {
+                pictures: self.frames[at].pictures(),
+                frames: last - first + 1,
+                after: self.frames[..first].last().map_or(String::new(), file),
+                before: self.frames.get(last + 1).map_or(String::new(), file),
+                now: String::new(),
+            };
+            self.taken_out.retain(|t| t.pictures != out.pictures);
+            self.taken_out.push(out);
             at = last + 1;
         }
         let much = self.taken_out.len().saturating_sub(2000);
@@ -248,11 +235,10 @@ impl Project {
     /// The frame before which a picture that was taken out belongs.
     fn place_of(&self, out: &TakenOut) -> Option<usize> {
         let end_of = |file: &str| {
-            let found = self.frames.iter().rposition(|f| f.words.is_none() && f.pictures().values().any(|f| f == file));
+            let found = self.frames.iter().rposition(|f| f.pictures().values().any(|f| f == file));
             found.filter(|_| !file.is_empty()).map(|i| self.held(i).1 + 1)
         };
-        let title = self.frames.iter().rposition(|f| f.words.as_ref().is_some_and(|w| w.id == out.title));
-        let mut at = title.filter(|_| out.title != 0).map(|i| i + 1);
+        let mut at = None;
         // After the one before it. If that is gone too: after what was taken instead, or after the one
         // before that, and so on.
         let mut after = out.after.as_str();
@@ -261,7 +247,7 @@ impl Project {
                 break;
             }
             if after.is_empty() {
-                at = Some(self.frames.iter().take_while(|f| f.words.is_some()).count());
+                at = Some(0);
                 break;
             }
             let gone = self.taken_out.iter().find(|t| t.has(after));
@@ -273,7 +259,7 @@ impl Project {
         }
         let mut at = at?;
         // Behind those that were in front of it, but went before it did, and are back already.
-        while let Some(frame) = self.frames.get(at).filter(|f| f.words.is_none())
+        while let Some(frame) = self.frames.get(at)
             && frame.pictures().values().any(|file| self.led_to(file, out))
         {
             at = self.held(at).1 + 1;
@@ -353,8 +339,7 @@ impl Project {
         if !self.play_all || self.range.is_some() {
             return self.play_range();
         }
-        // Words are for pictures, and do not go on without them.
-        let shown = |o: &Overlay| o.visible && !o.is_text() && (self.show_overlays || o.in_film());
+        let shown = |o: &Overlay| o.visible && (self.show_overlays || o.in_film());
         Some((0, self.end_with(shown).checked_sub(1)?))
     }
 
@@ -413,18 +398,8 @@ impl Project {
 
     /// Puts copies of frames `from..=to` after them.
     pub fn duplicate(&mut self, from: usize, to: usize) -> usize {
-        let words: Vec<Option<Words>> = self.frames[from..=to].iter().map(|f| f.words.clone()).collect();
         let copies: Vec<Pictures> = self.frames[from..=to].iter().map(|f| f.pictures()).collect();
-        let n = self.insert_shots(to + 1, copies);
-        // A copy of a title is another title.
-        let mut ids = std::collections::HashMap::new();
-        for (i, words) in (to + 1..=to + n).zip(words) {
-            self.frames[i].words = words.map(|w| {
-                let id = *ids.entry(w.id).or_insert_with(|| self.new_id());
-                Words { id, ..w }
-            });
-        }
-        n
+        self.insert_shots(to + 1, copies)
     }
 
     /// Removes frames `from..=to`. Their files stay on disk, so this can be undone.
@@ -498,7 +473,6 @@ impl Project {
         self.onion.before = self.onion.before.min(20);
         self.onion.after = self.onion.after.min(20);
         self.sanitize_angles();
-        self.frames.iter_mut().filter_map(|f| f.words.as_mut()).for_each(Words::sanitize);
         self.taken_out.retain(|t| t.pictures.values().all(|file| crate::store::is_plain(file)));
         for g in &mut self.guides {
             sanitize_guide(g);
@@ -530,20 +504,6 @@ impl Project {
             }
         }
         self.next_id = next;
-        // Titles from before they had ids, or copied by hand: each run is one of its own.
-        let mut seen = std::collections::HashSet::new();
-        let mut i = 0;
-        while i < self.frames.len() {
-            let last = self.held(i).1;
-            if let Some(id) = self.frames[i].words.as_ref().map(|w| w.id)
-                && (id == 0 || !seen.insert(id))
-            {
-                let new = self.new_id();
-                seen.insert(new);
-                self.frames[i..=last].iter_mut().filter_map(|f| f.words.as_mut()).for_each(|w| w.id = new);
-            }
-            i = last + 1;
-        }
         self.untangle();
     }
 }
@@ -565,13 +525,6 @@ pub fn sanitize_guide(g: &mut Guide) {
 
 pub fn sanitize_overlay(o: &mut Overlay) {
     use crate::Timing;
-    if o.is_text() {
-        o.words.get_or_insert_default().sanitize();
-        (o.count, o.looped) = (1, true);
-        o.length = Some(o.length.unwrap_or(24));
-    } else {
-        o.words = None;
-    }
     o.start = o.start.clamp(-FAR, FAR);
     o.count = o.count.min(10_000_000);
     let or = |v: f32, or: f32| if v.is_finite() { v } else { or };
@@ -850,17 +803,6 @@ mod tests {
         assert_eq!((p.put_back("2", 0), files(&p).as_str()), (2, "0x2"), "again after an undo");
     }
 
-    #[test]
-    fn the_first_picture_of_a_scene_goes_back_behind_its_title() {
-        let mut p = project(4);
-        let words = crate::Words { text: "Two".into(), card: Some([0; 3]), ..Default::default() };
-        p.add_card(2, words, "card.png", 3, false);
-        for _ in 0..2 {
-            p.note_taken_out(5, 5);
-            p.remove(5, 5);
-        }
-        assert_eq!((p.put_back("2", 0), p.put_back("3", 0)), (5, 6));
-    }
 
     #[test]
     fn sanitize_repairs_bad_input() {

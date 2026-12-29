@@ -179,7 +179,7 @@ impl Engine {
         }
         let view = self.project.view;
         let Some(last) = self.project.live_at.checked_sub(1) else { return };
-        let Some(path) = self.frame_path(last).filter(|_| self.project.frames[last].words.is_none()) else { return };
+        let Some(path) = self.frame_path(last) else { return };
         let Some(size) = self.live_frame_of(view).map(|f| (f.width, f.height)) else { return };
         if self.recalled.as_ref() == Some(&path) {
             return;

@@ -45,7 +45,7 @@ enum Part {
 }
 
 /// They always fit in `MOST`. The words are what one animates to, so sounds with words get their room
-/// first, then other sounds, and the rest is for references and subtitles.
+/// first, then other sounds, and the rest is for videos and pictures.
 fn row_heights(project: &Project, spoken: impl Fn(&Overlay) -> bool) -> Vec<f32> {
     let rows = project.rows();
     let any = |row: usize, is: &dyn Fn(&Overlay) -> bool| project.overlays.iter().any(|o| o.row == row && is(o));
@@ -191,9 +191,7 @@ impl Clips {
             if !rect.intersects(painter.clip_rect()) {
                 continue;
             }
-            if clip.is_text() {
-                painter.rect_filled(rect, 4.0, Color32::from_rgb(70, 52, 88));
-            } else if clip.is_sound() {
+            if clip.is_sound() {
                 paint_sound(&painter, &layout, rect, clip, engine);
             } else {
                 paint_pictures(&painter, &layout, rect, clip, engine, images);
@@ -483,8 +481,7 @@ fn paint_frame(painter: &Painter, rect: Rect, clip: &Overlay, engine: &Engine) {
         // Stays in sight while part of the clip does.
         let y = if clip.is_sound() { rect.bottom() - 10.0 } else { rect.center().y };
         let at = pos2(rect.left().max(sight.left()) + 12.0, y);
-        let name = clip.words.as_ref().map_or(clip.name.as_str(), |w| w.title());
-        label(&inside, at, &format!("{mark}{name}"), TEXT);
+        label(&inside, at, &format!("{mark}{}", clip.name), TEXT);
     }
 }
 

@@ -86,7 +86,7 @@ pub fn unused(dir: &Path, project: &stopenmotion_core::Project) -> Vec<PathBuf> 
     let files = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = files
         .filter(|p| p.is_file() && is_image(p) && !hidden(p))
-        .filter(|p| p.file_name().is_some_and(|n| !used.contains(&*n.to_string_lossy()) && !n.to_string_lossy().starts_with("card-")))
+        .filter(|p| p.file_name().is_some_and(|n| !used.contains(&*n.to_string_lossy())))
         .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .collect();
     found.sort_by(|a, b| b.cmp(a));

@@ -26,7 +26,7 @@ pub fn apply(ctx: &egui::Context) {
         fonts.font_data.insert("system".into(), FontData::from_owned(bytes).into());
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "system".into());
     }
-    // For names and titles in other scripts: those that the fonts above lack, in this order.
+    // For names in other scripts: those that the fonts above lack, in this order.
     for (name, file, index) in [
         ("arabic", "SFArabic.ttf", 0),
         ("hebrew", "SFHebrew.ttf", 0),

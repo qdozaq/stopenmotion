@@ -27,6 +27,7 @@ Paul, who will be using it, asked for a professional tool. The features stay; ho
 - **The readout counts frames,** as the timeline, clips and in and out points do. When something is held it also shows the exposure. This replaces "a picture is what you take; a frame is a unit of time".
 - **Audio is a reference like video and images:** one list, one Add dialog, the same controls. Only the export treats it differently, with "Include audio", because a film needs its sound.
 - **Sections of the inspector collapse,** each by itself, and stay that way.
+- **Titles, text overlays and subtitles are gone.** Titles are made in the editing program afterwards. What is said about them below is history.
 - **The simple view is now kiosk mode.**
 
 ## Who it was first tested for
