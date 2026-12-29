@@ -2,6 +2,22 @@
 
 What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
 
+## 29 December, third round: for every hand and eye
+
+### New
+
+- **A key for everything,** each by itself: `T` take again, `,` and `.` move a picture earlier or later, `[` and `]` slower and faster, `X` export, `U` undo, and more. `K` shows them all on one page, in the order you need them.
+- **Larger text and buttons:** four sizes in Settings.
+- **Tab** moves through all buttons with a visible ring, and Enter presses the main button of a dialog.
+- **Send a finished film** with AirDrop, Mail or Messages, or watch it, right from the message that it is ready.
+- **Welcome back:** after a break the app says how many pictures there are, when you took the last one, and how to check that nothing has moved.
+
+### Changed
+
+- A key that switches something says what it did, in case you did not mean to press it.
+- Pictures can be moved from their menu too, so nothing needs dragging any more.
+- Finding words in a voice no longer starts a 731 MB download by itself. If the model is not on your computer yet, you are asked.
+
 ## 29 December, second round: films, words, and working from afar
 
 ### New

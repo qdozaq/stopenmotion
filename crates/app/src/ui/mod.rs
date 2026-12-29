@@ -8,6 +8,7 @@ mod dev;
 mod dialogs;
 mod films;
 mod inspector;
+mod keys;
 mod now;
 mod theme;
 mod timeline;
@@ -19,6 +20,7 @@ use crate::engine::{Engine, Options};
 use crate::files;
 use crate::images::Images;
 use crate::log::Level;
+use crate::share;
 use eframe::egui::{self, Align, Button, Event, Frame, Key, Layout, Margin, Modifiers, Panel, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
@@ -44,6 +46,8 @@ pub struct App {
     title: String,
     now: now::Now,
     flip: Flip,
+    /// Whether the focus was moved with the keyboard, so that it has to be seen where it is.
+    tabbed: bool,
 }
 
 /// Looking at the picture before.
@@ -65,6 +69,7 @@ impl App {
     pub fn new(ctx: &egui::Context, options: Options, control: Option<Control>, headless: bool) -> App {
         theme::apply(ctx);
         if headless {
+            UNSEEN.store(true, std::sync::atomic::Ordering::Relaxed);
             // Nobody watches the fades, and screenshots should not catch them half way.
             ctx.all_styles_mut(|style| style.animation_time = 0.0);
         }
@@ -83,6 +88,7 @@ impl App {
             title: String::new(),
             now: Default::default(),
             flip: Default::default(),
+            tabbed: false,
         }
     }
 
@@ -117,6 +123,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.images.begin(self.engine.epoch);
         let mut out = Actions::new();
+        self.scale(&ctx);
         // First, as the other one takes the keys away.
         self.flip(&ctx, &mut out);
         self.keys(&ctx, &mut out);
@@ -133,6 +140,7 @@ impl App {
             self.panels(ui, panel, &mut out);
         }
         self.dialogs.show(&ctx, &self.engine, &mut self.images, self.headless, &mut out);
+        self.show_focus(&ctx);
 
         for action in out {
             // Failures are shown to the user by the engine.
@@ -143,6 +151,32 @@ impl App {
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
+        }
+    }
+
+    /// Makes everything larger if that is wished for, as far as the window has room for it.
+    fn scale(&self, ctx: &egui::Context) {
+        let now = ctx.zoom_factor();
+        let points = ctx.content_rect().size() * now;
+        let room = (points.x / 900.0).min(points.y / 560.0).max(0.5);
+        let wanted = self.engine.settings.scale.min(room.max(1.0));
+        if (wanted - now).abs() > 0.001 {
+            ctx.set_zoom_factor(wanted);
+        }
+    }
+
+    /// Draws a ring around what the keyboard is on.
+    fn show_focus(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.tabbed = false;
+        } else if ctx.input(|i| i.key_pressed(Key::Tab)) {
+            self.tabbed = true;
+        }
+        let focused = ctx.memory(|m| m.focused()).filter(|_| self.tabbed && !ctx.text_edit_focused());
+        if let Some(r) = focused.and_then(|id| ctx.read_response(id)) {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("focus"));
+            let stroke = egui::Stroke::new(2.5, ACCENT);
+            ctx.layer_painter(layer).rect_stroke(r.rect.expand(2.0), 6.0, stroke, egui::StrokeKind::Outside);
         }
     }
 
@@ -221,6 +255,9 @@ impl App {
                 if icon_button(ui, icon::SIDEBAR_SIMPLE, "Show or hide the side panel", state.inspector, true).clicked() {
                     out.push(toggle(&|s| s.inspector = !s.inspector));
                 }
+                if icon_button(ui, icon::KEYBOARD, "All keys (K)", false, true).clicked() {
+                    out.push(toggle(&|s| s.dialog = Some(Dialog::Keys)));
+                }
                 if icon_button(ui, icon::ARROWS_OUT, "Big view: only the picture, to see from across the room (Z)", false, true).clicked() {
                     out.push(toggle(&|s| s.big = true));
                 }
@@ -284,10 +321,8 @@ impl App {
                                     if engine.can_take_back(notice) && ui.link("Undo").clicked() {
                                         out.push(Action::Undo);
                                     }
-                                    if let Some(path) = &notice.path
-                                        && ui.link("Show the file").clicked()
-                                    {
-                                        reveal(path);
+                                    if let Some(path) = &notice.path {
+                                        self.finished(ui, path);
                                     }
                                 });
                             });
@@ -311,6 +346,34 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
             });
+    }
+
+    /// What to do with a film that was exported.
+    fn finished(&self, ui: &mut Ui, path: &std::path::Path) {
+        // Without a window there is nobody to show things to.
+        let quiet = self.headless;
+        ui.horizontal(|ui| {
+            if path.is_file() && ui.button(format!("{}  Watch", icon::PLAY)).clicked() && !quiet {
+                share::play(path);
+            }
+            if path.is_file() {
+                let send = ui.menu_button(format!("{}  Send", icon::PAPER_PLANE_TILT), |ui| {
+                    let ways = if quiet { Vec::new() } else { share::ways(path) };
+                    for way in &ways {
+                        if ui.button(way.name()).clicked() {
+                            share::send(*way, path);
+                        }
+                    }
+                    if ways.is_empty() {
+                        ui.weak("Show the file, and send it with the program you like.");
+                    }
+                });
+                send.response.on_hover_text("Send it to a phone or to someone");
+            }
+            if ui.button("Show the file").clicked() {
+                reveal(path);
+            }
+        });
     }
 
     fn dropped_files(&mut self, ctx: &egui::Context, out: &mut Actions) {
@@ -340,6 +403,7 @@ impl App {
         let capture = Key::from_name(&self.engine.settings.capture_key).unwrap_or(Key::Space);
         let focused = ctx.memory(|m| m.focused().is_some());
         let mut pressed = Vec::new();
+        let mut said = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|event| {
                 let &Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true };
@@ -363,8 +427,13 @@ impl App {
                     out.push(if self.engine.playing() { Action::Stop } else { Action::Capture });
                 }
             } else if !self.canvas.key(key, modifiers, &self.engine, out) {
+                let first = out.len();
                 self.shortcut(key, modifiers, repeat, out);
+                said.extend(out[first..].iter().filter_map(switched));
             }
+        }
+        for text in said {
+            self.engine.say(&text);
         }
     }
 
@@ -399,7 +468,7 @@ impl App {
             self.flip.blinking = None;
         }
         self.flip.shots = self.engine.project.frames.len();
-        let on = down || self.flip.blinking.is_some_and(|since| ((now - since) / BLINK) as u64 % 2 == 0);
+        let on = down || self.flip.blinking.is_some_and(|since| (((now - since) / BLINK) as u64).is_multiple_of(2));
         if self.flip.blinking.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -460,6 +529,20 @@ impl App {
             Key::Escape if engine.ui.big => out.push(Action::Ui { ui: UiState { big: false, ..engine.ui.clone() } }),
             Key::Escape if engine.timer_at.is_some() => out.push(Action::SetTimer { seconds: None }),
             Key::Escape if engine.retaking() => out.push(Action::KeepOld),
+            Key::K if !repeat => out.push(open(Dialog::Keys)),
+            Key::U => out.push(Action::Undo),
+            Key::X if !repeat && !project.frames.is_empty() => out.push(open(Dialog::Export)),
+            Key::OpenBracket | Key::CloseBracket if !repeat => {
+                let speeds = [4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0, 24.0, 25.0, 30.0];
+                let next = if key == Key::CloseBracket {
+                    speeds.into_iter().find(|s| *s > project.fps + 0.01)
+                } else {
+                    speeds.into_iter().rev().find(|s| *s < project.fps - 0.01)
+                };
+                out.extend(next.map(|fps| Action::SetFps { fps }));
+            }
+            Key::Comma => out.extend(moved(engine, false)),
+            Key::Period => out.extend(moved(engine, true)),
             Key::L if !repeat => out.push(Action::GotoLive),
             Key::S if !repeat => {
                 let onion = Onion { enabled: !project.onion.enabled, ..project.onion };
@@ -502,6 +585,36 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// What to say when a key has switched something that is easy to miss.
+fn switched(action: &Action) -> Option<String> {
+    let onoff = |what: &str, on: bool, key: &str| Some(format!("{what} {} ({key})", if on { "on" } else { "off" }));
+    match action {
+        Action::SetOnion { onion } => onoff("Onion skin", onion.enabled, "S"),
+        Action::SetEvenBrightness { on } => onoff("Even brightness", *on, "E"),
+        Action::ShowGrid { on } => onoff("Grid", *on, "D"),
+        Action::ShowGuides { on } => onoff("Motion paths", *on, "G"),
+        Action::ShowOverlays { on } => onoff("References", *on, "R"),
+        Action::SetPlayAll { on } => Some(if *on { "Everything plays (A)" } else { "Only the film plays (A)" }.into()),
+        Action::SetFps { fps } => Some(format!("{fps} frames a second")),
+        Action::SetRange { range: Some([a, b]) } => Some(format!("Only frames {} to {} play", a + 1, b + 1)),
+        _ => None,
+    }
+}
+
+/// Moves the picture that is shown, or those that are picked, past the one before or after.
+fn moved(engine: &Engine, later: bool) -> Option<Action> {
+    let project = &engine.project;
+    let Slot::Frame(i) = engine.slot() else { return None };
+    let (from, to) = engine.picked.unwrap_or(project.held(i));
+    let pos = if later {
+        let next = Some(to + 1).filter(|n| *n < project.frames.len())?;
+        project.pos_of(Slot::Frame(project.held(next).1)) + 1
+    } else {
+        project.pos_of(Slot::Frame(project.held(from.checked_sub(1)?).0))
+    };
+    Some(Action::MoveFrames { from, to, pos })
 }
 
 /// Deletes the picture that is shown, or on the live view the last one taken: a hand in the shot is
@@ -627,8 +740,14 @@ fn shorten(text: &str, most: usize) -> String {
     if text.chars().count() <= most { text.into() } else { text.chars().take(most - 1).chain(['…']).collect() }
 }
 
+/// Set when there is no window: then nobody is there to show anything to.
+static UNSEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Shows a file in the file manager.
 fn reveal(path: &std::path::Path) {
+    if UNSEEN.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let mut command = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
         c.arg("-R").arg(path);

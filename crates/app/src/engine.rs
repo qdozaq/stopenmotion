@@ -102,6 +102,8 @@ pub struct Notice {
     pub path: Option<PathBuf>,
     /// Can be undone from the message, for as long as this many edits are the last ones.
     undo: Option<usize>,
+    /// Takes a while to read.
+    long: bool,
 }
 
 enum Done {
@@ -1020,6 +1022,7 @@ impl Engine {
                     self.notify(Level::Warn, "project", "pictures missing", text, None);
                 }
                 self.remember();
+                self.welcome_back();
             }
             Action::SaveAs { path } => {
                 let path = files::expand(&path);
@@ -1072,13 +1075,20 @@ impl Engine {
 
             Action::SetCaptureKey { key } => {
                 let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
-                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Z", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
+                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Z", "K", "U", "X", "Comma", "Period", "OpenBracket", "CloseBracket", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
                     .contains(&known.name())
                     || known.name().starts_with("Arrow")
                 {
                     return Err(format!("{} already does something else. Choose another key.", known.symbol_or_name()));
                 }
                 self.settings.capture_key = known.name().into();
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::SetScale { scale } => {
+                if !(0.8..=2.0).contains(&scale) {
+                    return Err("The size of text and buttons goes from 0.8 to 2".into());
+                }
+                self.settings.scale = scale;
                 self.settings_dirty = Some(Instant::now());
             }
             Action::Ui { ui } => {
@@ -1208,7 +1218,7 @@ impl Engine {
         // Whoever exports a long film is elsewhere when it is done, and wants to know where it is.
         let stays = |n: &Notice| match (n.level, &n.path, n.undo) {
             (_, Some(_), _) => 3600,
-            (Level::Info, None, None) => 4,
+            (Level::Info, None, None) if !n.long => 4,
             _ => 12,
         };
         self.notices.retain(|n| n.at.elapsed() < Duration::from_secs(stays(n)));
@@ -1342,6 +1352,11 @@ impl Engine {
         }
     }
 
+    /// Tells what a key has just done, as one may not have meant to press it.
+    pub fn say(&mut self, text: &str) {
+        self.notify(Level::Info, "app", "key", text.to_owned(), None);
+    }
+
     /// Shows a message to the user and logs it.
     fn notify(
         &mut self, level: Level, kind: &str, event: impl Into<String>, text: String, path: Option<PathBuf>,
@@ -1350,7 +1365,7 @@ impl Engine {
         // Pressing a key ten times should not stack up ten copies.
         self.notices.retain(|n| n.text != text);
         let id = self.fresh_id();
-        self.notices.push(Notice { id, level, text, at: Instant::now(), path, undo: None });
+        self.notices.push(Notice { id, level, text, at: Instant::now(), path, undo: None, long: false });
     }
 
     /// Whether a message still is about the last thing that was done, so that undo takes that back.
@@ -1782,6 +1797,26 @@ impl Engine {
         }
         self.dirty = None;
         Ok(())
+    }
+
+    /// After a break, says where things stand and how to go on.
+    fn welcome_back(&mut self) {
+        let pictures = self.project.picture_count();
+        let Some(last) = self.project.live_at.checked_sub(1) else { return };
+        let Some(path) = self.frame_path(last).filter(|_| self.project.frames[last].words.is_none()) else { return };
+        let Ok(taken) = path.metadata().and_then(|m| m.modified()) else { return };
+        if taken.elapsed().is_ok_and(|gone| gone > Duration::from_secs(20 * 60)) {
+            let text = format!(
+                "{}, {}. You took the last one {}. If something has moved since, tap F: it blinks between that picture and now.",
+                self.project.name,
+                count(pictures, "picture", "pictures"),
+                films::ago(taken),
+            );
+            self.notify(Level::Info, "project", "welcome back", text, None);
+            if let Some(notice) = self.notices.last_mut() {
+                notice.long = true;
+            }
+        }
     }
 
     /// The project was moved or deleted behind our back.

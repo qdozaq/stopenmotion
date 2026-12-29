@@ -406,6 +406,19 @@ impl Timeline {
                     }
                 });
             }
+            let earlier = from.checked_sub(1).map(|before| project.pos_of(Slot::Frame(project.held(before).0)));
+            if ui.add_enabled(earlier.is_some(), egui::Button::new("Move earlier").shortcut_text(",")).clicked()
+                && let Some(pos) = earlier
+            {
+                out.push(Action::MoveFrames { from, to, pos });
+            }
+            let later = Some(to + 1).filter(|after| *after < n).map(|after| project.pos_of(Slot::Frame(project.held(after).1)) + 1);
+            if ui.add_enabled(later.is_some(), egui::Button::new("Move later").shortcut_text(".")).clicked()
+                && let Some(pos) = later
+            {
+                out.push(Action::MoveFrames { from, to, pos });
+            }
+            ui.separator();
             if ui.button("Duplicate").clicked() {
                 out.push(Action::DuplicateFrames { from, to });
             }

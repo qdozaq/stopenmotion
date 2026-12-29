@@ -216,6 +216,8 @@ pub enum Action {
 
     // Interface
     SetCaptureKey { key: String },
+    /// How large text and buttons are; 1 = as designed.
+    SetScale { scale: f32 },
     Ui { ui: UiState },
     CancelJob { id: u64 },
     Dismiss { id: u64 },
@@ -257,6 +259,8 @@ pub enum Dialog {
     ImportOverlay,
     AddSound,
     Settings,
+    /// What all the keys do.
+    Keys,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -397,6 +401,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"redo"},
 {"type":"export","format":"mp4","out":"/tmp/film.mp4","range":[0,23],"sound":true,"times":1},
 {"type":"set_capture_key","key":"Space"},
+{"type":"set_scale","scale":1.25},
 {"type":"ui","ui":{"dialog":"export","dev_tools":true}},
 {"type":"cancel_job","id":1},
 {"type":"dismiss","id":1},

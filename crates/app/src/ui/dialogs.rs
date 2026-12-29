@@ -3,6 +3,7 @@
 use super::theme::{ACCENT, LIVE, WEAK, primary_button};
 use super::cameras::Connect;
 use super::films::{self, Wish};
+use super::keys;
 use crate::images::Images;
 use super::inspector::{speech_download, speech_model};
 use super::{Actions, reveal};
@@ -62,6 +63,8 @@ struct Reference {
     duration: f64,
     /// Start with the film rather than at the playhead.
     from_first: bool,
+    /// Whether to look for words; None until that is asked.
+    words: Option<bool>,
 }
 
 impl Default for Reference {
@@ -74,6 +77,7 @@ impl Default for Reference {
             limited: true,
             duration: 60.0,
             from_first: false,
+            words: None,
         }
     }
 }
@@ -152,7 +156,11 @@ impl Dialogs {
         if let Some(dialog) = open {
             let shown = modal(ctx, ("dialog", dialog as u8), |ui| {
                 let shelf = (ctx.content_rect().width() - 90.0).min(1050.0);
-                ui.set_width(if dialog == Dialog::Films { shelf } else { 430.0 });
+                ui.set_width(match dialog {
+                    Dialog::Films => shelf,
+                    Dialog::Keys => 640.0,
+                    _ => 430.0,
+                });
                 match dialog {
                     Dialog::Films => match films::show(ui, engine, images, out) {
                         None => false,
@@ -166,6 +174,7 @@ impl Dialogs {
                             true
                         }
                     },
+                    Dialog::Keys => keys::show(ui, engine),
                     Dialog::NewFilm => self.new_film(ui, engine, out),
                     Dialog::Export => self.export(ui, engine, headless, out),
                     Dialog::ImportOverlay => self.reference(ui, engine, headless, false, out),
@@ -176,7 +185,7 @@ impl Dialogs {
                         let most = ctx.content_rect().height() - 130.0;
                         let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]);
                         area.show(ui, |ui| self.settings(ui, engine, out));
-                        button_row(ui, |ui| primary_button(ui, "Done", true).clicked())
+                        done(ui)
                     }
                 }
             });
@@ -466,15 +475,14 @@ impl Dialogs {
             }
         }
         r.only_sound |= for_sound;
-        if sources.iter().any(sound) || (any_video && r.only_sound) {
-            ui.horizontal(|ui| {
-                ui.label("Find words with");
-                speech_model(ui, engine, 250.0, out);
-            });
-            ui.weak(match (engine.settings.speech_model.as_str(), speech_download(engine)) {
-                ("none", _) => "You see the waveform, without marks for words.".to_owned(),
-                (_, Some(download)) => format!("Marks where each word starts. {download}"),
-                (_, None) => "Marks where each word starts. The sound stays on this computer.".to_owned(),
+        if (sources.iter().any(sound) || (any_video && r.only_sound)) && engine.settings.speech_model != "none" {
+            let download = speech_download(engine);
+            // Nobody should start a large download without meaning to.
+            let words = r.words.get_or_insert(download.is_none());
+            ui.checkbox(words, "Mark where each word starts, for a voice");
+            ui.weak(match download {
+                Some(download) => format!("Your computer listens to it. {download}"),
+                None => "Your computer listens to it. The sound is not sent anywhere.".to_owned(),
             });
         }
         let missing = if sources.iter().any(|s| is_link(s)) && find_tool("yt-dlp").is_none() {
@@ -504,7 +512,8 @@ impl Dialogs {
                 let start = if whole { 0.0 } else { r.start };
                 let sound = !still(&source) && (r.only_sound || sound(&source));
                 let at = r.from_first.then_some(0);
-                out.push(Action::ImportOverlay { source, sound, words: true, start, duration, at });
+                let words = r.words.unwrap_or(false);
+                out.push(Action::ImportOverlay { source, sound, words, start, duration, at });
             }
         }
         go.is_some()
@@ -525,34 +534,17 @@ impl Dialogs {
         if ui.checkbox(&mut click, "Click when a picture is taken").on_hover_text("And two low notes when it was not").changed() {
             out.push(Action::SetClick { on: click });
         }
+        if ui.button(format!("{}  All keys…", icon::KEYBOARD)).accessible_name("All keys").clicked() {
+            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::Keys), ..engine.ui.clone() } });
+        }
         ui.add_space(8.0);
-        ui.strong("Other keys");
-        let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
-        egui::Grid::new("keys").num_columns(4).spacing(vec2(14.0, 5.0)).show(ui, |ui| {
-            let keys = [
-                ("← →", "Step a frame"),
-                ("Shift ← →", "Step ten frames"),
-                ("P or Enter", "Play or stop"),
-                ("L", "Live camera"),
-                ("S", "Onion skin"),
-                ("E", "Even brightness"),
-                ("A", "Play all or pictures"),
-                ("C", "Cut reference"),
-                ("G", "Motion paths"),
-                ("R", "References"),
-                ("V, B", "Select, draw a path"),
-                ("I, O", "Play range start, end"),
-                ("Delete", "Delete what is selected"),
-                (&format!("{command}Z"), "Undo"),
-                (&format!("{command}D"), "Duplicate frame"),
-                ("1 to 9", "Show an angle"),
-            ];
-            for pair in keys.chunks(2) {
-                for (key, what) in pair {
-                    ui.label(RichText::new(*key).color(ACCENT));
-                    ui.label(*what);
+        ui.strong("Size of text and buttons");
+        ui.horizontal(|ui| {
+            for (scale, name) in [(1.0, "Normal"), (1.2, "Large"), (1.4, "Larger"), (1.7, "Largest")] {
+                let chosen = (engine.settings.scale - scale).abs() < 0.01;
+                if ui.add(egui::Button::selectable(chosen, name).min_size(vec2(70.0, 26.0))).clicked() {
+                    out.push(Action::SetScale { scale });
                 }
-                ui.end_row();
             }
         });
         ui.add_space(8.0);
@@ -691,13 +683,24 @@ fn name_box(ui: &mut Ui, name: &mut String, label: &str) -> bool {
     entered
 }
 
+/// Whether Enter was pressed and nothing else has a use for it.
+fn enter(ui: &Ui) -> bool {
+    let busy = ui.memory(|m| m.focused().is_some()) || eframe::egui::Popup::is_any_open(ui.ctx());
+    !busy && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
 /// Cancel and the main button. Some(true) = go, Some(false) = cancel.
 fn buttons(ui: &mut Ui, go: &str, enabled: bool) -> Option<bool> {
     button_row(ui, |ui| {
-        let went = primary_button(ui, go, enabled).clicked();
+        let went = primary_button(ui, go, enabled).clicked() || enabled && enter(ui);
         let cancelled = ui.add(egui::Button::new("Cancel").min_size(vec2(72.0, 28.0))).clicked();
         went.then_some(true).or(cancelled.then_some(false))
     })
+}
+
+/// The only button of a dialog that just shows something. True to close it.
+pub fn done(ui: &mut Ui) -> bool {
+    button_row(ui, |ui| primary_button(ui, "Done", true).clicked() || enter(ui))
 }
 
 pub fn button_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {

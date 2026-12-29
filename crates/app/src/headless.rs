@@ -51,7 +51,7 @@ pub fn run(config: Config, ctx: Context, mut app: App) {
         std::thread::sleep(Duration::from_millis(8));
 
         let mut input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Default::default(), config.size.into())),
+            screen_rect: Some(Rect::from_min_size(Default::default(), egui::Vec2::from(config.size) / ctx.zoom_factor())),
             max_texture_side: Some(8192),
             time: Some(began.elapsed().as_secs_f64()),
             ..Default::default()

@@ -625,6 +625,47 @@ fn titles_and_words_are_part_of_the_film() {
     assert!((seen[0] - 164.0).abs() < 2.0 && (seen[2] - 36.0).abs() < 2.0, "{seen:?}");
 }
 
+#[test]
+fn everything_can_be_done_with_single_keys() {
+    let app = App::start();
+    let start = files(&app.post("/simulate", json!({ "frames": 4, "project": { "fps": 12 } })));
+    // Move a picture without dragging: past a held one as a whole.
+    app.act(json!([{ "type": "hold", "frame": 1, "frames": 3 }, { "type": "goto_frame", "frame": 0 }]));
+    let state = app.input(json!({ "key": "Period" }));
+    assert_eq!(files(&state)[..4], [&start[1], &start[1], &start[1], &start[0]].map(String::clone));
+    assert_eq!(state["playhead"]["pos"], 3);
+    let state = app.input(json!([{ "key": "Comma" }, { "key": "Comma" }]));
+    assert_eq!((&files(&state)[0], state["playhead"]["pos"].as_u64()), (&start[0], Some(0)));
+    let state = app.input(json!([{ "key": "U" }, { "key": "U" }, { "key": "U" }]));
+    assert_eq!(files(&state).len(), 4, "undone");
+    let state = app.input(json!([{ "key": "CloseBracket" }]));
+    assert_eq!(state["project"]["fps"], 15.0);
+    assert!(state["notices"].to_string().contains("15 frames a second"));
+    assert_eq!(app.input(json!([{ "key": "OpenBracket" }, { "key": "OpenBracket" }]))["project"]["fps"], 10.0);
+    // The page of keys, and out of it again.
+    assert_eq!(app.input(json!({ "key": "K" }))["ui"]["dialog"], "keys");
+    assert_eq!(app.input(json!({ "key": "Enter" }))["ui"]["dialog"], Value::Null);
+    // Tab walks from button to button, and Enter presses them.
+    app.input(json!([{ "key": "Tab" }, { "key": "Enter" }]));
+    assert_eq!(app.state()["ui"]["dialog"], "films");
+}
+
+#[test]
+fn text_and_buttons_can_be_larger() {
+    let app = App::start();
+    let width = |label: &str| {
+        let ui = app.get("/ui");
+        let r = ui.as_array().unwrap().iter().find(|e| e["label"] == "Picture").unwrap_or_else(|| panic!("no {label}"))["rect"].clone();
+        r[2].as_f64().unwrap() - r[0].as_f64().unwrap()
+    };
+    let before = width("Picture");
+    app.act(json!({ "type": "set_scale", "scale": 1.4 }));
+    // There are fewer points for everything, so the picture gets less of them.
+    assert!(width("Picture") < before * 0.8);
+    assert_eq!(app.input(json!({ "click": "Take picture" }))["project"]["frames"].as_array().unwrap().len(), 1);
+    assert!(app.fail(json!({ "type": "set_scale", "scale": 9 })).contains("0.8 to 2"));
+}
+
 /// Mean brightness of a square of the screenshot around a canvas point.
 fn look(image: &image::RgbImage, at: [f64; 2]) -> [f64; 3] {
     let mut sum = [0.0; 3];

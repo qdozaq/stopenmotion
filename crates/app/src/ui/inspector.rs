@@ -650,7 +650,7 @@ fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions
         if ui
             .add_enabled(on, egui::Button::new(text))
             .on_hover_text(tip)
-            .on_disabled_hover_text("Choose a speech model below first.")
+            .on_disabled_hover_text("Choose in the settings what finds words first.")
             .clicked()
         {
             out.push(Action::FindWords { id: o.id });
@@ -659,7 +659,9 @@ fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions
             ui.weak(format!("{n} found"));
         }
     });
-    row(ui, "Model", |ui| speech_model(ui, engine, 158.0, out));
+    if let Some(download) = speech_download(engine) {
+        ui.weak(download);
+    }
 }
 
 /// The choice of what finds the words. Used in the settings and when adding a sound too.
