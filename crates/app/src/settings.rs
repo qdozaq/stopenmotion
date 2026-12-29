@@ -29,7 +29,7 @@ impl Default for Settings {
             speech_model: stopenmotion_speech::models()[0].id.into(),
             recent: Vec::new(),
             inspector: true,
-            timeline_zoom: 88.0,
+            timeline_zoom: 108.0,
         }
     }
 }

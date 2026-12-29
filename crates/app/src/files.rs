@@ -308,6 +308,12 @@ pub fn safe_name(name: &str) -> String {
     if clean.is_empty() { "Untitled".into() } else { clean.into() }
 }
 
+/// As [`free_path`], for a file with this ending.
+pub fn free_name(parent: &Path, name: &str, ending: &str) -> PathBuf {
+    let numbered = |n: usize| if n == 1 { format!("{name}{ending}") } else { format!("{name} {n}{ending}") };
+    (1..).map(|n| parent.join(numbered(n))).find(|p| !p.exists()).expect("there is always a next number")
+}
+
 /// `dir/name`, or `dir/name 2` and so on when taken.
 pub fn free_path(dir: &Path, name: &str) -> PathBuf {
     let name = safe_name(name);

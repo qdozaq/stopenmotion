@@ -3,13 +3,14 @@
 use super::theme::{self, ACCENT, WEAK, icon_button};
 use super::{Actions, section};
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
-use crate::engine::Engine;
+use crate::engine::{Engine, count};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, DragValue, Layout, Rect, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
+    self, Align, Color32, CursorIcon, DragValue, Id, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
 use egui_phosphor::regular as icon;
 use stopenmotion_core::guide::MAX_TICKS;
+use super::dialogs::shape_box;
 use stopenmotion_core::pt::pt;
 use stopenmotion_speech as speech;
 use stopenmotion_core::{Easing, Guide, Onion, Overlay, Slot, Timing};
@@ -20,14 +21,72 @@ pub fn show(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         // Room for the scroll bar.
         ui.set_width(ui.available_width() - 8.0);
+        // What was just chosen, in the picture or the timeline, is brought into sight below.
+        let last = Id::unique("last chosen");
+        let chosen = Some(engine.selected).filter(|s| ui.data(|d| d.get_temp::<Selected>(last)) != Some(*s));
+        ui.data_mut(|d| {
+            d.insert_temp(last, engine.selected);
+            d.insert_temp(Id::unique("just chosen"), chosen.is_some());
+        });
         onion(ui, engine, out);
         ui.separator();
-        brightness(ui, engine, out);
+        picture(ui, engine, out);
+        ui.separator();
+        sounds(ui, engine, out);
         ui.separator();
         guides(ui, engine, out);
         ui.separator();
         overlays(ui, engine, out);
     });
+}
+
+/// How the pictures come out in the film.
+fn picture(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    let project = &engine.project;
+    section(ui, "Picture", |_| {});
+    let (mut shape, mut at) = (project.shape, project.shape_at);
+    let tip = "For how many frames each new picture is up. 2 is called filming on twos: at 24 frames a \
+               second you then take 12 pictures. You can change it for single pictures later.";
+    tipped_row(ui, "Each is up", tip, |ui, tip| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for frames in 1..=4 {
+            let button = egui::Button::selectable(project.per_picture == frames, frames.to_string()).min_size(vec2(26.0, 24.0));
+            let name = format!("Each picture for {}", count(frames, "frame", "frames"));
+            if ui.add(button).on_hover_text(tip).accessible_name(name).clicked() {
+                out.push(Action::SetPerPicture { frames });
+            }
+        }
+        ui.weak(if project.per_picture == 1 { "frame" } else { "frames" });
+    });
+    row(ui, "Shape", |ui| shape_box(ui, &mut shape, 158.0));
+    if shape.is_some() {
+        let tip = "Which part of the picture the film shows, from the left or top to the right or bottom";
+        tipped_row(ui, "Part", tip, |ui, tip| {
+            ui.add(Slider::new(&mut at, 0.0..=1.0).show_value(false)).on_hover_text(tip).accessible_name("Part of the picture");
+            if at != 0.5 && ui.small_button("Middle").clicked() {
+                at = 0.5;
+            }
+        });
+    }
+    if (shape, at) != (project.shape, project.shape_at) {
+        out.push(Action::SetShape { shape, at });
+    }
+    let mut grid = project.show_grid;
+    if ui.checkbox(&mut grid, "Grid").on_hover_text("Lines at the thirds of the picture, to place things and see whether they are level. They are not in the film. (D)").changed() {
+        out.push(Action::ShowGrid { on: grid });
+    }
+    brightness(ui, engine, out);
+}
+
+fn sounds(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
+    section(ui, "Sound", |ui| {
+        if icon_button(ui, icon::PLUS, "Add a sound", false, true).clicked() {
+            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::AddSound), ..engine.ui.clone() } });
+        }
+    });
+    if !clip_list(ui, engine, true, out) {
+        ui.weak("Add music or a voice. You see each word in the timeline, and it goes into the film.");
+    }
 }
 
 fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
@@ -75,21 +134,32 @@ fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             o.enabled = !o.enabled;
         }
     });
+    ui.weak("Faint copies of your last pictures, to see how far to move. They are not in your film.");
+    let more = Id::unique("more onion");
+    let mut open = ui.data(|d| d.get_temp(more).unwrap_or(false));
     ui.add_enabled_ui(o.enabled, |ui| {
-        let tip = "How many earlier frames to show through the picture, up to 10. On the live view \
-                   these are the frames just before the one you are about to take. 0 shows none.";
-        tipped_row(ui, "Before", tip, |ui, tip| {
-            ui.add(Slider::new(&mut o.before, 0..=10)).on_hover_text(tip).accessible_name("Frames before");
+        let tip = "How many earlier pictures to show through the live view, up to 10. 0 shows none.";
+        tipped_row(ui, "Pictures", tip, |ui, tip| {
+            ui.add(Slider::new(&mut o.before, 0..=10)).on_hover_text(tip).accessible_name("Pictures before");
         });
-        let tip = "How many later frames to show through the picture, up to 10. On the live view \
-                   there are only later frames when you take pictures in the middle of the film.";
-        tipped_row(ui, "After", tip, |ui, tip| {
-            ui.add(Slider::new(&mut o.after, 0..=10)).on_hover_text(tip).accessible_name("Frames after");
-        });
-        let tip = "How strongly the nearest frame shows through. At 0% you see none of it, at 100% \
-                   it hides the picture. Frames further away are fainter, as set by the falloff.";
-        tipped_row(ui, "Opacity", tip, |ui, tip| {
+        let tip = "How strongly the last picture shows through. At 0% you see none of it, at 100% \
+                   it hides the camera. Earlier ones are fainter.";
+        tipped_row(ui, "Strength", tip, |ui, tip| {
             ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Onion opacity");
+        });
+        let arrow = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+        let button = egui::Button::new(RichText::new(format!("{arrow}  More")).color(WEAK)).frame(false);
+        if ui.add(button).accessible_name("More onion skin settings").clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(more, open));
+        }
+        if !open {
+            return;
+        }
+        let tip = "How many later pictures to show through, up to 10. There are later ones when you \
+                   take a picture again, or take pictures in the middle of the film.";
+        tipped_row(ui, "After", tip, |ui, tip| {
+            ui.add(Slider::new(&mut o.after, 0..=10)).on_hover_text(tip).accessible_name("Pictures after");
         });
         let tip = falloff_tip(&o);
         tipped_row(ui, "Falloff", &tip, |ui, tip| {
@@ -97,8 +167,10 @@ fn onion(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
         });
         let tip = "Colours the frames that show through, so you can tell earlier ones from later ones.";
         tipped_row(ui, "Colour", tip, |ui, tip| {
-            ui.checkbox(&mut o.tint, "Red before, blue after").on_hover_text(tip);
+            ui.checkbox(&mut o.tint, "Orange before, blue after").on_hover_text(tip);
         });
+        ui.checkbox(&mut o.on_pictures, "Also when you look at a picture")
+            .on_hover_text("Shows its neighbours through a picture you have taken, too. Otherwise only the live view has them.");
     });
     if o != engine.project.onion {
         out.push(Action::SetOnion { onion: o });
@@ -199,7 +271,13 @@ fn item(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let button = egui::Button::selectable(chosen, name).truncate().min_size(vec2(142.0, 26.0));
-        let clicked = ui.add_sized([142.0, 26.0], button).clicked();
+        let r = ui.add_sized([142.0, 26.0], button);
+        if chosen && ui.data(|d| d.get_temp(Id::unique("just chosen")).unwrap_or(false)) {
+            // With room for its settings.
+            let room = r.rect.with_max_y(r.rect.bottom() + 200.0);
+            ui.scroll_to_rect_animation(room, None, egui::style::ScrollAnimation::none());
+        }
+        let clicked = r.clicked();
         if toggle(ui, *visible, name) {
             *visible = !*visible;
         }
@@ -340,10 +418,17 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
         }
     });
-    let mut here = project.front_first().into_iter().filter(|o| project.shows(o)).peekable();
+    if !clip_list(ui, engine, false, out) {
+        ui.weak("Lay a video or a drawing over the picture and animate along with it. It is not in the film.");
+    }
+}
+
+/// The sounds, or what is laid over the picture. False if there are none.
+fn clip_list(ui: &mut Ui, engine: &Engine, sounds: bool, out: &mut Actions) -> bool {
+    let project = &engine.project;
+    let mut here = project.front_first().into_iter().filter(|o| project.shows(o) && o.is_sound() == sounds).peekable();
     if here.peek().is_none() {
-        ui.weak("Lay a video over the picture, or add a voice, and animate along with it. References are never part of an export.");
-        return;
+        return false;
     }
     for overlay in here {
         let chosen = engine.selected == Selected::Overlay(overlay.id);
@@ -366,6 +451,7 @@ fn overlays(ui: &mut Ui, engine: &Engine, out: &mut Actions) {
             out.push(Action::PutOverlay { overlay: edited });
         }
     }
+    true
 }
 
 fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
@@ -443,7 +529,9 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
                 ui.weak("of its frames each");
             }
         });
-        let (label, tip) = if o.looped {
+        let (label, tip) = if sound {
+            ("Lasts", "For how many frames of your film it is heard. You can also drag its ends in the timeline.")
+        } else if o.looped {
             (
                 "One loop",
                 "How many frames of your film the clip takes before it starts over. Change it to stretch \
@@ -457,14 +545,19 @@ fn overlay_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actio
             )
         };
         tipped_row(ui, label, tip, |ui, tip| {
-            let mut frames = o.pass(fps);
+            let mut frames = if sound { o.duration(fps).map_or(o.pass(fps), |d| d.max(1)) } else { o.pass(fps) };
             if ui
                 .add(DragValue::new(&mut frames).range(1..=100_000).speed(0.3).suffix(" frames").update_while_editing(false))
                 .on_hover_text(tip)
                 .accessible_name("Lasts")
                 .changed()
             {
-                o.fit_pass(frames, fps);
+                if sound {
+                    // Cut rather than sped up, which is what one means with music.
+                    out.push(Action::TrimOverlay { id: o.id, start: None, end: Some(o.start + frames) });
+                } else {
+                    o.fit_pass(frames, fps);
+                }
             }
         });
         row(ui, "Loop", |ui| {
@@ -538,8 +631,7 @@ fn placement_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay) {
 }
 
 fn sound_fields(ui: &mut Ui, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
-    let tip = "How loud the sound is when you play or step through the film. 100% is as it was recorded. \
-               It is never part of an export.";
+    let tip = "How loud the sound is, also in the film. 100% is as it was recorded.";
     tipped_row(ui, "Volume", tip, |ui, tip| {
         ui.add(percent(&mut o.volume)).on_hover_text(tip).accessible_name("Volume");
     });

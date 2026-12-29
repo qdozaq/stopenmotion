@@ -34,7 +34,13 @@ pub enum Action {
     Play,
     Stop,
     TogglePlay,
+    /// Plays the last second before the live view and ends on that: does the next move fit?
+    PlayEnd,
+    /// Shows the picture before instead of what the playhead is on, to flip between the two.
+    Flip { on: bool },
     SetFps { fps: f64 },
+    /// For how many frames each new picture is up: 1, or 2 for filming "on twos".
+    SetPerPicture { frames: usize },
     SetLoop { on: bool },
     /// Play the references along with the pictures, to the end of the longest; or only the pictures.
     SetPlayAll { on: bool },
@@ -45,17 +51,45 @@ pub enum Action {
     SelectFrames { range: Option<[usize; 2]> },
     DeleteFrames { from: usize, to: usize },
     DuplicateFrames { from: usize, to: usize },
+    /// Keeps a picture up for this many frames in all. `frame` is any of its frames; null = the
+    /// one at the playhead, or on the live view the last one taken.
+    Hold {
+        #[serde(default)]
+        frame: Option<usize>,
+        frames: usize,
+    },
     /// Moves frames in front of what is at timeline slot `pos` now.
     MoveFrames { from: usize, to: usize, pos: usize },
-    /// Removes a frame so that the next picture takes its place. The one after that goes where
+    /// Removes a picture, for as long as it is held, so that the next one takes its place. The one after that goes where
     /// pictures went before.
     RetakeFrame { frame: usize },
+    /// Ends taking a frame again, and puts back the picture it had.
+    KeepOld,
+    /// Marks a picture to come back to, with a note that may be empty; null = removes the mark.
+    /// `frame` null = the one at the playhead.
+    Pin {
+        #[serde(default)]
+        frame: Option<usize>,
+        note: Option<String>,
+    },
+    /// Goes to the next pinned picture.
+    NextPin,
     /// Where the next pictures go: before frame `at`.
     SetLivePosition { at: usize },
     /// Image files or folders of them. They land where the next picture would.
     ImportFrames { paths: Vec<PathBuf> },
 
     // Drawing aids
+    /// The shape of the finished film, as width and height such as [9, 16]. The rest of each picture
+    /// is left out when it plays and is exported, and stays in the file. Null = all of the picture.
+    /// `at` says which part: 0 = the left or top, 0.5 = the middle, 1 = the right or bottom.
+    SetShape {
+        shape: Option<[u32; 2]>,
+        #[serde(default = "middle")]
+        at: f32,
+    },
+    /// Lines that divide the picture in thirds.
+    ShowGrid { on: bool },
     SetOnion { onion: Onion },
     /// Smooths out flicker when playing and exporting. The pictures themselves stay as they are.
     SetEvenBrightness { on: bool },
@@ -77,6 +111,9 @@ pub enum Action {
         start: f64,
         #[serde(default)]
         duration: Option<f64>,
+        /// The project frame it starts at; null = the playhead.
+        #[serde(default)]
+        at: Option<usize>,
     },
     /// Replaces the overlay with the same id. The part of the source it uses and its row stay.
     PutOverlay { overlay: Overlay },
@@ -123,7 +160,8 @@ pub enum Action {
     Rename { name: String },
     Undo,
     Redo,
-    /// Video: `out` is the file. Images: `out` is the folder. `range` null = the play range.
+    /// Video: `out` is the file. Images: `out` is the folder. `range` null = all of it,
+    /// whatever the play range is.
     Export {
         format: Format,
         out: PathBuf,
@@ -135,6 +173,12 @@ pub enum Action {
         /// Null = the one that is shown.
         #[serde(default)]
         angle: Option<u64>,
+        /// In a video, put in the sounds as they are heard when it plays.
+        #[serde(default)]
+        sound: bool,
+        /// Go through it this many times, for a short film that is to loop.
+        #[serde(default = "once")]
+        times: usize,
     },
 
     // Interface
@@ -174,6 +218,7 @@ pub enum Dialog {
     /// How to connect phones, DSLRs and others.
     Cameras,
     ImportOverlay,
+    AddSound,
     Settings,
 }
 
@@ -189,7 +234,7 @@ pub struct UiState {
 
 impl Default for UiState {
     fn default() -> Self {
-        UiState { dialog: None, dev_tools: false, inspector: true, timeline_zoom: 88.0 }
+        UiState { dialog: None, dev_tools: false, inspector: true, timeline_zoom: 108.0 }
     }
 }
 
@@ -218,6 +263,14 @@ pub struct Simulated {
     pub selected: Selected,
     pub tool: Tool,
     pub ui: Option<UiState>,
+}
+
+fn middle() -> f32 {
+    0.5
+}
+
+fn once() -> usize {
+    1
 }
 
 fn yes() -> bool {
@@ -251,17 +304,26 @@ pub const EXAMPLES: &str = r#"[
 {"type":"play"},
 {"type":"stop"},
 {"type":"toggle_play"},
+{"type":"play_end"},
+{"type":"flip","on":true},
 {"type":"set_fps","fps":12},
+{"type":"set_per_picture","frames":2},
 {"type":"set_loop","on":true},
 {"type":"set_play_all","on":true},
 {"type":"set_range","range":[2,8]},
 {"type":"select_frames","range":[1,2]},
 {"type":"delete_frames","from":1,"to":2},
 {"type":"duplicate_frames","from":0,"to":0},
+{"type":"hold","frame":3,"frames":8},
 {"type":"move_frames","from":0,"to":1,"pos":4},
 {"type":"retake_frame","frame":3},
+{"type":"keep_old"},
+{"type":"pin","frame":3,"note":"the tail fell"},
+{"type":"next_pin"},
 {"type":"set_live_position","at":2},
 {"type":"import_frames","paths":["/path/to/folder","/path/to/a.jpg"]},
+{"type":"set_shape","shape":[9,16],"at":0.4},
+{"type":"show_grid","on":true},
 {"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},
 {"type":"set_even_brightness","on":true},
 {"type":"show_guides","on":true},
@@ -270,7 +332,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"delete_guide","id":5},
 {"type":"show_overlays","on":true},
 {"type":"import_overlay","source":"/path/to/video.mp4","start":1.5,"duration":10},
-{"type":"import_overlay","source":"/path/to/voice.m4a","words":true},
+{"type":"import_overlay","source":"/path/to/voice.m4a","words":true,"at":0},
 {"type":"put_overlay","overlay":{"id":6,"center":[0.9,0.5],"scale":[0.5,0.5],"rotation":15,"opacity":0.4,"start":4,"timing":{"mode":"real_time","speed":1.0}}},
 {"type":"move_overlay","id":6,"start":12,"row":1},
 {"type":"trim_overlay","id":6,"start":3,"end":20},
@@ -287,7 +349,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"rename","name":"My film"},
 {"type":"undo"},
 {"type":"redo"},
-{"type":"export","format":"mp4","out":"/tmp/film.mp4","range":[0,23]},
+{"type":"export","format":"mp4","out":"/tmp/film.mp4","range":[0,23],"sound":true,"times":1},
 {"type":"set_capture_key","key":"Space"},
 {"type":"ui","ui":{"dialog":"export","dev_tools":true}},
 {"type":"cancel_job","id":1},

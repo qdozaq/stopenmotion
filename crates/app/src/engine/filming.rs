@@ -3,6 +3,8 @@
 use super::*;
 use stopenmotion_core::Pictures;
 
+const STARTING: &str = "The camera is still starting";
+
 /// The camera of one angle.
 #[derive(Default)]
 pub(super) struct Eye {
@@ -364,7 +366,7 @@ impl Engine {
                     continue;
                 }
                 Some(Status::Failed(e)) => e,
-                Some(Status::Starting) => "The camera is still starting".into(),
+                Some(Status::Starting) => STARTING.into(),
             };
             return Err(match self.project.angles.len() {
                 0 => problem,
@@ -375,7 +377,10 @@ impl Engine {
             });
         }
         if parts.is_empty() {
-            return Err("Choose a camera first".into());
+            if !self.camera_chosen {
+                return Err(STARTING.into());
+            }
+            return Err("Choose a camera first, at the top of the window".into());
         }
         let dir = store::frames_dir(&self.make_dir()?);
         self.halt();
@@ -492,10 +497,14 @@ impl Engine {
         let mut pictures = retake.as_ref().map(|r| r.pictures.clone()).unwrap_or_default();
         pictures.retain(|angle, _| self.project.has_angle(*angle));
         pictures.extend(taken.clone());
-        self.project.insert_shots(at, [pictures]);
+        let frames = retake.as_ref().map_or(self.project.per_picture, |r| r.frames);
+        self.project.insert_shots(at, vec![pictures; frames]);
         if let Some(retake) = retake {
             self.project.live_at = retake.live_at.min(self.project.frames.len());
         }
+        self.taken_at = Some(Instant::now());
+        // What went wrong before has been overcome.
+        self.notices.retain(|n| n.level != Level::Error || n.text != STARTING);
         self.picked = None;
         self.pos = if live { self.project.live_at } else { self.pos };
         let files: Vec<&String> = taken.values().collect();

@@ -11,12 +11,12 @@ pub const RAISED: Color32 = Color32::from_rgb(46, 46, 49);
 pub const HOVER: Color32 = Color32::from_rgb(60, 60, 64);
 pub const LINE: Color32 = Color32::from_rgb(52, 52, 55);
 pub const TEXT: Color32 = Color32::from_rgb(222, 222, 224);
-pub const WEAK: Color32 = Color32::from_rgb(152, 152, 158);
+pub const WEAK: Color32 = Color32::from_rgb(174, 174, 180);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 176, 46);
 pub const ON_ACCENT: Color32 = Color32::from_rgb(32, 22, 4);
 pub const LIVE: Color32 = Color32::from_rgb(255, 82, 72);
-pub const EARLIER: Color32 = Color32::from_rgb(255, 170, 158);
-pub const LATER: Color32 = Color32::from_rgb(165, 200, 255);
+pub const EARLIER: Color32 = Color32::from_rgb(255, 186, 110);
+pub const LATER: Color32 = Color32::from_rgb(140, 190, 255);
 
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();

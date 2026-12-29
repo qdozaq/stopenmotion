@@ -123,6 +123,7 @@ fn export_video(
     let ffmpeg = require_tool("ffmpeg")?;
     let codec = match spec.format {
         Format::Mov => prores_args(),
+        Format::Gif => Vec::new(),
         _ => h264_args(spec, has_libx264(&ffmpeg, progress)?),
     };
     let scratch = scratch_dir(parent)?;
@@ -134,14 +135,25 @@ fn export_video(
     command.args(["-v", "error", "-nostats", "-f", "rawvideo", "-pixel_format", "rgb24"]);
     command.args(["-video_size", &format!("{width}x{height}")]);
     command.args(["-framerate", &rate(spec.fps), "-i", "pipe:0"]);
-    command.args([
-        "-vf",
-        "scale=flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,\
-         setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
-    ]);
-    command.args(codec);
-    command.args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]);
-    command.args(["-color_range", "tv", "-fps_mode", "passthrough"]);
+    if let Some(sound) = &spec.sound {
+        command.arg("-i").arg(ffmpeg_url(sound)?);
+        command.args(["-map", "0:v", "-map", "1:a", "-c:a"]);
+        command.args(if spec.format == Format::Mov { &["pcm_s16le"][..] } else { &["aac", "-b:a", "192k"] });
+    }
+    if spec.format == Format::Gif {
+        // Its 256 colours are chosen for this film; those of a standard palette look much worse.
+        command.args(["-filter_complex", "split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=sierra2_4a"]);
+        command.args(["-loop", "0"]);
+    } else {
+        command.args([
+            "-vf",
+            "scale=flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,\
+             setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+        ]);
+        command.args(codec);
+        command.args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]);
+        command.args(["-color_range", "tv", "-fps_mode", "passthrough"]);
+    }
     command.args(["-f", spec.format.extension()]).arg(ffmpeg_url(&file)?);
 
     let mut job = Job::spawn("ffmpeg", &mut command, Stdio::piped())?;
@@ -182,7 +194,7 @@ fn feed(
             .map(|index| {
                 let (sender, receiver) = sync_channel(0);
                 scope.spawn(move || {
-                    let mut loader = Loader::new(spec.width, spec.height);
+                    let mut loader = Loader::of(spec);
                     for run in runs.iter().skip(index).step_by(threads) {
                         let picture = run.load(&mut loader).map(pad_to_even);
                         if sender.send(picture).is_err() {
@@ -283,7 +295,7 @@ fn export_sequence(
     let written = AtomicUsize::new(0);
     let failure = Mutex::new(None);
     let write_runs = || -> Result<()> {
-        let mut loader = Loader::new(spec.width, spec.height);
+        let mut loader = Loader::of(spec);
         while let Some(run) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
             let picture = encode(&run.load(&mut loader)?, spec.format)
                 .map_err(|error| failed("convert", run.path, error))?;
@@ -337,7 +349,7 @@ fn encode(picture: &RgbImage, format: Format) -> image::ImageResult<Vec<u8>> {
         Format::Bmp => ImageFormat::Bmp,
         // The image crate only writes lossless WebP.
         Format::Webp => ImageFormat::WebP,
-        Format::Mp4 | Format::Mov => unreachable!("videos are written by ffmpeg"),
+        Format::Mp4 | Format::Mov | Format::Gif => unreachable!("videos are written by ffmpeg"),
     };
     let mut bytes = Cursor::new(Vec::new());
     picture.write_to(&mut bytes, format)?;

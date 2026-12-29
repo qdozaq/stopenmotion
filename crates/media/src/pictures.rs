@@ -7,25 +7,38 @@ use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
 
-use crate::{Error, Result};
+use crate::{Error, ExportSpec, Result};
 
 /// Loads pictures at one output size. Keeps the scaler's buffers between pictures.
 pub struct Loader {
     width: u32,
     height: u32,
+    /// Keep only a part: its left, top, width and height.
+    part: Option<[u32; 4]>,
     resizer: Resizer,
 }
 
 impl Loader {
     pub fn new(width: u32, height: u32) -> Loader {
-        Loader { width, height, resizer: Resizer::new() }
+        Loader { width, height, part: None, resizer: Resizer::new() }
+    }
+
+    /// For an export: of pictures made as large as its `whole`, keeps the part it asks for.
+    pub fn of(spec: &ExportSpec) -> Loader {
+        let (width, height) = spec.whole.unwrap_or((spec.width, spec.height));
+        let kept = (spec.width.min(width), spec.height.min(height));
+        let offset = |room: u32| (room as f32 * spec.part.clamp(0.0, 1.0)).round() as u32;
+        let part = [offset(width - kept.0), offset(height - kept.1), kept.0, kept.1];
+        Loader { part: (kept != (width, height)).then_some(part), ..Loader::new(width, height) }
     }
 
     /// The picture upright, on black, scaled to fit and centred.
     pub fn load(&mut self, path: &Path) -> Result<RgbImage> {
-        decode(path).and_then(|picture| self.letterbox(picture)).map_err(|reason| {
+        let picture = decode(path).and_then(|picture| self.letterbox(picture)).map_err(|reason| {
             Error::Failed(format!("Could not read frame {}: {reason}", path.display()))
-        })
+        })?;
+        let Some([left, top, width, height]) = self.part else { return Ok(picture) };
+        Ok(image::imageops::crop_imm(&picture, left, top, width, height).to_image())
     }
 
     fn letterbox(&mut self, picture: RgbImage) -> std::result::Result<RgbImage, String> {

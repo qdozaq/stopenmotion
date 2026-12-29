@@ -117,9 +117,11 @@ pub enum Format {
     Mp4,
     /// ProRes 422 HQ: for editing.
     Mov,
+    /// Plays by itself, over and over, wherever pictures can go. No sound, few colours.
+    Gif,
 }
 impl Format {
-    pub const ALL: [Format; 7] = [
+    pub const ALL: [Format; 8] = [
         Format::Jpg,
         Format::Png,
         Format::Tiff,
@@ -127,8 +129,13 @@ impl Format {
         Format::Webp,
         Format::Mp4,
         Format::Mov,
+        Format::Gif,
     ];
+    /// Whether it is one file rather than one for each frame.
     pub fn is_video(self) -> bool {
+        matches!(self, Format::Mp4 | Format::Mov | Format::Gif)
+    }
+    pub fn has_sound(self) -> bool {
         matches!(self, Format::Mp4 | Format::Mov)
     }
     pub fn extension(self) -> &'static str {
@@ -140,6 +147,7 @@ impl Format {
             Format::Webp => "webp",
             Format::Mp4 => "mp4",
             Format::Mov => "mov",
+            Format::Gif => "gif",
         }
     }
 }
@@ -159,7 +167,13 @@ pub struct ExportSpec {
     /// Output size; sources of another shape are letterboxed on black, never stretched.
     pub width: u32,
     pub height: u32,
+    /// Make pictures this large, at least as large as the output, and keep only a part.
+    pub whole: Option<(u32, u32)>,
+    /// Which part, 0 = the left or top, 1 = the right or bottom.
+    pub part: f32,
     pub format: Format,
+    /// A WAV file as long as the frames, for a video that [has sound](Format::has_sound).
+    pub sound: Option<PathBuf>,
     /// Video: the output file. Image sequence: a folder, which gets `<name>_0001.<ext>`, ...
     pub out: PathBuf,
     /// File-name stem for image sequences.

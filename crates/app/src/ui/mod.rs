@@ -7,6 +7,7 @@ mod clips;
 mod dev;
 mod dialogs;
 mod inspector;
+mod now;
 mod theme;
 mod timeline;
 
@@ -39,6 +40,9 @@ pub struct App {
     dialogs: dialogs::Dialogs,
     dev: dev::DevTools,
     title: String,
+    now: now::Now,
+    /// Whether the key or button to flip to the picture before is down.
+    flipping: bool,
 }
 
 impl App {
@@ -61,6 +65,8 @@ impl App {
             dialogs: Default::default(),
             dev: Default::default(),
             title: String::new(),
+            now: Default::default(),
+            flipping: false,
         }
     }
 
@@ -96,6 +102,7 @@ impl App {
         self.images.begin(self.engine.epoch);
         let mut out = Actions::new();
         self.keys(&ctx, &mut out);
+        self.flip(&ctx, &mut out);
         self.dropped_files(&ctx, &mut out);
 
         let panel = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6));
@@ -120,6 +127,9 @@ impl App {
                 }
             });
         }
+        Panel::bottom("now").frame(panel).exact_size(now::HEIGHT).resizable(false).show(ui, |ui| {
+            self.now.show(ui, &self.engine, &mut out);
+        });
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BACKDROP)).show(ui, |ui| {
             self.canvas.show(ui, &self.engine, &mut self.images, &mut out);
             self.messages(ui, &mut out);
@@ -173,9 +183,6 @@ impl App {
                 };
                 if icon_button(ui, icon::SIDEBAR_SIMPLE, "Show or hide the side panel", state.inspector, true).clicked() {
                     out.push(toggle(&|s| s.inspector = !s.inspector));
-                }
-                if icon_button(ui, icon::BUG, "Developer tools", state.dev_tools, true).clicked() {
-                    out.push(toggle(&|s| s.dev_tools = !s.dev_tools));
                 }
                 if icon_button(ui, icon::GEAR_SIX, "Settings", false, true).clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Settings)));
@@ -234,6 +241,9 @@ impl App {
                                 }
                                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                                     ui.add(egui::Label::new(&notice.text).wrap());
+                                    if engine.can_take_back(notice) && ui.link("Undo").clicked() {
+                                        out.push(Action::Undo);
+                                    }
                                     if let Some(path) = &notice.path
                                         && ui.link("Show the file").clicked()
                                     {
@@ -272,8 +282,9 @@ impl App {
         }
         // Through the dialog, because nobody wants all of an hour long video.
         if !videos.is_empty() {
+            let dialog = if videos.iter().all(|p| files::is_sound(p)) { Dialog::AddSound } else { Dialog::ImportOverlay };
             self.dialogs.offer(videos);
-            out.push(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..self.engine.ui.clone() } });
+            out.push(Action::Ui { ui: UiState { dialog: Some(dialog), ..self.engine.ui.clone() } });
         }
     }
 
@@ -305,7 +316,8 @@ impl App {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
         for (key, repeat, modifiers) in pressed {
-            if key == capture && !modifiers.command {
+            // Enter may take pictures, but first it finishes the path that is being drawn.
+            if key == capture && !modifiers.command && !(self.canvas.drawing() && key == Key::Enter) {
                 // Holding the key down must not fill the project with pictures.
                 if !repeat {
                     out.push(if self.engine.playing() { Action::Stop } else { Action::Capture });
@@ -313,6 +325,16 @@ impl App {
             } else if !self.canvas.key(key, modifiers, &self.engine, out) {
                 self.shortcut(key, modifiers, repeat, out);
             }
+        }
+    }
+
+    /// Shows the picture before for as long as F is held down.
+    fn flip(&mut self, ctx: &egui::Context, out: &mut Actions) {
+        let quiet = self.engine.ui.dialog.is_none() && !self.dialogs.renaming() && !ctx.text_edit_focused();
+        let down = quiet && (ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command) || self.now.flip);
+        if down != self.flipping {
+            self.flipping = down;
+            out.push(Action::Flip { on: down });
         }
     }
 
@@ -352,7 +374,18 @@ impl App {
                 let number = key as usize - Key::Num1 as usize;
                 out.extend(project.angle_ids().nth(number).map(|angle| Action::ShowAngle { angle }));
             }
-            Key::P | Key::Enter if !repeat => out.push(Action::TogglePlay),
+            Key::P if !repeat => out.push(Action::TogglePlay),
+            Key::Enter if !repeat => out.push(if engine.playing() { Action::Stop } else { Action::PlayEnd }),
+            Key::D if !repeat => out.push(Action::ShowGrid { on: !project.show_grid }),
+            Key::T if !repeat => out.extend(frame.map(|frame| Action::RetakeFrame { frame })),
+            Key::M if !repeat => {
+                if let Some(i) = frame {
+                    let pinned = project.frames[project.held(i).0].pin.is_some();
+                    out.push(Action::Pin { frame: Some(i), note: (!pinned).then(String::new) });
+                }
+            }
+            Key::N if !repeat => out.push(Action::NextPin),
+            Key::Escape if engine.retaking() => out.push(Action::KeepOld),
             Key::L if !repeat => out.push(Action::GotoLive),
             Key::S if !repeat => {
                 let onion = Onion { enabled: !project.onion.enabled, ..project.onion };
@@ -367,8 +400,18 @@ impl App {
             Key::B => out.push(Action::SetTool { tool: Tool::Pen }),
             Key::I | Key::O => {
                 if let (Some(i), Some((a, b))) = (frame, project.play_range()) {
-                    let range = if key == Key::I { [i, b.max(i)] } else { [a.min(i), i] };
+                    let (first, last) = project.held(i);
+                    let range = if key == Key::I { [first, b.max(last)] } else { [a.min(first), last] };
                     out.push(Action::SetRange { range: Some(range) });
+                }
+            }
+            Key::Plus | Key::Equals | Key::Minus => {
+                if let Some((first, last)) = project.frame_near(engine.slot()).map(|i| project.held(i)) {
+                    let frames = last - first + 1;
+                    let frames = if key == Key::Minus { frames - 1 } else { frames + 1 };
+                    if frames > 0 {
+                        out.push(Action::Hold { frame: Some(first), frames });
+                    }
                 }
             }
             Key::Escape => {
@@ -380,11 +423,23 @@ impl App {
                 (_, Selected::Guide(id), _) => out.push(Action::DeleteGuide { id }),
                 (_, Selected::Overlay(id), _) => out.push(Action::DeleteOverlay { id }),
                 (_, _, Some(i)) => out.push(Action::DeleteFrames { from: i, to: i }),
-                _ => {}
+                _ => out.extend(delete_near(engine)),
             },
             _ => {}
         }
     }
+}
+
+/// Deletes the picture that is shown, or on the live view the last one taken: a hand in the shot is
+/// noticed right after the click.
+fn delete_near(engine: &Engine) -> Option<Action> {
+    let project = &engine.project;
+    let (from, to) = match (engine.picked, engine.slot()) {
+        (Some(picked), _) => picked,
+        (None, Slot::Live | Slot::Frame(_)) => project.held(project.frame_near(engine.slot())?),
+        (None, Slot::Empty(_)) => return None,
+    };
+    Some(Action::DeleteFrames { from, to })
 }
 
 impl eframe::App for App {
@@ -431,7 +486,7 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
     if item(ui, "Rename…", "") {
         dialogs.rename(&engine.project.name);
     }
-    if item(ui, "Save a copy as…", "") {
+    if item(ui, "Make a copy…", "") {
         dialogs.save_as(headless, &engine.project.name, out);
     }
     if engine.dir.exists() && item(ui, "Show the project folder", "") {

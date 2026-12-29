@@ -17,6 +17,9 @@ pub struct Frame {
     /// Files from the other angles.
     #[serde(default, skip_serializing_if = "Pictures::is_empty")]
     pub angles: Pictures,
+    /// Marked to come back to, with a note that may be empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
 }
 
 /// What the playhead is on.
@@ -51,6 +54,8 @@ pub struct Project {
     /// The angle that is shown.
     pub view: u64,
     pub fps: f64,
+    /// For how many frames a new picture is up: 1, or 2 for filming "on twos".
+    pub per_picture: usize,
     pub looped: bool,
     /// Play the references along with the pictures, to the end of the longest; or only the pictures.
     pub play_all: bool,
@@ -62,6 +67,13 @@ pub struct Project {
     pub onion: Onion,
     /// Smooth out flicker when playing and exporting.
     pub even_brightness: bool,
+    /// The shape of the finished film as width and height; None = that of the pictures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<[u32; 2]>,
+    /// Which part of the picture that is, 0 = the left or top, 1 = the right or bottom.
+    pub shape_at: f32,
+    /// Lines that divide the picture in thirds.
+    pub show_grid: bool,
     pub show_guides: bool,
     pub guides: Vec<Guide>,
     pub show_overlays: bool,
@@ -80,6 +92,7 @@ impl Default for Project {
             angles: Vec::new(),
             view: 0,
             fps: 12.0,
+            per_picture: 1,
             looped: true,
             play_all: true,
             frames: Vec::new(),
@@ -87,6 +100,9 @@ impl Default for Project {
             range: None,
             onion: Onion::default(),
             even_brightness: false,
+            shape: None,
+            shape_at: 0.5,
+            show_grid: false,
             show_guides: true,
             guides: Vec::new(),
             show_overlays: true,
@@ -100,6 +116,20 @@ impl Project {
     pub fn aspect(&self) -> f32 {
         let (width, height) = self.size();
         width.max(1) as f32 / height.max(1) as f32
+    }
+
+    /// The size of the part of an angle's pictures that has the shape of the film.
+    pub fn film_size(&self, angle: u64) -> (u32, u32) {
+        let (width, height) = self.size_of(angle);
+        let Some([w, h]) = self.shape else { return (width, height) };
+        let part = |side: u32, to: u32, from: u32| {
+            ((u64::from(side) * u64::from(to) + u64::from(from) / 2) / u64::from(from)).max(1) as u32
+        };
+        if u64::from(width) * u64::from(h) >= u64::from(height) * u64::from(w) {
+            (part(height, w, h).min(width), height)
+        } else {
+            (width, part(width, h, w).min(height))
+        }
     }
 
     pub fn new_id(&mut self) -> u64 {
@@ -264,6 +294,10 @@ impl Project {
         self.width = self.width.clamp(16, 16_384);
         self.height = self.height.clamp(16, 16_384);
         self.fps = if self.fps.is_finite() { self.fps.clamp(MIN_FPS, MAX_FPS) } else { 12.0 };
+        // Beyond these no picture has any use for it.
+        self.shape = self.shape.filter(|[w, h]| *w > 0 && *h > 0 && w.max(h) / w.min(h) < 10 && w.max(h) < &100_000);
+        self.shape_at = if self.shape_at.is_finite() { self.shape_at.clamp(0.0, 1.0) } else { 0.5 };
+        self.per_picture = self.per_picture.clamp(1, crate::holds::MAX_PER_PICTURE);
         self.live_at = self.live_at.min(self.frames.len());
         self.range = self.range.filter(|[a, b]| a <= b && *b < self.frames.len());
         let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { or };
@@ -516,6 +550,24 @@ mod tests {
         assert_eq!(p.play_range(), Some((0, 2)));
         p.range = Some([5, 9]);
         assert_eq!(p.play_range(), Some((2, 2)));
+    }
+
+    #[test]
+    fn the_film_is_the_largest_part_of_its_shape() {
+        let mut p = Project { width: 1920, height: 1080, ..Default::default() };
+        let mut size = |shape| {
+            p.shape = shape;
+            p.sanitize();
+            p.film_size(0)
+        };
+        assert_eq!(size(None), (1920, 1080));
+        assert_eq!(size(Some([9, 16])), (608, 1080));
+        assert_eq!(size(Some([1, 1])), (1080, 1080));
+        assert_eq!(size(Some([4, 3])), (1440, 1080));
+        assert_eq!(size(Some([21, 9])), (1920, 823));
+        assert_eq!(size(Some([16, 9])), (1920, 1080));
+        assert_eq!(size(Some([0, 9])), (1920, 1080));
+        assert_eq!(size(Some([1, 5000])), (1920, 1080));
     }
 
     #[test]

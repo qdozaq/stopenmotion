@@ -68,6 +68,8 @@ struct Playback {
     from: usize,
     /// Go back to the camera afterwards.
     was_live: bool,
+    /// Only this, once, whatever the project says about ranges and loops.
+    only: Option<(usize, usize)>,
 }
 
 struct Retake {
@@ -75,6 +77,8 @@ struct Retake {
     live_at: usize,
     /// What the frame had.
     pictures: Pictures,
+    /// For how many frames it was held.
+    frames: usize,
 }
 
 pub struct Job {
@@ -95,6 +99,8 @@ pub struct Notice {
     pub at: Instant,
     /// Something to show in the file manager.
     pub path: Option<PathBuf>,
+    /// Can be undone from the message, for as long as this many edits are the last ones.
+    undo: Option<usize>,
 }
 
 enum Done {
@@ -189,6 +195,8 @@ pub struct Engine {
     eyes: BTreeMap<u64, Eye>,
     shots: VecDeque<Shot>,
     pub shutter_at: Option<Instant>,
+    /// When the last picture was safely in the timeline.
+    pub taken_at: Option<Instant>,
     opener: Arc<Cameras>,
     /// Phones that are or were connected.
     phones: Vec<CameraInfo>,
@@ -210,6 +218,8 @@ pub struct Engine {
     stepped: Option<usize>,
     sound_problem: Option<String>,
     playback: Option<Playback>,
+    /// Whether the picture before is shown instead.
+    flipped: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     undo_key: Option<(String, Instant)>,
@@ -252,6 +262,7 @@ impl Engine {
             eyes: BTreeMap::new(),
             shots: VecDeque::new(),
             shutter_at: None,
+            taken_at: None,
             opener: Arc::default(),
             phones: Vec::new(),
             looked_at: Instant::now(),
@@ -267,6 +278,7 @@ impl Engine {
             stepped: None,
             sound_problem: None,
             playback: None,
+            flipped: false,
             undo: Vec::new(),
             redo: Vec::new(),
             undo_key: None,
@@ -299,6 +311,42 @@ impl Engine {
             Slot::Live if self.playing() => Slot::Empty(self.project.live_at),
             slot => slot,
         }
+    }
+    /// What to paint: the picture before the slot while it is flipped to, or else the slot.
+    pub fn seen(&self) -> Slot {
+        self.flipped_to().map_or(self.slot(), Slot::Frame)
+    }
+    pub fn flipped_to(&self) -> Option<usize> {
+        if !self.flipped || self.playing() || self.retaking() {
+            return None;
+        }
+        match self.slot() {
+            Slot::Live => self.project.live_at,
+            Slot::Frame(i) => self.project.held(i).0,
+            Slot::Empty(_) => 0,
+        }
+        .checked_sub(1)
+    }
+    /// While a frame is taken again and it is flipped to: what it had before.
+    pub fn flipped_to_old(&self) -> Option<PathBuf> {
+        self.old_picture().filter(|_| self.flipped && self.slot() == Slot::Live)
+    }
+    /// Whether another picture is shown than the one at the playhead.
+    pub fn flipped(&self) -> bool {
+        self.flipped_to().is_some() || self.flipped_to_old().is_some()
+    }
+    pub fn can_flip(&self) -> bool {
+        self.retaking() || self.project.frame_near(self.slot()).is_some()
+    }
+    pub fn retaking(&self) -> bool {
+        self.retake.is_some()
+    }
+    /// First and last time that playback goes through.
+    pub fn playing_span(&self) -> Option<(usize, usize)> {
+        self.playback.as_ref().and_then(|p| p.only).or_else(|| self.project.play_span())
+    }
+    fn loops(&self) -> bool {
+        self.project.looped && self.playback.as_ref().is_none_or(|p| p.only.is_none())
     }
     /// Whether playback is of the pictures alone, as they would be exported.
     pub fn pictures_only(&self) -> bool {
@@ -337,6 +385,20 @@ impl Engine {
     pub fn sound(&self, clip: &Overlay) -> Option<&Arc<Sound>> {
         self.sounds.get(&clip.dir)?.as_ref()
     }
+    /// For how many seconds a sound goes on after the last picture, where the film cuts it off.
+    pub fn sound_cut_off(&self) -> f64 {
+        let end = self.project.frames.len() as f64 / self.project.fps;
+        self.heard().iter().filter(|h| h.start < end && h.end < 1e8).map(|h| h.end - end).fold(0.0, f64::max)
+    }
+    /// The picture that is being replaced, from the angle that is shown.
+    pub fn old_picture(&self) -> Option<PathBuf> {
+        let old = self.retake.as_ref()?.pictures.get(&self.project.view)?;
+        Some(store::frames_dir(&self.dir).join(old))
+    }
+    /// Whether anything would be heard when all of it plays.
+    pub fn has_sound(&self) -> bool {
+        !self.heard().is_empty()
+    }
     pub fn models_dir(&self) -> PathBuf {
         self.places.data.join("models")
     }
@@ -372,6 +434,8 @@ impl Engine {
             "project": self.project,
             "playhead": { "pos": self.pos, "slot": self.slot() },
             "playing": self.playing(),
+            "flipped": self.flipped_to(),
+            "retaking": self.retaking(),
             "plays": self.project.play_span().map(|(a, b)| [a, b]),
             "picked": self.picked.map(|(a, b)| [a, b]),
             "selected": self.selected,
@@ -499,6 +563,12 @@ impl Engine {
             Action::Stop => self.stop(),
             Action::TogglePlay if self.playing() => self.stop(),
             Action::TogglePlay => return self.play(),
+            Action::PlayEnd => {
+                let end = self.project.live_at.checked_sub(1).ok_or("Take a picture first")?;
+                let span = ((end + 1).saturating_sub(self.project.fps.round().max(2.0) as usize), end);
+                self.start_playback(span.0, true, Some(span));
+            }
+            Action::Flip { on } => self.flipped = on,
             Action::SetFps { fps } => {
                 if !fps.is_finite() || !(MIN_FPS..=MAX_FPS).contains(&fps) {
                     return Err(format!("The frame rate must be between {MIN_FPS} and {MAX_FPS}"));
@@ -508,6 +578,11 @@ impl Engine {
                     self.project.set_fps(fps);
                     self.go_on_from_here();
                 }
+            }
+            Action::SetPerPicture { frames } => {
+                self.project.per_picture = frames;
+                self.project.sanitize();
+                self.changed();
             }
             Action::SetLoop { on } => {
                 self.project.looped = on;
@@ -530,13 +605,25 @@ impl Engine {
 
             Action::SelectFrames { range } => {
                 self.halt();
-                self.picked = range.map(|[a, b]| (a.min(b), a.max(b)));
+                let n = self.project.frames.len();
+                // Held pictures are picked whole.
+                self.picked = range
+                    .map(|[a, b]| (a.min(b), a.max(b)))
+                    .filter(|(_, b)| *b < n)
+                    .map(|(a, b)| (self.project.held(a).0, self.project.held(b).1));
             }
             Action::DeleteFrames { from, to } => {
                 self.check_frames(from, to)?;
                 let was = self.slot();
+                let before = self.project.picture_count();
                 self.edit("delete");
                 self.project.remove(from, to);
+                let gone = before.saturating_sub(self.project.picture_count()).max(1);
+                let text = if gone == 1 { "Picture deleted".to_owned() } else { format!("{gone} pictures deleted") };
+                self.notify(Level::Info, "project", "frames deleted", text, None);
+                if let Some(notice) = self.notices.last_mut() {
+                    notice.undo = Some(self.undo.len());
+                }
                 self.picked = None;
                 self.pos = self.project.pos_of(match was {
                     Slot::Frame(i) if i > to => Slot::Frame(i - (to - from + 1)),
@@ -555,6 +642,23 @@ impl Engine {
                 self.picked = None;
                 self.pos = self.project.pos_of(Slot::Frame(to + n));
             }
+            Action::Hold { frame, frames } => {
+                let i = frame.or(self.project.frame_near(self.slot())).ok_or("Take a picture first")?;
+                self.check_frames(i, i)?;
+                let (first, last) = self.project.held(i);
+                let frames = frames.clamp(1, stopenmotion_core::holds::MAX_HOLD);
+                if frames != last - first + 1 {
+                    let was = self.slot();
+                    self.edit(&format!("hold {}", self.project.frames[first].id));
+                    self.project.hold(i, frames);
+                    self.pos = self.project.pos_of(match was {
+                        Slot::Frame(at) if at > last => Slot::Frame(at + frames - (last - first + 1)),
+                        Slot::Frame(at) if at >= first => Slot::Frame(at.min(first + frames - 1)),
+                        other => other,
+                    });
+                    self.picked = matches!(was, Slot::Frame(_)).then_some((first, first + frames - 1));
+                }
+            }
             Action::MoveFrames { from, to, pos } => {
                 self.check_frames(from, to)?;
                 self.edit("move");
@@ -565,16 +669,46 @@ impl Engine {
             }
             Action::RetakeFrame { frame } => {
                 self.check_frames(frame, frame)?;
+                let (frame, last) = self.project.held(frame);
                 self.edit("retake");
+                self.taken_at = None;
                 self.retake = Some(Retake {
+                    frames: last - frame + 1,
                     // Taking the frame out and putting one in cancel out, so this still holds then.
                     live_at: self.project.live_at,
                     pictures: self.project.frames[frame].pictures(),
                 });
-                self.project.remove(frame, frame);
+                self.project.remove(frame, last);
                 self.project.live_at = frame;
                 self.pos = frame;
                 self.picked = None;
+            }
+            Action::KeepOld => {
+                let Some(retake) = self.retake.take() else { return Err("No picture is being taken again".into()) };
+                self.edit("keep old");
+                let at = self.project.live_at;
+                self.project.insert_shots(at, vec![retake.pictures; retake.frames]);
+                self.project.live_at = retake.live_at;
+                self.pos = self.project.pos_of(Slot::Frame(at));
+                self.picked = Some(self.project.held(at));
+            }
+            Action::Pin { frame, note } => {
+                let at = match self.slot() {
+                    Slot::Frame(i) => Some(i),
+                    _ => None,
+                };
+                let i = frame.or(at).ok_or("Go to a picture first")?;
+                self.check_frames(i, i)?;
+                self.edit(&format!("pin {}", self.project.frames[self.project.held(i).0].id));
+                self.project.pin(i, note);
+            }
+            Action::NextPin => {
+                let here = match self.slot() {
+                    Slot::Frame(i) => Some(i),
+                    _ => None,
+                };
+                let i = self.project.next_pin(here).ok_or("No picture is pinned. Press M on one to pin it.")?;
+                self.go(self.project.pos_of(Slot::Frame(i)));
             }
             Action::SetLivePosition { at } => {
                 self.edit("live");
@@ -593,6 +727,15 @@ impl Engine {
                 });
             }
 
+            Action::SetShape { shape, at } => {
+                (self.project.shape, self.project.shape_at) = (shape, at);
+                self.project.sanitize();
+                self.changed();
+            }
+            Action::ShowGrid { on } => {
+                self.project.show_grid = on;
+                self.changed();
+            }
             Action::SetOnion { onion } => {
                 self.project.onion = onion;
                 self.project.sanitize();
@@ -639,8 +782,9 @@ impl Engine {
                 self.project.show_overlays = on;
                 self.changed();
             }
-            Action::ImportOverlay { source, sound, words, start, duration } => {
-                return self.import_overlay(source, sound, words, Trim { start, duration });
+            Action::ImportOverlay { source, sound, words, start, duration, at } => {
+                let at = at.unwrap_or_else(|| self.project.time_of(self.slot()));
+                return self.import_overlay(source, sound, words, Trim { start, duration }, at);
             }
             Action::FindWords { id } => {
                 let clip = self.project.overlay(id).filter(|o| o.is_sound());
@@ -741,7 +885,7 @@ impl Engine {
                 let dir = path.unwrap_or_else(|| files::free_path(&self.places.projects, "Untitled"));
                 let name = folder_name(&dir);
                 let fps = self.project.fps;
-                self.enter_project(dir, Project { name, fps, onion: self.project.onion, ..Default::default() }, None);
+                self.enter_project(dir, Project { name, fps, per_picture: self.project.per_picture, onion: self.project.onion, ..Default::default() }, None);
             }
             Action::OpenProject { path } => {
                 let path = files::expand(&path);
@@ -813,11 +957,13 @@ impl Engine {
             Action::Rename { name } => return self.rename(name),
             Action::Undo => return self.step_history(true),
             Action::Redo => return self.step_history(false),
-            Action::Export { format, out, range, size, angle } => return self.export(format, out, range, size, angle),
+            Action::Export { format, out, range, size, angle, sound, times } => {
+                return self.export(format, out, range, size, angle, sound, times);
+            }
 
             Action::SetCaptureKey { key } => {
                 let known = eframe::egui::Key::from_name(&key).ok_or(format!("Unknown key: {key}"))?;
-                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "Tab", "Escape", "Backspace", "Delete", "Home", "End"]
+                if ["P", "L", "S", "G", "R", "V", "B", "I", "O", "E", "A", "C", "F", "T", "M", "N", "D", "Tab", "Escape", "Backspace", "Delete", "Home", "End", "Plus", "Minus", "Equals"]
                     .contains(&known.name())
                     || known.name().starts_with("Arrow")
                 {
@@ -858,7 +1004,7 @@ impl Engine {
         }
         self.pos = pos;
         self.picked = match self.slot() {
-            Slot::Frame(i) => Some((i, i)),
+            Slot::Frame(i) => Some(self.project.held(i)),
             Slot::Live | Slot::Empty(_) => None,
         };
     }
@@ -947,7 +1093,9 @@ impl Engine {
                 self.log.add(Level::Warn, "app", "settings not saved", json!(e.to_string()));
             }
         }
-        let brief = |n: &Notice| n.level == Level::Info && n.path.is_none();
+        let undone = self.undo.len();
+        self.notices.retain(|n| n.undo.is_none_or(|at| at == undone));
+        let brief = |n: &Notice| n.level == Level::Info && n.path.is_none() && n.undo.is_none();
         self.notices.retain(|n| n.at.elapsed() < Duration::from_secs(if brief(n) { 4 } else { 12 }));
         self.log.tick();
     }
@@ -1086,7 +1234,12 @@ impl Engine {
         // Pressing a key ten times should not stack up ten copies.
         self.notices.retain(|n| n.text != text);
         let id = self.fresh_id();
-        self.notices.push(Notice { id, level, text, at: Instant::now(), path });
+        self.notices.push(Notice { id, level, text, at: Instant::now(), path, undo: None });
+    }
+
+    /// Whether a message still is about the last thing that was done, so that undo takes that back.
+    pub fn can_take_back(&self, notice: &Notice) -> bool {
+        notice.undo == Some(self.undo.len())
     }
 
     fn fresh_id(&mut self) -> u64 {
@@ -1233,14 +1386,14 @@ impl Engine {
     fn play_sound(&mut self) {
         let fps = self.project.fps;
         let stepped = self.stepped.take();
-        let span = self.project.play_span().filter(|_| self.project.play_all);
+        let span = self.playing_span().filter(|_| self.project.play_all);
         let mix = self.playback.as_ref().zip(span).and_then(|(p, (first, last))| {
             let clips = self.heard();
             (!clips.is_empty()).then(|| Mix {
                 since: p.since,
                 from: p.from.clamp(first, last) as f64 / fps,
                 span: (first as f64 / fps, (last + 1) as f64 / fps),
-                looped: self.project.looped,
+                looped: self.loops(),
                 clips,
             })
         });
@@ -1341,19 +1494,23 @@ impl Engine {
             Slot::Frame(time) | Slot::Empty(time) if (first..last).contains(&time) => time,
             _ => first,
         };
+        self.start_playback(from, slot == Slot::Live, None);
+        Ok(())
+    }
+
+    fn start_playback(&mut self, from: usize, was_live: bool, only: Option<(usize, usize)>) {
         // Opening the loudspeaker takes a moment, in which the first word would get lost.
         let wait = if self.project.play_all && !self.heard().is_empty() { SOUND_LEAD } else { Duration::ZERO };
         let since = Instant::now() + wait;
-        self.playback = Some(Playback { since, from, was_live: slot == Slot::Live });
+        self.playback = Some(Playback { since, from, was_live, only });
         self.pos = self.project.pos_at(from as i64) as usize;
         self.picked = None;
-        Ok(())
     }
 
     /// Call when what or how fast it plays has changed, so that it does not jump.
     fn go_on_from_here(&mut self) {
         let time = self.project.time_of(self.slot());
-        let span = self.project.play_span();
+        let span = self.playing_span();
         if let (Some(p), Some((first, last))) = (&mut self.playback, span) {
             let from = if (first..=last).contains(&time) { time } else { first };
             (p.since, p.from) = (Instant::now(), from);
@@ -1374,10 +1531,10 @@ impl Engine {
 
     fn advance(&mut self) {
         let Some(p) = &self.playback else { return };
-        let Some((first, last)) = self.project.play_span() else { return self.halt() };
+        let Some((first, last)) = self.playing_span() else { return self.halt() };
         let gone = (p.since.elapsed().as_secs_f64() * self.project.fps) as usize;
         let (i, len) = (p.from.clamp(first, last) - first + gone, last - first + 1);
-        if i < len || self.project.looped {
+        if i < len || self.loops() {
             self.pos = self.project.pos_at((first + i % len) as i64) as usize;
         } else {
             self.pos = self.project.pos_at(last as i64) as usize;
@@ -1390,7 +1547,7 @@ impl Engine {
     /// Call before changing what undo covers. Quick changes with the same key undo together.
     fn edit(&mut self, key: &str) {
         let merge = self.undo_key.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < UNDO_MERGE)
-            && (key.starts_with("guide ") || key.starts_with("overlay ") || matches!(key, "range" | "fps"));
+            && (key.starts_with("guide ") || key.starts_with("hold ") || key.starts_with("pin ") || key.starts_with("overlay ") || matches!(key, "range" | "fps"));
         if !merge {
             self.undo.push(self.snapshot());
             if self.undo.len() > UNDO_LIMIT {
@@ -1399,7 +1556,7 @@ impl Engine {
         }
         self.undo_key = Some((key.to_owned(), Instant::now()));
         self.redo.clear();
-        if !matches!(key, "capture" | "import" | "fps") && !key.contains("guide") && !key.contains("overlay") {
+        if !matches!(key, "capture" | "import" | "fps") && !key.contains("guide") && !key.starts_with("pin ") && !key.contains("overlay") {
             self.halt();
         }
         self.changed();
@@ -1594,12 +1751,14 @@ impl Engine {
         if self.on_disk {
             self.remember();
         }
-        self.project.name = name.to_owned();
+        // With the number that keeps it apart from another of the same name.
+        let folder = folder_name(&self.dir);
+        self.project.name = if folder == files::safe_name(name) { name.to_owned() } else { folder };
         self.changed();
         Ok(())
     }
 
-    fn import_overlay(&mut self, source: String, sound: bool, words: bool, trim: Trim) -> Outcome {
+    fn import_overlay(&mut self, source: String, sound: bool, words: bool, trim: Trim, at: usize) -> Outcome {
         self.check_not_copying()?;
         let mut source = source.trim().to_owned();
         if source.is_empty() {
@@ -1621,7 +1780,7 @@ impl Engine {
             angle: self.project.view,
             dir: id.to_string(),
             center: pt(self.project.aspect() / 2.0, 0.5),
-            start: self.project.time_of(self.slot()) as i64,
+            start: at as i64,
             fps: self.project.fps,
             ..Default::default()
         };
@@ -1640,13 +1799,14 @@ impl Engine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn export(
         &mut self, format: media::Format, out: PathBuf, range: Option<[usize; 2]>, size: Option<[u32; 2]>,
-        angle: Option<u64>,
+        angle: Option<u64>, sound: bool, times: usize,
     ) -> Outcome {
         let (a, b) = match range {
             Some([a, b]) => (a, b),
-            None => self.project.play_range().ok_or("There are no pictures to export yet")?,
+            None => (0, self.project.frames.len().checked_sub(1).ok_or("There are no pictures to export yet")?),
         };
         self.check_frames(a, b)?;
         let mut out = files::expand(&out);
@@ -1654,7 +1814,7 @@ impl Engine {
             return Err("Choose where to put the export".into());
         }
         if format.is_video() {
-            if ["mp4", "mov"].contains(&files::extension(&out).as_str()) {
+            if ["mp4", "mov", "gif"].contains(&files::extension(&out).as_str()) {
                 out.set_extension(format.extension());
             } else {
                 out.as_mut_os_string().push(format!(".{}", format.extension()));
@@ -1669,11 +1829,13 @@ impl Engine {
         if files.is_empty() {
             return Err(format!("{} has no pictures to export yet", self.project.angle_name(angle)));
         }
-        let [width, height] = size.unwrap_or(self.project.size_of(angle).into());
+        let film_size = self.project.film_size(angle);
+        let [width, height] = size.unwrap_or(film_size.into());
         if !(16..=8192).contains(&width) || !(16..=8192).contains(&height) {
             return Err("The export size must be between 16 and 8192 pixels".into());
         }
         // By all frames, not just the exported ones, so that it looks as it does when played.
+        let times = times.clamp(1, 1000);
         let dir = store::frames_dir(&self.dir);
         let even = self.project.even_brightness.then(|| (dir.clone(), files.clone(), self.evening.levels.clone()));
         let mut spec = ExportSpec {
@@ -1685,7 +1847,16 @@ impl Engine {
             format,
             out,
             name: files::safe_name(&self.project.name),
+            whole: self.project.shape.map(|_| {
+                let (w, h) = self.project.size_of(angle);
+                let part = |side: u32, to: u32, of: u32| (side as f64 * to as f64 / of as f64).round() as u32;
+                (part(w, width, film_size.0).max(width), part(h, height, film_size.1).max(height))
+            }),
+            part: self.project.shape_at,
+            sound: None,
         };
+        let clips = if sound && format.has_sound() { self.to_play(&self.heard()) } else { Vec::new() };
+        let wav = std::env::temp_dir().join(format!("stopenmotion-{}-{}.wav", std::process::id(), self.fresh_id()));
         self.start_job("Exporting", true, move |progress| {
             if let Some(parent) = spec.out.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -1701,7 +1872,18 @@ impl Engine {
                 levels.extend(found.into_inner().unwrap());
                 spec.gains = files::gains(files.iter(), &levels)[a..=b].to_vec();
             }
-            media::export(&spec, progress).map(Done::Exported).map_err(|e| e.to_string())
+            let once = spec.frames.len();
+            if !clips.is_empty() {
+                let samples = sound::mixed(&clips, a as f64 / spec.fps, once as f64 / spec.fps);
+                sound::write_wav(&wav, stopenmotion_sound::RATE, &samples.repeat(times))
+                    .map_err(|e| format!("Could not write the sound: {e}"))?;
+                spec.sound = Some(wav.clone());
+            }
+            spec.frames = vec![spec.frames; times].concat();
+            spec.gains = spec.gains.repeat(times);
+            let result = media::export(&spec, progress).map(Done::Exported).map_err(|e| e.to_string());
+            let _ = std::fs::remove_file(&wav);
+            result
         });
         Ok(())
     }

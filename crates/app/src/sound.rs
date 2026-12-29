@@ -81,6 +81,22 @@ pub fn write_wav(path: &Path, rate: u32, samples: &[i16]) -> std::io::Result<()>
     fs::write(path, bytes)
 }
 
+/// What is heard of these clips from `at` on, for this many seconds. Quieter as a whole where it
+/// would be too loud for a file, rather than distorted.
+pub fn mixed(clips: &[stopenmotion_sound::Clip], at: f64, seconds: f64) -> Vec<i16> {
+    let rate = stopenmotion_sound::RATE;
+    let mut heard = vec![0.0; (seconds * f64::from(rate)).round() as usize];
+    stopenmotion_sound::render(clips, at, rate, &mut heard);
+    // Something that goes on is let go of gently: a sound cut off in the middle ends in a click.
+    let fade = (rate as usize / 4).min(heard.len());
+    let end = heard.len();
+    for (i, sample) in heard[end - fade..].iter_mut().enumerate() {
+        *sample *= 1.0 - i as f32 / fade as f32;
+    }
+    let loudest = heard.iter().fold(1.0_f32, |most, s| most.max(s.abs()));
+    heard.iter().map(|s| (s / loudest * f32::from(i16::MAX)) as i16).collect()
+}
+
 /// Samples at the rate speech recognition takes: a third of ours.
 pub fn for_speech(samples: &[i16]) -> Vec<f32> {
     const { assert!(stopenmotion_sound::RATE == 3 * stopenmotion_speech::RATE) };

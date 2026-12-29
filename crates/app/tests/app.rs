@@ -82,7 +82,7 @@ impl App {
     }
 
     #[track_caller]
-    fn until(&self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    fn until(&self, what: &str, mut done: impl FnMut(&Value) -> bool) -> Value {
         let give_up = Instant::now() + Duration::from_secs(20);
         loop {
             let state = self.state();
@@ -317,11 +317,18 @@ fn exports_every_format_and_a_range() {
         assert_eq!(names, [1, 2, 3].map(|n| format!("Ball_{n:04}.{format}")));
         assert_eq!(image::image_dimensions(folder.join(&names[0])).unwrap(), (960, 540));
     }
-    // The play range is the default.
+    // It is all of the film whatever plays, because a range is easily set and forgotten.
     app.act(json!({ "type": "set_range", "range": [0, 6] }));
     let film = out.path().join("range.mp4");
     app.act(json!({ "type": "export", "format": "mp4", "out": film }));
-    assert_eq!(ffprobe(&film), "h264,960,540,12/1,7");
+    assert_eq!(ffprobe(&film), "h264,960,540,12/1,10");
+    // For a loop: twice, as a GIF, in the shape of a phone.
+    app.act(json!({ "type": "set_shape", "shape": [9, 16] }));
+    let film = out.path().join("loop.gif");
+    app.act(json!({ "type": "export", "format": "gif", "out": film, "range": [0, 2], "times": 2 }));
+    let probed = ffprobe(&film);
+    assert!(probed.starts_with("gif,304,540,") && probed.ends_with(",6"), "{probed}");
+    app.act(json!({ "type": "set_shape", "shape": null }));
 
     assert!(app.fail(json!({ "type": "export", "format": "mp4", "out": film, "range": [4, 40] })).contains("no such frames"));
 }
@@ -332,11 +339,181 @@ fn export_through_the_dialog() {
     app.post("/simulate", json!({ "frames": 3 }));
     app.input(json!({ "key": "E", "modifiers": ["command"] }));
     let labels = app.get("/ui").to_string();
-    for wanted in ["First frame", "Last frame", "Format", "File name"] {
+    for wanted in ["Format", "Shape", "Size", "File name"] {
+        assert!(labels.contains(wanted), "no {wanted}");
+    }
+    assert!(!labels.contains("Last frame"));
+    app.input(json!({ "click": "More export settings" }));
+    let labels = app.get("/ui").to_string();
+    for wanted in ["First frame", "Last frame", "Repeat"] {
         assert!(labels.contains(wanted), "no {wanted}");
     }
     let state = app.input(json!({ "click": "Cancel" }));
     assert_eq!(state["ui"]["dialog"], Value::Null);
+}
+
+#[test]
+fn pictures_are_held_and_taken_on_twos() {
+    let app = App::start();
+    app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    // On the live view it is the last picture that is held.
+    let state = app.input(json!([{ "key": "Plus" }, { "key": "Plus" }, { "key": "Plus" }, { "key": "Minus" }]));
+    let f = files(&state);
+    assert_eq!((f.len(), &f[1], &f[3], state["playhead"]["slot"].as_str()), (4, &f[3], &f[1], Some("live")));
+    // New ones for two frames each.
+    let state = app.input(json!([{ "click": "Each picture for 2 frames" }, { "key": "Space" }]));
+    let f = files(&state);
+    assert_eq!((f.len(), &f[4]), (6, &f[5]));
+    // A held picture is taken again and deleted as a whole.
+    let state = app.input(json!([{ "key": "Home" }, { "key": "ArrowRight" }, { "key": "ArrowRight" }, { "key": "T" }]));
+    assert_eq!((frames(&state), &state["retaking"], state["playhead"]["pos"].as_u64()), (3, &json!(true), Some(1)));
+    let state = app.input(json!({ "key": "Space" }));
+    let g = files(&state);
+    assert_eq!((g.len(), &g[1], &g[3], g[1] == f[1]), (6, &g[3], &g[1], false));
+    let state = app.input(json!([{ "key": "ArrowLeft" }, { "key": "ArrowLeft" }, { "key": "ArrowLeft" }, { "key": "Delete" }]));
+    assert_eq!(files(&state), [&g[0], &g[4], &g[5]].map(String::clone));
+}
+
+#[test]
+fn the_old_picture_can_be_kept_after_all() {
+    let app = App::start();
+    let before = files(&app.post("/simulate", json!({ "frames": 5, "camera": "sim" })));
+    app.act(json!({ "type": "goto_frame", "frame": 2 }));
+    let state = app.input(json!({ "click": "Take again" }));
+    assert_eq!((frames(&state), &state["retaking"]), (4, &json!(true)));
+    let state = app.input(json!({ "key": "Escape" }));
+    assert_eq!((files(&state), &state["playhead"]), (before, &json!({ "pos": 2, "slot": { "frame": 2 } })));
+    assert_eq!(state["project"]["live_at"], 5);
+}
+
+#[test]
+fn the_last_second_ends_on_the_live_view() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 40, "project": { "fps": 20, "looped": true, "range": [0, 3] }, "camera": "sim" }));
+    let mut seen = std::collections::BTreeSet::new();
+    app.input(json!({ "key": "Enter" }));
+    let state = app.until("it is over", |s| {
+        seen.insert(s["playhead"]["pos"].as_u64().unwrap());
+        s["playing"] == false
+    });
+    assert_eq!(state["playhead"]["slot"], "live");
+    assert!(seen.iter().all(|pos| (20..=40).contains(pos)) && seen.len() > 5, "{seen:?}");
+}
+
+#[test]
+fn flipping_shows_the_picture_before() {
+    let app = App::start();
+    let state = app.input(json!([{ "key": "Space" }, { "key": "Space" }]));
+    assert_eq!(state["flipped"], Value::Null);
+    let live = app.screenshot();
+    let state = app.act(json!({ "type": "flip", "on": true }));
+    assert_eq!(state["flipped"], 1);
+    let flipped = app.screenshot();
+    let at = app.canvas();
+    let differ = (0..40).any(|i| {
+        let p = at(0.1 + i as f64 * 0.04, 0.6);
+        look(&live, p) != look(&flipped, p)
+    });
+    assert!(differ);
+    app.act(json!([{ "type": "flip", "on": false }, { "type": "goto_frame", "frame": 1 }, { "type": "flip", "on": true }]));
+    assert_eq!(app.state()["flipped"], 0);
+}
+
+#[test]
+fn deleting_on_the_live_view_takes_the_last_picture() {
+    let app = App::start();
+    let taken = files(&app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "Space" }])));
+    let state = app.input(json!({ "key": "Backspace" }));
+    assert_eq!((files(&state), &state["playhead"]["slot"]), (taken[..2].to_vec(), &json!("live")));
+    assert!(state["notices"].to_string().contains("Picture deleted"));
+    let state = app.input(json!({ "click": "Undo" }));
+    assert_eq!(files(&state), taken);
+    app.input(json!([{ "key": "Backspace" }, { "key": "Backspace" }, { "key": "Backspace" }, { "key": "Backspace" }]));
+    assert_eq!(frames(&app.state()), 0);
+}
+
+#[test]
+fn pins_mark_pictures_to_come_back_to() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 8 }));
+    app.act(json!([{ "type": "goto_frame", "frame": 5 }]));
+    app.input(json!([{ "key": "M" }, { "key": "Home" }, { "key": "ArrowRight" }, { "key": "M" }, { "click": "Note" }, { "text": "tail 2" }, { "key": "Space" }]));
+    let state = app.state();
+    assert_eq!(state["project"]["frames"][1]["pin"], "tail 2", "typing neither takes pictures nor shows angles");
+    let state = app.input(json!([{ "click": "Live" }, { "key": "N" }]));
+    assert_eq!(state["playhead"]["pos"], 1);
+    assert_eq!(app.input(json!({ "key": "N" }))["playhead"]["pos"], 5);
+    let state = app.input(json!({ "key": "M" }));
+    assert!(state["project"]["frames"][5].get("pin").is_none());
+}
+
+#[test]
+fn the_shape_keeps_a_part_of_each_picture() {
+    let app = App::start();
+    let (from, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // Red, green and blue thirds.
+    let picture = image::RgbImage::from_fn(300, 100, |x, _| image::Rgb(match x / 100 { 0 => [200, 0, 0], 1 => [0, 200, 0], _ => [0, 0, 200] }));
+    picture.save(from.path().join("a.png")).unwrap();
+    app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    for (at, colour) in [(0.0, [200, 0, 0]), (0.5, [0, 200, 0]), (1.0, [0, 0, 200])] {
+        let folder = out.path().join(format!("{at}"));
+        app.act(json!([{ "type": "set_shape", "shape": [1, 1], "at": at }, { "type": "export", "format": "png", "out": folder, "size": [200, 200] }]));
+        let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+        let image = image::open(file).unwrap().to_rgb8();
+        assert_eq!((image.dimensions(), image[(20, 100)].0, image[(180, 100)].0), ((200, 200), colour, colour));
+    }
+}
+
+#[test]
+fn sounds_go_into_the_film() {
+    let app = App::start();
+    let out = tempfile::tempdir().unwrap();
+    let state = app.post("/simulate", json!({ "frames": 12, "project": { "fps": 12 }, "words": ["one", "two", "three", "four"] }));
+    assert!(state["project"]["overlays"].as_array().unwrap().len() == 1);
+    let loudness = |film: &Path, from: f64| -> f64 {
+        let out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-ss", &from.to_string(), "-t", "0.2", "-i"]).arg(film)
+            .args(["-af", "volumedetect", "-f", "null", "-"])
+            .output().unwrap();
+        let text = String::from_utf8(out.stderr).unwrap();
+        text.split("mean_volume: ").nth(1).unwrap_or_else(|| panic!("no sound: {text}")).split(' ').next().unwrap().parse().unwrap()
+    };
+    for format in ["mp4", "mov"] {
+        let film = out.path().join(format!("a.{format}"));
+        app.act(json!({ "type": "export", "format": format, "out": film, "sound": true, "times": 2 }));
+        // Words begin after 0.25 s and every half second; the second time round is alike.
+        assert!(loudness(&film, 0.27) > loudness(&film, 0.02) + 20.0, "{format}");
+        assert!(loudness(&film, 1.27) > loudness(&film, 1.02) + 20.0, "{format}");
+        let seconds = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0"]).arg(&film)
+            .output().unwrap();
+        let seconds: f64 = String::from_utf8(seconds.stdout).unwrap().trim().parse().unwrap();
+        assert!((seconds - 2.0).abs() < 0.05, "{format} {seconds}");
+    }
+    let film = out.path().join("silent.mp4");
+    app.act(json!({ "type": "export", "format": "mp4", "out": film }));
+    let kinds = Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]).arg(&film).output().unwrap();
+    assert_eq!(String::from_utf8(kinds.stdout).unwrap().trim(), "video");
+}
+
+#[test]
+fn enter_finishes_a_path_even_when_it_takes_pictures() {
+    let app = App::start();
+    app.act(json!({ "type": "set_capture_key", "key": "Enter" }));
+    let at = app.canvas();
+    let state = app.input(json!([{ "key": "B" }, { "click": at(0.3, 0.5) }, { "click": at(1.2, 0.5) }, { "key": "Enter" }]));
+    assert_eq!((state["project"]["guides"].as_array().unwrap().len(), frames(&state)), (1, 0));
+    assert_eq!(frames(&app.input(json!({ "key": "Enter" }))), 1);
+}
+
+#[test]
+fn films_never_share_a_name() {
+    let app = App::start();
+    app.input(json!({ "key": "Space" }));
+    app.act(json!([{ "type": "rename", "name": "Lions" }, { "type": "new_project" }]));
+    app.input(json!({ "key": "Space" }));
+    let state = app.act(json!({ "type": "rename", "name": "Lions" }));
+    assert_eq!(state["project"]["name"], "Lions 2");
 }
 
 /// Mean brightness of a square of the screenshot around a canvas point.
@@ -360,7 +537,7 @@ fn onion_skins_blend_by_opacity_and_falloff() {
     }
     app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
     let onion = |before: u32, after: u32, opacity: f64, falloff: f64| {
-        json!({ "type": "set_onion", "onion": { "enabled": true, "before": before, "after": after, "opacity": opacity, "falloff": falloff, "tint": false } })
+        json!({ "type": "set_onion", "onion": { "enabled": true, "before": before, "after": after, "opacity": opacity, "falloff": falloff, "tint": false, "on_pictures": true } })
     };
     let see = |action: Value| {
         app.act(action);
@@ -718,9 +895,10 @@ fn every_slider_explains_itself() {
         }
     };
     app.act(json!({ "type": "set_onion", "onion": { "before": 2, "opacity": 0.4, "falloff": 0.5 } }));
-    explains("Frames before", "How many earlier frames");
-    explains("Frames after", "How many later frames");
-    explains("Onion opacity", "How strongly the nearest frame");
+    explains("Pictures before", "How many earlier pictures");
+    explains("Onion opacity", "How strongly the last picture");
+    app.input(json!({ "click": "More onion skin settings" }));
+    explains("Pictures after", "How many later pictures");
     explains("Onion falloff", "from the nearest: 40%, 20%");
     explains("Timeline zoom", "How wide each frame is");
     app.act(json!({ "type": "select", "item": { "overlay": overlay } }));

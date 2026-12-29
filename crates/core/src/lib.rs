@@ -3,6 +3,7 @@
 pub mod angles;
 pub mod even;
 pub mod guide;
+pub mod holds;
 pub mod onion;
 pub mod overlay;
 pub mod pt;

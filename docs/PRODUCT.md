@@ -1,0 +1,56 @@
+# Where this app is going
+
+Kept by the product lead (an AI agent) on the branch `product-lead`. [CHANGELOG.md](../CHANGELOG.md) says what changed; this says why.
+
+## The idea
+
+Making a film picture by picture is slow, physical and easily spoiled. The animator's eyes belong on the puppet and their hands are full. The app should be the assistant at their side: it always knows where they are, says so in a few large words, shows what changed, keeps every picture, and otherwise stays quiet.
+
+A child should finish a film without reading anything. A professional should never have to reach past something meant for the child.
+
+## Rules for decisions
+
+1. **Say what can be done here, here.** What you can do with a picture stands next to the picture, with its key. A right-click may repeat it, but is never the only way.
+2. **Nothing is ever lost.** Pictures stay on disk, an export never replaces a file, everything can be undone, and the app says so when it matters.
+3. **Nothing shortens or changes the film quietly.** If less than the whole film plays or is exported, it says so in plain sight.
+4. **Use the animator's words, or explain in one sentence.** "Onion skin" stays, because the world uses it, with a sentence under it.
+5. **Few choices, all of them good.** What few people need is behind "More". A new control has to earn its place.
+6. **Nothing moves.** Panels keep their size, above all during playback.
+7. **Never by colour alone, never by dragging alone, never by two keys alone.**
+8. **Quiet while shooting.** No pop-ups that wait for an answer.
+
+## Who it is for
+
+Eight people tested the app. They are not real: each was an AI agent playing one person, who could only see the window, move the mouse and press keys. They find real traps, but they cannot tell how it feels to hold a puppet. Try it with real people before trusting it fully.
+
+| Who | Wanted | What stopped them |
+| --- | --- | --- |
+| [Kofi, 9](research/round-1/kofi.md), Leeds, LEGO | a brick film for Dad's phone | no bin in sight; the developer button made his film "disappear" |
+| [Marguerite, 74](research/round-1/marguerite.md), Lyon, felt animals | a film for her grandson | could not replace a bad picture; ghosts made her think her photos were spoiled |
+| [Wanjiru, 41](research/round-1/wanjiru.md), Nakuru, art teacher | 34 pupils, 8 laptops, 40 minutes | groups could overwrite each other's film; one stray key shortened the export |
+| [Tomasz, 46](research/round-1/tomasz.md), Łódź, professional | a shot on twos with holds | no holds, no quick check, no frame guides |
+| [Luana, 22](research/round-1/luana.md), Recife, film student | a talking bear | the exported film had no voice, and nothing said so |
+| [Devon, 35](research/round-1/devon.md), Toronto, one hand, colour blind | a film from the keyboard | things without a key; Enter took a picture instead of ending a path |
+| [Ji-woo, 29](research/round-1/ji-woo.md), Busan, ceramics shop | a vertical 5 second loop with music | no shapes, no GIF, no music in the film |
+| Ingrid, 58, Tromsø, sand animation | working for days, two metres from the screen | (report still to come) |
+
+Also read: [what other apps do](research/other-apps.md) and [how animators really work](research/how-animators-work.md).
+
+## Decisions
+
+- **The line under the picture.** All eight lost time finding out where they were or what they could do with a picture. One line, always the same height, answers both in large type. It replaced a small badge and several right-click menus.
+- **A hold is not a new kind of thing.** A held picture is a run of frames that share a file. So every other feature works on it, and older versions can open the project.
+- **Onion skin is for the live view.** Over a finished picture it looked like a mistake in the photo. It can be turned on there under "More".
+- **While a picture is taken again, you see the old one,** and nothing else, to line up with.
+- **Sounds are part of the film, references are not.** They used to share a list and a rule ("never exported") that only made sense for videos to animate after.
+- **An export is the whole film.** The play range is for looking at a part. Two of eight people exported a stump by accident.
+- **An export never replaces a file.** It gets a number instead.
+- **Developer tools moved into Settings.**
+
+## Ideas kept for later
+
+- Subtitles from the words the app already hears (Luana).
+- A film ticket: a small picture, name and number to copy into an exercise book (Wanjiru).
+- Name a film by holding the puppet up to the camera (Kofi).
+- Several shapes from one export (Ji-woo).
+- The interface in other languages (Luana, Marguerite).

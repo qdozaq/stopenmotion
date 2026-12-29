@@ -99,7 +99,7 @@ impl Canvas {
         painter.rect_filled(view.rect, 0.0, Color32::BLACK);
         let picture = painter.with_clip_rect(view.rect.intersect(area));
         let empty = !self.paint_base(&picture, view.rect, engine, images);
-        if !engine.playing() {
+        if !engine.playing() && !engine.flipped() {
             paint_skins(&picture, view.rect, engine, images);
         }
         if engine.project.show_overlays && !engine.pictures_only() {
@@ -113,6 +113,11 @@ impl Canvas {
             ui.ctx().request_repaint();
         }
 
+        paint_shape(&picture, view.rect, engine);
+        if engine.project.show_grid && !engine.playing() {
+            paint_grid(&picture, film_rect(view.rect, engine));
+        }
+
         let playing = engine.playing();
         let time = engine.project.time_of(engine.slot());
         if engine.project.show_guides && !engine.pictures_only() {
@@ -120,7 +125,6 @@ impl Canvas {
                 paint_guide(&painter, view, guide, time);
             }
         }
-        badge(&painter, area, engine);
         if !playing {
             self.paint_selection(&painter, view, engine);
             match engine.tool {
@@ -144,7 +148,13 @@ impl Canvas {
                 }
             }
         }
-        let texture = match engine.slot() {
+        if let Some(old) = engine.flipped_to_old() {
+            if let Some(texture) = images.get(&old, Size::View, 1.0).or_else(|| images.any(&old, 1.0)) {
+                paint_fitted(painter, &texture, rect, Color32::WHITE);
+            }
+            return true;
+        }
+        let texture = match engine.seen() {
             Slot::Empty(time) => {
                 self.held = None;
                 let shows = |o: &Overlay| laid_over(engine, o) && o.source_index(time, project.fps).is_some();
@@ -184,7 +194,7 @@ impl Canvas {
         };
         let Some(texture) = texture else { return false };
         paint_fitted(painter, &texture, rect, Color32::WHITE);
-        self.held = (engine.slot() != Slot::Live).then_some(texture);
+        self.held = (engine.seen() != Slot::Live).then_some(texture);
         true
     }
 
@@ -296,6 +306,11 @@ impl Canvas {
         let start = engine.project.time_of(engine.slot()) as i64;
         out.push(Action::PutGuide { guide: Guide { anchors, start, ..Default::default() } });
         out.push(Action::SetTool { tool: Tool::Select });
+    }
+
+    /// Whether a path has been begun with the pen.
+    pub fn drawing(&self) -> bool {
+        !self.draft.is_empty()
     }
 
     /// Keys that mean something here. True when used.
@@ -575,7 +590,17 @@ pub fn paint_fitted(painter: &Painter, texture: &TextureHandle, rect: Rect, tint
 
 fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Images) {
     let p = &engine.project;
-    for skin in p.onion.skins(engine.slot(), p.live_at, p.frames.len()) {
+    // While a picture is taken again, the old one is what to line up with, and only that.
+    if engine.slot() == Slot::Live
+        && p.onion.enabled
+        && let Some(old) = engine.old_picture()
+    {
+        if let Some(texture) = images.get(&old, Size::View, 1.0).or_else(|| images.any(&old, 1.0)) {
+            paint_fitted(painter, &texture, rect, Color32::WHITE.gamma_multiply(p.onion.opacity));
+        }
+        return;
+    }
+    for skin in p.onion.skins(p, engine.slot()) {
         let Some(path) = engine.frame_path(skin.frame) else { continue };
         let gain = engine.frame_gain(skin.frame);
         let texture = images.get(&path, Size::View, gain).or_else(|| images.any(&path, gain));
@@ -589,9 +614,48 @@ fn paint_skins(painter: &Painter, rect: Rect, engine: &Engine, images: &mut Imag
     }
 }
 
+/// The part of the picture that the film shows.
+fn film_rect(rect: Rect, engine: &Engine) -> Rect {
+    let (p, view) = (&engine.project, engine.project.view);
+    let ((w, h), (width, height)) = (p.film_size(view), p.size_of(view));
+    let size = rect.size() * vec2(w as f32 / width as f32, h as f32 / height as f32);
+    Rect::from_min_size(rect.min + (rect.size() - size) * p.shape_at, size)
+}
+
+/// Covers what the film leaves out: all but when it plays, as one still wants to see a hand there.
+fn paint_shape(painter: &Painter, rect: Rect, engine: &Engine) {
+    if engine.project.shape.is_none() {
+        return;
+    }
+    let film = film_rect(rect, engine);
+    let cover = if engine.playing() { theme::BACKDROP } else { Color32::from_black_alpha(165) };
+    let (top, bottom) = (Rect::everything_above(film.top()), Rect::everything_below(film.bottom()));
+    let (left, right) = (Rect::everything_left_of(film.left()), Rect::everything_right_of(film.right()));
+    for outside in [top, bottom, left.intersect(Rect::everything_below(film.top())), right.intersect(Rect::everything_below(film.top()))] {
+        let part = outside.intersect(rect);
+        if part.is_positive() {
+            painter.rect_filled(part, 0.0, cover);
+        }
+    }
+    if !engine.playing() {
+        painter.rect_stroke(film, 0.0, Stroke::new(1.0, Color32::from_white_alpha(120)), StrokeKind::Middle);
+    }
+}
+
+/// Thirds, as photographers use them, and enough to see whether something is level.
+fn paint_grid(painter: &Painter, rect: Rect) {
+    for part in [1.0 / 3.0, 2.0 / 3.0] {
+        let (x, y) = (rect.left() + rect.width() * part, rect.top() + rect.height() * part);
+        for line in [[pos2(x, rect.top()), pos2(x, rect.bottom())], [pos2(rect.left(), y), pos2(rect.right(), y)]] {
+            painter.line_segment(line, Stroke::new(2.0, Color32::from_black_alpha(70)));
+            painter.line_segment(line, Stroke::new(1.0, Color32::from_white_alpha(130)));
+        }
+    }
+}
+
 /// The times that playback comes to next.
 pub fn upcoming(engine: &Engine, count: usize) -> impl Iterator<Item = usize> + use<> {
-    let (first, last) = engine.project.play_span().unwrap_or((0, 0));
+    let (first, last) = engine.playing_span().unwrap_or((0, 0));
     let from = engine.project.time_of(engine.slot()).saturating_sub(first);
     (1..=count.min(last - first)).map(move |ahead| first + (from + ahead) % (last - first + 1))
 }
@@ -680,26 +744,4 @@ fn caption(painter: &Painter, at: Pos2, text: &str) -> Rect {
     painter.rect_filled(rect, 7.0, Color32::from_black_alpha(190));
     painter.galley(rect.min + vec2(10.0, 5.0), galley, theme::TEXT);
     rect
-}
-
-/// Which slot is showing, top right.
-fn badge(painter: &Painter, area: Rect, engine: &Engine) {
-    let n = engine.project.frames.len();
-    let (text, dot) = match engine.slot() {
-        // The scene must not be touched before the camera is done.
-        _ if engine.exposing() => ("Taking the picture, keep still".to_owned(), Some(ACCENT)),
-        Slot::Live if engine.live_frame().is_some() => (format!("Live, frame {}", engine.project.live_at + 1), Some(LIVE)),
-        Slot::Live => (format!("Frame {}", engine.project.live_at + 1), None),
-        Slot::Frame(i) => (format!("Frame {} of {n}", i + 1), None),
-        Slot::Empty(time) => (format!("Frame {}, no picture yet", time + 1), None),
-    };
-    let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), theme::TEXT);
-    let room = if dot.is_some() { 14.0 } else { 0.0 };
-    let size = galley.size() + vec2(20.0 + room, 10.0);
-    let rect = Rect::from_min_size(area.right_top() + vec2(-12.0 - size.x, 12.0), size);
-    painter.rect_filled(rect, 7.0, Color32::from_black_alpha(170));
-    if let Some(color) = dot {
-        painter.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 4.0, color);
-    }
-    painter.galley(rect.min + vec2(10.0 + room, 5.0), galley, theme::TEXT);
 }
