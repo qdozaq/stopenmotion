@@ -603,7 +603,7 @@ impl App {
                 Key::I if !repeat => self.dialogs.pick_pictures(self.headless, false, out),
                 Key::E if !repeat && !project.frames.is_empty() => out.push(open(Dialog::Export)),
                 Key::D => {
-                    if let Some((from, to)) = engine.picked.or(frame.map(|i| (i, i))) {
+                    if let Some((from, to)) = engine.picked.or(frame.map(|i| project.held(i))) {
                         out.push(Action::DuplicateFrames { from, to });
                     }
                 }

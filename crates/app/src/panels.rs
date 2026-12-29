@@ -365,7 +365,7 @@ impl Node {
 fn flexible(parts: &[&Part], collapsed: &[bool], shown: &BTreeSet<Pane>) -> usize {
     let open = || (0..parts.len()).filter(|i| !collapsed[*i]);
     let with = |pane: Pane| open().find(|i| shown.contains(&pane) && parts[*i].node.group_of(pane).is_some());
-    with(Pane::Viewer).or_else(|| with(Pane::Timeline)).or_else(|| open().last()).unwrap_or(parts.len().saturating_sub(1))
+    with(Pane::Viewer).or_else(|| with(Pane::Timeline)).or_else(|| open().next_back()).unwrap_or(parts.len().saturating_sub(1))
 }
 
 /// How a row or column divides its length among the parts that have something to show.

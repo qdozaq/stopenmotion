@@ -133,7 +133,8 @@ pub enum Action {
     SelectFrames { range: Option<[usize; 2]> },
     /// Deletes frames `from` to `to`, both included. Undo or `put_back` restores them; their files stay.
     DeleteFrames { from: usize, to: usize },
-    /// Duplicates frames `from` to `to`, both included, right after them.
+    /// Duplicates frames `from` to `to`, both included, right after them. The copies are exposures of their own,
+    /// which can be moved, held, retaken or deleted by themselves. To show a frame longer, use `hold`.
     DuplicateFrames { from: usize, to: usize },
     /// Changes the exposure (hold) of one drawing: for how many frames in all it is shown.
     Hold {

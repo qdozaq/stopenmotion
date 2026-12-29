@@ -262,7 +262,22 @@ fn editing_frames_and_undo() {
     let state = app.act(json!({ "type": "delete_frames", "from": 1, "to": 2 }));
     assert_eq!(files(&state), [&start[0], &start[3], &start[4]].map(String::clone));
     let state = app.act(json!({ "type": "duplicate_frames", "from": 0, "to": 0 }));
-    assert_eq!(files(&state)[..2], [start[0].clone(), start[0].clone()]);
+    // A picture of its own that looks the same.
+    let copy = files(&state)[1].clone();
+    assert!(files(&state)[0] == start[0] && !start.contains(&copy), "{copy}");
+    assert_eq!(std::fs::read(frame_file(&state, 0)).unwrap(), std::fs::read(frame_file(&state, 1)).unwrap());
+    assert_eq!(state["playhead"]["pos"], 1);
+    // It moves by itself, and changing it leaves the first one alone.
+    let state = app.input(json!({ "key": "Period" }));
+    assert_eq!(files(&state), [&start[0], &start[3], &copy, &start[4]].map(String::clone));
+    let state = app.act(json!({ "type": "hold", "frame": 2, "frames": 3 }));
+    assert_eq!(files(&state).iter().filter(|f| **f == copy).count(), 3);
+    // With the key, a hold is copied as one.
+    let state = app.input(json!({ "key": "D", "modifiers": ["command"] }));
+    assert_eq!((frames(&state), &state["playhead"]["pos"]), (9, &json!(5)));
+    let now = files(&state);
+    assert!(now[5] != copy && now[5] == now[7] && now[8] == start[4], "{now:?}");
+    app.act(json!([{ "type": "undo" }, { "type": "undo" }, { "type": "undo" }]));
     app.act(json!([{ "type": "undo" }, { "type": "undo" }]));
     assert_eq!(files(&app.state()), start);
     assert_eq!(frames(&app.act(json!({ "type": "redo" }))), 3);

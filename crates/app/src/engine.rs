@@ -947,10 +947,26 @@ impl Engine {
             }
             Action::DuplicateFrames { from, to } => {
                 self.check_frames(from, to)?;
+                self.check_not_copying()?;
+                let dir = store::frames_dir(&self.make_dir()?);
+                let mut made = Vec::new();
+                let mut project = self.project.clone();
+                let copies = project.duplicate(from, to, |pictures| {
+                    let copy = |(angle, file): (&u64, &String)| {
+                        made.push(files::copy_picture(&dir, file)?);
+                        Ok((*angle, made[made.len() - 1].clone()))
+                    };
+                    pictures.iter().map(copy).collect::<std::io::Result<_>>()
+                });
+                let (first, last) = copies.map_err(|e| {
+                    made.iter().for_each(|file| drop(std::fs::remove_file(dir.join(file))));
+                    format!("The frame could not be copied: {e}")
+                })?;
                 self.edit("duplicate");
-                let n = self.project.duplicate(from, to);
-                self.picked = None;
-                self.pos = self.project.pos_of(Slot::Frame(to + n));
+                self.project = project;
+                // Several are picked, so that they can be moved at once.
+                self.picked = (self.project.held(first).1 < last).then_some((first, last));
+                self.pos = self.project.pos_of(Slot::Frame(first));
             }
             Action::Hold { frame, frames } => {
                 let i = frame.or(self.project.frame_near(self.slot())).ok_or("Capture a frame first")?;

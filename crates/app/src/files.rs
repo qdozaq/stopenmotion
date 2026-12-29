@@ -93,6 +93,21 @@ pub fn unused(dir: &Path, project: &stopenmotion_core::Project) -> Vec<PathBuf> 
     found.into_iter().map(|(_, p)| p).collect()
 }
 
+/// Copies a picture within a folder and returns the name of the copy. Where the disk can, as on a Mac, both share
+/// their room until one is changed.
+pub fn copy_picture(dir: &Path, name: &str) -> io::Result<String> {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("png");
+    // Only a file that is not there yet can share its room, so it gets its name afterwards.
+    let part = dir.join(format!(".copy-{}.{ext}", std::process::id()));
+    let _ = fs::remove_file(&part);
+    let done = fs::copy(dir.join(name), &part).and_then(|_| {
+        let (_, new) = claim(dir, ext)?;
+        fs::rename(&part, dir.join(&new)).inspect_err(|_| drop(fs::remove_file(dir.join(&new))))?;
+        Ok(new)
+    });
+    done.inspect_err(|_| drop(fs::remove_file(&part)))
+}
+
 /// Runs `write` on a newly claimed file and removes the file again if that fails.
 fn write_claimed(
     dir: &Path, ext: &str, write: impl FnOnce(&mut File) -> io::Result<()>,

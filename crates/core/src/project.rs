@@ -398,10 +398,24 @@ impl Project {
         n
     }
 
-    /// Puts copies of frames `from..=to` after them.
-    pub fn duplicate(&mut self, from: usize, to: usize) -> usize {
-        let copies: Vec<Pictures> = self.frames[from..=to].iter().map(|f| f.pictures()).collect();
-        self.insert_shots(to + 1, copies)
+    /// Puts copies of frames `from..=to` after them, or after the hold that `to` is in. `copy` makes other
+    /// files with the same pictures: with the same ones a copy would only be a longer hold. Each exposure
+    /// gets its own, and is held for as long as the one it is made from. Returns the first and last copy.
+    pub fn duplicate<E>(
+        &mut self, from: usize, to: usize, mut copy: impl FnMut(&Pictures) -> Result<Pictures, E>,
+    ) -> Result<(usize, usize), E> {
+        let mut copies: Vec<Pictures> = Vec::new();
+        for i in from..=to {
+            copies.push(match copies.last() {
+                Some(last) if self.held(i).0 < i => last.clone(),
+                _ => copy(&self.frames[i].pictures())?,
+            });
+        }
+        let parts: Vec<_> = self.frames[from..=to].iter().map(|f| f.part).collect();
+        let at = self.held(to).1 + 1;
+        let n = self.insert_shots(at, copies);
+        self.frames[at..at + n].iter_mut().zip(parts).for_each(|(frame, part)| frame.part = part);
+        Ok((at, at + n - 1))
     }
 
     /// Removes frames `from..=to`. Their files stay on disk, so this can be undone.
@@ -734,6 +748,28 @@ mod tests {
         assert_eq!(p.play_range(), Some((0, 2)));
         p.range = Some([5, 9]);
         assert_eq!(p.play_range(), Some((2, 2)));
+    }
+
+    #[test]
+    fn a_duplicate_is_an_exposure_of_its_own() {
+        let mut p = Project::default();
+        p.insert(0, "abbc".chars().map(String::from));
+        let mut number = 0;
+        let mut copy = |pictures: &Pictures| {
+            number += 1;
+            Ok::<_, ()>(pictures.iter().map(|(angle, file)| (*angle, format!("{file}{number}"))).collect())
+        };
+        let files = |p: &Project| p.frames.iter().map(|f| f.file.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(p.duplicate(0, 0, &mut copy), Ok((1, 1)));
+        assert_eq!((files(&p).as_str(), p.held(0), p.held(1), p.live_at), ("a a1 b b c", (0, 0), (1, 1), 5));
+        // A hold is copied as one, and is not cut by the copy of a frame within it.
+        assert_eq!(p.duplicate(1, 3, &mut copy), Ok((4, 6)));
+        assert_eq!((files(&p).as_str(), p.held(5)), ("a a1 b b a12 b3 b3 c", (5, 6)));
+        assert_eq!(p.duplicate(2, 2, &mut copy), Ok((4, 4)));
+        assert_eq!(files(&p), "a a1 b b b4 a12 b3 b3 c");
+        // Nothing is changed if a file cannot be copied.
+        let before = p.clone();
+        assert!(p.duplicate(0, 1, |_| Err::<Pictures, _>(())).is_err() && p == before);
     }
 
     #[test]

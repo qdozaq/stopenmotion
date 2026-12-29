@@ -36,6 +36,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### Fixed
 
+- Duplicating a frame made a longer hold. Now it adds a frame of its own, right after it, which can be moved, held, retaken and deleted by itself. A held frame is copied with its hold.
 - Notices and running exports are seen when the viewer is not.
 - The side panel looked as if it could be resized, but could not. What is in it now follows its width.
 - An action with a misspelled field is refused, with the names that exist. The field was ignored before.
