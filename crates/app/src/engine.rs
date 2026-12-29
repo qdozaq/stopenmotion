@@ -1,6 +1,7 @@
 //! The app without its interface: owns the project, camera, jobs and history, and carries out
 //! [`Action`]s. Lives on one thread; slow work goes to workers that report back in [`Engine::tick`].
 
+mod animating;
 mod filming;
 pub mod recording;
 mod watching;
@@ -17,7 +18,7 @@ use crate::shortcuts::Command;
 use crate::sim;
 use crate::sound::{self, Sound, Word};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 use stopenmotion_camera::{self as camera, CameraInfo, Cameras, Invitation, Status, Stream, Taken};
 use stopenmotion_core::project::{MAX_FPS, MIN_FPS, sanitize_overlay};
 use stopenmotion_core::overlay::SOUND_UNITS;
-use stopenmotion_core::{Angle, Frame, Kind, Overlay, Pictures, Project, Slot, pt::pt, store};
+use stopenmotion_core::{Angle, Frame, KeyRef, Kind, Overlay, Pictures, Project, Slot, pt::pt, store};
 use stopenmotion_media::{self as media, ExportSpec, Progress, Trim};
 use stopenmotion_sound::{Clip, Player, Playing};
 use stopenmotion_speech as speech;
@@ -208,6 +209,10 @@ pub struct Engine {
     /// Frames picked in the timeline, both ends included.
     pub picked: Option<(usize, usize)>,
     pub selected: Selected,
+    /// Selected keyframes. The layer that is selected is one of theirs.
+    pub keyed: Vec<KeyRef>,
+    /// Layers whose keyframes have lines of their own in the timeline.
+    pub expanded: BTreeSet<u64>,
     pub tool: Tool,
     pub ui: UiState,
     pub settings: Settings,
@@ -293,6 +298,8 @@ impl Engine {
             pos: 0,
             picked: None,
             selected: Selected::None,
+            keyed: Vec::new(),
+            expanded: BTreeSet::new(),
             tool: Tool::Select,
             ui: UiState {
                 inspector: settings.inspector,
@@ -522,6 +529,8 @@ impl Engine {
             "plays": self.project.play_span().map(|(a, b)| [a, b]),
             "picked": self.picked.map(|(a, b)| [a, b]),
             "selected": self.selected,
+            "selected_keyframes": self.keyed,
+            "expanded_layers": self.expanded,
             "tool": self.tool,
             "ui": self.ui,
             "camera": camera,
@@ -562,7 +571,8 @@ impl Engine {
         let layers = p.front_first().into_iter().map(|o| {
             json!({
                 "id": o.id, "name": o.name, "kind": o.kind, "row": o.row, "start": o.start, "end": o.end(p.fps),
-                "visible": o.visible, "locked": o.locked,
+                "visible": o.visible, "locked": o.locked, "parent": o.parent,
+                "keyframes": o.keyframes.animated().map(|p| (p.name().to_lowercase(), json!(o.keyframes[p].len()))).collect::<serde_json::Map<_, _>>(),
             })
         });
         let markers = p.frames.iter().enumerate().filter_map(|(i, f)| Some(json!({ "frame": i, "note": f.pin.as_ref()? })));
@@ -1177,9 +1187,21 @@ impl Engine {
                     source: old.source.clone(),
                     ..overlay
                 };
+                if let Some(why) = Engine::is_moving(old, &overlay) {
+                    return Err(why);
+                }
+                if overlay.parent != old.parent {
+                    return Err("Use set_parent for that: it keeps the layer where it is".into());
+                }
                 if *old != overlay {
-                    self.edit(&format!("overlay {}", overlay.id));
+                    let (id, start, was_still) = (overlay.id, old.start, old.keyframes.is_empty());
+                    self.edit(&format!("overlay {id}"));
                     self.project.put_overlay(overlay);
+                    let now = self.project.overlay(id).map_or(start, |o| o.start);
+                    self.follow_keyed(id, now - start);
+                    if was_still && self.project.overlay(id).is_some_and(|o| !o.keyframes.is_empty()) {
+                        self.expanded.insert(id);
+                    }
                 }
             }
             Action::MoveLayer { row, to } => {
@@ -1209,6 +1231,7 @@ impl Engine {
                 if let Some(place) = place {
                     self.edit("move overlay");
                     self.project.move_overlay(id, place);
+                    self.follow_keyed(id, place.start - old.start);
                 }
             }
             Action::TrimOverlay { id, start, end } => {
@@ -1225,7 +1248,8 @@ impl Engine {
                 let clip = self.unlocked(id)?;
                 let name = clip.name.clone();
                 self.edit("delete overlay");
-                self.project.delete_overlay(id);
+                let time = self.time();
+                self.project.delete_overlay(id, time);
                 self.offer_undo("overlay deleted", format!("{name} deleted"));
             }
             Action::Select { item } => {
@@ -1238,11 +1262,24 @@ impl Engine {
                     self.show_angle(angle)?;
                 }
                 self.selected = item;
+                self.keyed.clear();
                 // Delete goes by what was picked last.
                 if item != Selected::None {
                     self.picked = None;
                 }
             }
+            Action::SetKeyframe { .. }
+            | Action::PutKeyframes { .. }
+            | Action::SelectKeyframes { .. }
+            | Action::MoveKeyframes { .. }
+            | Action::DeleteKeyframes { .. }
+            | Action::InterpolateKeyframes { .. }
+            | Action::EaseKeyframes { .. }
+            | Action::ClearKeyframes { .. }
+            | Action::StepKeyframe { .. }
+            | Action::SetParent { .. }
+            | Action::SetAnchorPoint { .. }
+            | Action::ExpandLayer { .. } => return self.animate(action),
             Action::SetTool { tool } => {
                 self.tool = tool;
                 if tool == Tool::Pen {
@@ -1565,6 +1602,7 @@ impl Engine {
         if !exists {
             self.selected = Selected::None;
         }
+        self.tidy_keyed();
     }
 
     /// Call often: takes in finished work and moves playback on.
@@ -2337,6 +2375,8 @@ impl Engine {
         self.dir = dir;
         self.picked = None;
         self.selected = Selected::None;
+        self.keyed.clear();
+        self.expanded.clear();
         self.tool = Tool::Select;
         self.timer_at = None;
         self.forget_look();
@@ -2731,6 +2771,8 @@ fn folder_name(path: &Path) -> String {
 /// What an edit was, in words.
 fn named_edit(key: &str) -> &'static str {
     match key.split(' ').next().unwrap_or_default() {
+        _ if key.contains("keyframes") => "keyframes",
+        "parent" => "parent",
         "capture" => "capture",
         "delete" if key.contains("overlay") => "delete layer",
         "delete" => "delete frames",

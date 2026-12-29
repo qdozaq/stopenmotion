@@ -144,7 +144,12 @@ impl Project {
         }
     }
 
-    pub fn delete_overlay(&mut self, id: u64) {
+    /// What followed it stays where it is at this time.
+    pub fn delete_overlay(&mut self, id: u64, time: i64) {
+        for child in self.children(id) {
+            let next = self.overlay(id).and_then(|o| o.parent);
+            self.set_parent(child, next, time);
+        }
         self.overlays.retain(|o| o.id != id);
         self.close_rows();
     }
@@ -286,7 +291,7 @@ mod tests {
         let span = |o: Option<Overlay>| o.map(|o| (o.start, o.end(12.0).unwrap())).unwrap();
         assert_eq!(span(p.trimmed(second, Some(2), Some(28))), (10, 20));
         assert_eq!(span(p.trimmed(second, Some(13), Some(17))), (13, 17));
-        p.delete_overlay(third);
+        p.delete_overlay(third, 0);
         assert_eq!(span(p.trimmed(second, None, Some(28))), (10, 28));
         assert_eq!(p.cut_overlay(second, 10), None);
     }
@@ -328,7 +333,7 @@ mod tests {
         let mut p = project(&[(0, 0, 10), (0, 5, 10), (0, 30, 10), (900, 0, 3)]);
         p.sanitize();
         assert_eq!(layout(&p), [(2, 0, 5, 15), (1, 1, 0, 10), (3, 1, 30, 40), (4, 2, 0, 3)]);
-        p.delete_overlay(2);
+        p.delete_overlay(2, 0);
         assert_eq!(p.rows(), 2);
         let id = p.new_id();
         p.add_overlay(Overlay { id, count: 5, fps: 12.0, ..Default::default() });

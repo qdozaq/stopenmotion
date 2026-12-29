@@ -16,6 +16,8 @@ pub enum Easing {
     CubicIn,
     CubicOut,
     CubicInOut,
+    /// Stays until the end, and jumps there.
+    Hold,
     /// A curve like CSS `cubic-bezier(x1, y1, x2, y2)`. x is time, y is distance.
     Custom([f32; 4]),
 }
@@ -40,6 +42,7 @@ impl Easing {
             Easing::CubicIn => "Cubic ease-in",
             Easing::CubicOut => "Cubic ease-out",
             Easing::CubicInOut => "Cubic ease-in-out",
+            Easing::Hold => "Hold",
             Easing::Custom(_) => "Custom Bézier",
         }
     }
@@ -57,6 +60,7 @@ impl Easing {
             Easing::CubicIn => t.powi(3),
             Easing::CubicOut => 1.0 - (1.0 - t).powi(3),
             Easing::CubicInOut => in_out(3),
+            Easing::Hold => if t < 1.0 { 0.0 } else { 1.0 },
             Easing::Custom([x1, y1, x2, y2]) => custom(x1.clamp(0.0, 1.0), y1, x2.clamp(0.0, 1.0), y2, t),
         }
     }
@@ -64,7 +68,7 @@ impl Easing {
     /// The custom curve nearest to this one, as a starting point for editing.
     pub fn as_custom(self) -> [f32; 4] {
         match self {
-            Easing::Linear => [0.33, 0.33, 0.67, 0.67],
+            Easing::Linear | Easing::Hold => [0.33, 0.33, 0.67, 0.67],
             Easing::QuadraticIn => [0.33, 0.0, 0.67, 0.33],
             Easing::QuadraticOut => [0.33, 0.67, 0.67, 1.0],
             Easing::QuadraticInOut => [0.45, 0.0, 0.55, 1.0],
@@ -72,6 +76,43 @@ impl Easing {
             Easing::CubicOut => [0.33, 1.0, 0.68, 1.0],
             Easing::CubicInOut => [0.65, 0.0, 0.35, 1.0],
             Easing::Custom(c) => c,
+        }
+    }
+
+    /// The two that together are the same as this one, with the first ending at `t`.
+    pub fn split(self, t: f32) -> (Easing, Easing) {
+        if matches!(self, Easing::Linear | Easing::Hold) {
+            return (self, self);
+        }
+        let [x1, y1, x2, y2] = self.as_custom();
+        let curve = [pt(0.0, 0.0), pt(x1.clamp(0.0, 1.0), y1), pt(x2.clamp(0.0, 1.0), y2), pt(1.0, 1.0)];
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..24 {
+            let mid = (lo + hi) / 2.0;
+            if point(&curve, mid).x < t { lo = mid } else { hi = mid }
+        }
+        let [p0, p1, p2, p3] = curve;
+        let (q0, q1, q2) = (p0.lerp(p1, lo), p1.lerp(p2, lo), p2.lerp(p3, lo));
+        let (r0, r1) = (q0.lerp(q1, lo), q1.lerp(q2, lo));
+        let mid = r0.lerp(r1, lo);
+        let part = |from: Pt, a: Pt, b: Pt, to: Pt| {
+            let size = to - from;
+            // Without a way to go there is nothing to ease.
+            if size.x < 1e-4 || size.y.abs() < 1e-4 {
+                return Easing::Linear;
+            }
+            let of = |p: Pt| [(p.x - from.x) / size.x, (p.y - from.y) / size.y];
+            let ([x1, y1], [x2, y2]) = (of(a), of(b));
+            Easing::Custom([x1, y1, x2, y2])
+        };
+        (part(p0, q0, r0, mid), part(mid, r1, q2, p3))
+    }
+
+    pub fn sanitize(&mut self) {
+        if let Easing::Custom(c) = self {
+            for v in c {
+                *v = if v.is_finite() { v.clamp(-10.0, 10.0) } else { 0.5 };
+            }
         }
     }
 }
@@ -235,6 +276,20 @@ impl Path {
         let p = point(curve, t);
         let tangent = derivative(curve, t).unit().or_else(|| self.chord(i)).unwrap_or(pt(1.0, 0.0));
         (p, tangent)
+    }
+
+    /// The place at `t` of the first segment, by its own measure.
+    pub fn point(&self, t: f32) -> Pt {
+        self.segments.first().map_or(Pt::default(), |curve| point(curve, t))
+    }
+
+    /// How far along the only segment, by its own measure, a fraction of the length is.
+    pub fn t_at(&self, fraction: f32) -> f32 {
+        let want = fraction.clamp(0.0, 1.0) * self.length();
+        let i = self.samples.partition_point(|s| s.at < want).clamp(1, self.samples.len() - 1);
+        let (a, b) = (self.samples[i - 1], self.samples[i]);
+        let span = b.at - a.at;
+        a.t + (b.t - a.t) * if span > 0.0 { (want - a.at) / span } else { 1.0 }
     }
 
     /// Direction from the samples around `i`, for where a handle of length zero leaves no derivative.

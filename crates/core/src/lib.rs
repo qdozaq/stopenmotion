@@ -1,6 +1,7 @@
 //! The project model and its maths. No UI, camera or video code lives here.
 
 pub mod angles;
+pub mod animate;
 pub mod even;
 pub mod guide;
 pub mod holds;
@@ -12,6 +13,7 @@ pub mod rows;
 pub mod store;
 
 pub use angles::{Angle, Pictures};
+pub use animate::{Interpolation, KeyRef, Keyframe, Keyframes, LayerKeyframes, Property, Value};
 pub use guide::{Anchor, Easing, MotionPath};
 pub use onion::Onion;
 pub use overlay::{Kind, Overlay, Timing};

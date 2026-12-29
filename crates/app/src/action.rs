@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use crate::panels::{Pane, Place};
 use crate::shortcuts::{Command, Keys};
-use stopenmotion_core::{Onion, Overlay};
+use stopenmotion_core::{Easing, Interpolation, KeyRef, LayerKeyframes, Onion, Overlay, Property, Pt, Value};
 use stopenmotion_media::{Format, encoding::Encoding};
 
 /// One thing the app can do. Agents and scripts read these descriptions, so they say what someone needs who
 /// cannot see the window. Frames count from 0 here, and from 1 in the window.
+// There are only ever a few at a time.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
@@ -219,6 +221,85 @@ pub enum Action {
     /// Changes the layer with this id: opacity, position, scale, rotation, speed, volume, easing and so on.
     /// Fields that are left out stay as they are. With id 0 (or none) and kind `path` it adds a motion path.
     PutOverlay { overlay: Overlay },
+    /// Keyframe: gives the position, scale, rotation or opacity of a visual layer a value at a frame. The first one
+    /// makes the property animated; it is interpolated between keyframes. `project.overlays` in the state has them.
+    SetKeyframe {
+        id: u64,
+        property: Property,
+        /// Frame of the film. Null = the playhead.
+        #[serde(default)]
+        frame: Option<i64>,
+        /// [x, y] for position and scale, or a number. Null = what it is there now.
+        #[serde(default)]
+        value: Option<Value>,
+        /// From this keyframe to the next. Null = as it is.
+        #[serde(default)]
+        easing: Option<Easing>,
+    },
+    /// Replaces all keyframes of some layers at once, to write a whole animation.
+    PutKeyframes {
+        layers: Vec<LayerKeyframes>,
+        /// Selects these afterwards. Null = leaves the selection.
+        #[serde(default)]
+        select: Option<Vec<KeyRef>>,
+    },
+    /// Selects keyframes, also of several layers. The Layer panel then has their properties. An empty list = none.
+    SelectKeyframes { keys: Vec<KeyRef> },
+    /// Moves keyframes in time, and adds to their values. One that lands on another replaces it.
+    MoveKeyframes {
+        /// Null = the selected ones.
+        #[serde(default)]
+        keys: Option<Vec<KeyRef>>,
+        /// Frames, back if negative.
+        #[serde(default)]
+        by: i64,
+        #[serde(default)]
+        add: Option<Value>,
+    },
+    /// Deletes keyframes. A property without any left stays as it was.
+    DeleteKeyframes {
+        /// Null = the selected ones.
+        #[serde(default)]
+        keys: Option<Vec<KeyRef>>,
+    },
+    /// Interpolation into and out of keyframes: linear, ease (easy ease), smooth (auto Bézier) or hold.
+    InterpolateKeyframes {
+        /// Null = the selected ones.
+        #[serde(default)]
+        keys: Option<Vec<KeyRef>>,
+        how: Interpolation,
+    },
+    /// Sets the exact easing from keyframes to the next one of each, such as a custom Bézier curve.
+    EaseKeyframes {
+        /// Null = the selected ones.
+        #[serde(default)]
+        keys: Option<Vec<KeyRef>>,
+        easing: Easing,
+    },
+    /// Removes the animation of a layer, which stays as it is at the playhead.
+    ClearKeyframes {
+        id: u64,
+        /// Null = of all properties.
+        #[serde(default)]
+        property: Option<Property>,
+    },
+    /// Moves the playhead to the next or previous keyframe of the selected layer, or of all.
+    StepKeyframe { forward: bool },
+    /// Parents a visual layer to another: it then moves, scales and turns along with it, and its own position,
+    /// scale and rotation are relative to it. What follows a motion path goes along the path. Nothing jumps.
+    SetParent {
+        id: u64,
+        /// Null = none.
+        parent: Option<u64>,
+    },
+    /// Sets the point that a layer turns and scales around. The picture stays where it is at the playhead.
+    SetAnchorPoint {
+        id: u64,
+        /// From the middle of the layer, in units of the frame's height at scale 1.
+        anchor: Pt,
+    },
+    /// Shows the animated properties of a layer in the timeline, a line for each, or only a summary.
+    ExpandLayer { id: u64, on: bool },
     /// Reorders layers: moves the one in `row` to where row `to` is. Row 0 is the top layer, in front.
     MoveLayer { row: usize, to: usize },
     /// Shows, hides, mutes, locks or unlocks a whole layer. Null = as it is.
@@ -560,6 +641,20 @@ pub const EXAMPLES: &str = r#"[
 {"type":"set_even_brightness","on":true},
 {"type":"put_overlay","overlay":{"kind":"path","name":"Arc","start":4,"path":{"anchors":[{"p":[0.2,0.8],"h_out":[0.2,-0.5]},{"p":[1.5,0.8],"h_in":[-0.2,-0.5]}],"ticks":12,"easing":"cubic_in_out"}}},
 {"type":"put_overlay","overlay":{"kind":"path","path":{"anchors":[{"p":[0.2,0.5]},{"p":[1.5,0.5]}],"easing":{"custom":[0.4,0.0,0.2,1.0]}}}},
+{"type":"set_keyframe","id":6,"property":"position","frame":0,"value":[0.4,0.5],"easing":{"custom":[0.33,0.0,0.67,1.0]}},
+{"type":"set_keyframe","id":6,"property":"rotation","value":45},
+{"type":"put_keyframes","layers":[{"id":6,"keyframes":{"scale":[{"at":0,"value":[1,1]},{"at":12,"value":0.5,"easing":"hold"}],"rotation":[{"at":0,"value":0,"easing":"cubic_in_out"},{"at":12,"value":90}]}}]},
+{"type":"select_keyframes","keys":[{"layer":6,"property":"rotation","frame":12}]},
+{"type":"move_keyframes","by":3,"add":10},
+{"type":"interpolate_keyframes","how":"smooth"},
+{"type":"ease_keyframes","easing":{"custom":[0.33,0.0,0.67,1.0]}},
+{"type":"step_keyframe","forward":true},
+{"type":"delete_keyframes","keys":[{"layer":6,"property":"rotation","frame":12}]},
+{"type":"clear_keyframes","id":6,"property":"scale"},
+{"type":"set_parent","id":6,"parent":7},
+{"type":"set_parent","id":6,"parent":null},
+{"type":"set_anchor_point","id":6,"anchor":[0.0,0.4]},
+{"type":"expand_layer","id":6,"on":true},
 {"type":"move_layer","row":2,"to":0},
 {"type":"set_layer","row":0,"visible":false},
 {"type":"select","item":{"overlay":6}},

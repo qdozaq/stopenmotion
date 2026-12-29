@@ -10,8 +10,10 @@ mod dock;
 mod encoding;
 mod films;
 mod flow;
+mod graph;
 mod inspector;
 mod keys;
+mod motion;
 mod now;
 mod simple;
 mod theme;
@@ -32,7 +34,7 @@ use egui_phosphor::regular as icon;
 use std::path::PathBuf;
 use std::sync::Arc;
 use stopenmotion_camera::{CameraInfo, Kind};
-use stopenmotion_core::{Onion, Slot};
+use stopenmotion_core::{Interpolation, Onion, Property, Slot};
 use theme::{ACCENT, LIVE, WEAK, icon_button};
 
 /// What one UI frame wants done.
@@ -53,6 +55,7 @@ pub struct App {
     now: now::Now,
     simple: simple::Simple,
     dock: dock::Dock,
+    graph: graph::Graph,
     flip: Flip,
     /// When the key that takes pictures stopped the film.
     stopped: Option<std::time::Instant>,
@@ -115,6 +118,7 @@ impl App {
             now: Default::default(),
             simple: Default::default(),
             dock: Default::default(),
+            graph: Default::default(),
             flip: Default::default(),
             stopped: None,
             tabbed: false,
@@ -696,6 +700,22 @@ impl App {
                     out.extend(to.map(|to| Action::MoveLayer { row, to }));
                 }
             }
+            Command::AddKeyframe => {
+                // For what moves already, or else for where it is and how.
+                if let Some(o) = engine.chosen().filter(|o| !o.is_sound()) {
+                    let animated: Vec<Property> = o.keyframes.animated().collect();
+                    let properties = if animated.is_empty() { &o.properties()[..3] } else { &animated[..] };
+                    let missing = properties.iter().filter(|p| o.keyframes.find(**p, engine.time() - o.start).is_none());
+                    out.extend(missing.map(|p| Action::SetKeyframe { id: o.id, property: *p, frame: None, value: None, easing: None }));
+                }
+            }
+            Command::EasyEase if engine.keyed.is_empty() => {}
+            Command::EasyEase => out.push(Action::InterpolateKeyframes { keys: None, how: Interpolation::Ease }),
+            Command::PreviousKeyframe | Command::NextKeyframe => out.push(Action::StepKeyframe { forward: command == Command::NextKeyframe }),
+            Command::Graph => {
+                let on = !dock::is_open(engine, Pane::Graph);
+                out.push(Action::ShowPanel { panel: Pane::Graph, on });
+            }
             Command::Onion => {
                 let onion = Onion { enabled: !project.onion.enabled, ..project.onion };
                 out.push(Action::SetOnion { onion });
@@ -759,6 +779,9 @@ fn delete_near(engine: &Engine) -> Option<Action> {
     if engine.retaking() && engine.slot() == Slot::Live {
         // This try, not a picture that happens to be near.
         return Some(Action::KeepOld);
+    }
+    if engine.keys_come_first() {
+        return Some(Action::DeleteKeyframes { keys: None });
     }
     if let (None, Selected::Overlay(id)) = (engine.picked, engine.selected) {
         return Some(Action::DeleteOverlay { id });

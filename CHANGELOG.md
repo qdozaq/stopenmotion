@@ -6,6 +6,14 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 
 ### New
 
+- **Keyframes for layers.** Position, scale, rotation and opacity of videos and images can be animated, and the first three of motion paths. The diamond beside a property in the Layer panel adds or removes a keyframe at the playhead. After that every change, in the panel or in the viewer, is a keyframe there.
+- **Keyframes in the timeline.** A layer opens to a line for each animated property. Keyframes can be dragged, selected with a marquee, also across layers, and have a menu. Closed, the clip shows a summary that can be dragged too.
+- **Properties of keyframes in the Layer panel:** frame, value, interpolation (linear, ease, smooth, hold) and the curve to the next one, for one or many at once.
+- **Graph editor,** a panel of its own (`G`): the value over time with Bézier handles, which may go beyond the keyframes.
+- **The position is a path in the viewer,** with a dot for each frame, and handles as on a motion path.
+- **Parents.** A layer can follow another, or a motion path, and still move by itself. Nothing jumps when a parent is set or removed.
+- **Anchor point:** what a layer turns and scales around.
+- Projects that use any of this cannot be opened by older versions.
 - **A group of panels is a stack or tabs,** chosen at the top of its menu, and collapses from either. Choosing one opens a collapsed group.
 - **Panel options on a right-click anywhere in a panel,** not only on its title.
 - **All keyboard shortcuts can be changed,** on the page that `K` opens, with several keys for one thing, a warning when a key is taken, search, and a way back. Agents and scripts have `set_shortcut`, which replaces `set_capture_key`. A capture key set before is kept.

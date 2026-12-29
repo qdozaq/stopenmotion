@@ -19,7 +19,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Playhead and playback", "goto goto_frame goto_live step play stop toggle_play play_end watch flip set_fps set_loop set_play_all set_range"),
     ("Frames", "select_frames delete_frames duplicate_frames hold hold_all set_per_picture move_frames retake_frame keep_old list_taken_out put_back pin next_pin set_live_position import_frames"),
     ("Look of the film", "set_shape move_shape set_part set_even_brightness set_onion show_grid set_grid"),
-    ("Layers", "import_overlay put_overlay move_layer set_layer move_overlay trim_overlay cut_overlay delete_overlay show_overlays select set_tool start_recording stop_recording find_words set_speech_model"),
+    ("Layers", "import_overlay put_overlay set_keyframe put_keyframes select_keyframes move_keyframes interpolate_keyframes ease_keyframes delete_keyframes clear_keyframes step_keyframe set_parent set_anchor_point expand_layer move_layer set_layer move_overlay trim_overlay cut_overlay delete_overlay show_overlays select set_tool start_recording stop_recording find_words set_speech_model"),
     ("Projects", "new_project open_project save_as rename trash_film list_films set_start undo redo"),
     ("Export", "export set_encoding cancel_job"),
     ("Window and settings", "ui move_panel show_panel collapse_panels stack_panels size_panels place_window close_window save_layout use_layout delete_layout collapse_section set_shortcut reset_shortcuts set_scale allow_agents dismiss"),
@@ -27,9 +27,13 @@ const GROUPS: [(&str, &str); 9] = [
 ];
 
 /// Other words for them, for the search.
-const ALSO: [(&str, &str); 14] = [
+const ALSO: [(&str, &str); 18] = [
     ("capture", "take a picture photo snapshot shoot shot image"),
     ("put_overlay", "transform resize move rotate transparency faster slower animate curve"),
+    ("set_keyframe", "animate tween motion"),
+    ("put_keyframes", "animate tween motion"),
+    ("set_parent", "attach follow link rig pin child"),
+    ("set_anchor_point", "pivot origin center joint"),
     ("set_encoding", "quality size prores h264 h265 hevc av1 bitrate crf codec"),
     ("export", "render save video movie file quicktime"),
     ("import_overlay", "music song voice sound reference rotoscope"),

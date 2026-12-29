@@ -38,7 +38,9 @@ pub fn overlays_dir(dir: &Path) -> PathBuf {
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let version = if project.overlays.iter().any(|o| o.is_path()) {
+    let version = if project.overlays.iter().any(|o| o.is_animated()) {
+        5
+    } else if project.overlays.iter().any(|o| o.is_path()) {
         4
     } else if project.angles.is_empty() {
         1

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// 2 has angles, 4 has motion paths as layers. Projects without are still saved as 1, which older
 /// versions can open.
 /// 3 had titles for a few days: such a project is left alone rather than opened without them.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const MIN_FPS: f64 = 1.0;
 pub const MAX_FPS: f64 = 60.0;
 /// Lines of the grid each way.
@@ -514,6 +514,7 @@ impl Project {
             }
         }
         self.next_id = next;
+        self.sanitize_parents();
         self.untangle();
     }
 }
@@ -540,11 +541,7 @@ pub fn shape_of(ratio: [f64; 2]) -> Option<[u32; 2]> {
 const FAR: i64 = 1_000_000;
 
 fn sanitize_path(path: &mut crate::MotionPath) {
-    if let crate::Easing::Custom(c) = &mut path.easing {
-        for v in c {
-            *v = if v.is_finite() { v.clamp(-10.0, 10.0) } else { 0.5 };
-        }
-    }
+    path.easing.sanitize();
     path.ticks = path.ticks.clamp(2, crate::guide::MAX_TICKS);
     path.tick_length = if path.tick_length.is_finite() { path.tick_length.clamp(0.0, 2.0) } else { 0.05 };
     path.anchors.retain(|a| [a.p, a.h_in, a.h_out].iter().all(|p| p.x.abs() < 100.0 && p.y.abs() < 100.0));
@@ -558,6 +555,15 @@ pub fn sanitize_overlay(o: &mut Overlay) {
     } else {
         o.path = None;
     }
+    if o.is_sound() {
+        (o.keyframes, o.parent, o.anchor) = Default::default();
+    }
+    if o.is_path() {
+        o.keyframes.opacity.clear();
+    }
+    o.keyframes.sanitize();
+    let near = |v: f32| if v.is_finite() { v.clamp(-10.0, 10.0) } else { 0.0 };
+    o.anchor = crate::pt::pt(near(o.anchor.x), near(o.anchor.y));
     o.start = o.start.clamp(-FAR, FAR);
     o.count = o.count.min(10_000_000);
     let or = |v: f32, or: f32| if v.is_finite() { v } else { or };
@@ -565,7 +571,7 @@ pub fn sanitize_overlay(o: &mut Overlay) {
     o.volume = or(o.volume, 1.0).clamp(0.0, 1.0);
     o.rotation = or(o.rotation, 0.0) % 360.0;
     o.scale = crate::pt::pt(or(o.scale.x, 1.0).clamp(0.02, 50.0), or(o.scale.y, 1.0).clamp(0.02, 50.0));
-    o.center = crate::pt::pt(or(o.center.x, 0.5).clamp(-20.0, 20.0), or(o.center.y, 0.5).clamp(-20.0, 20.0));
+    o.center = crate::pt::pt(or(o.center.x, 0.5).clamp(-100.0, 100.0), or(o.center.y, 0.5).clamp(-100.0, 100.0));
     o.fps = if o.fps.is_finite() { o.fps.clamp(0.1, 1000.0) } else { 24.0 };
     o.length = o.length.map(|l| l.clamp(1, FAR));
     if !o.looped {

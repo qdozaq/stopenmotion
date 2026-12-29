@@ -86,9 +86,23 @@ What you animate against is on layers under the frames: video, images, audio and
 - Only audio can be in the film: "Include audio" in the export dialog decides. The microphone records a voice-over during playback; macOS asks once for access.
 - **Transcribe** marks each word on the timeline for lip sync. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
 
+### Animation
+
+Position, scale, rotation and opacity of a visual layer can move over time, as in After Effects.
+
+- **Keyframes:** the diamond beside a property in the Layer panel adds the first one, at the playhead. From then on every change to it, in the panel or by dragging in the viewer, is a keyframe on that frame. A filled diamond means there is one here; a click removes it. `Y` adds one for all that moves, `⌥←` and `⌥→` go from one to the next.
+- **In the timeline** the arrow at a layer's head opens a line for each property that moves. Drag keyframes, Shift-click or draw a box around several, also of different layers, and right-click for more. The shape says how they are passed: diamond linear, hourglass ease, circle smooth, square hold.
+- **Selected keyframes** are in the Layer panel: frame, value, interpolation and the curve to the next one. With several, all change by as much. `F9` eases them, Delete removes them.
+- **Graph editor (G):** the value over time. Drag keyframes, and the handles of the selected ones; Shift keeps the frame or the value, Alt breaks a smooth curve. Double-click the curve to add a keyframe. Scroll to move, pinch to zoom.
+- **In the viewer** an animated position is a path with a dot for each frame. Drag its keyframes; Alt-click one for curve handles.
+- **Parent:** choose one in the Layer panel, or right-click a clip. The layer then moves, scales and turns along with the parent, and its own keyframes are relative to it. Following a motion path carries it along the path. Nothing jumps when you set or remove a parent. A hidden layer still leads.
+- **Anchor** is the point a layer turns and scales around, such as a shoulder.
+
+Keyframes belong to their layer: they go along when you move the clip, and stay at their frames when you trim or split it.
+
 ### Panels
 
-Viewer, timeline, layer, onion skinning, shot, markers and angles are panels, arranged as in Adobe programs.
+Viewer, timeline, graph editor, layer, onion skinning, shot, markers and angles are panels, arranged as in Adobe programs.
 
 - **Move:** drag a panel by its tab or title, or a whole group by the bar at its top. The place under the pointer lights up: a line shows the seam it goes into, and a tint how much room it gets. That can be a side of another panel, among its tabs, between two panels of a stack, or, at the edge of the window, along all of that side. Esc cancels. Right-click a tab, title or bar for the same without dragging.
 - **Pop out:** drop it outside the window, or anywhere with ⌘ held down. It gets a window of its own, also on another screen. Closing that window puts the panel back.
@@ -96,7 +110,7 @@ Viewer, timeline, layer, onion skinning, shot, markers and angles are panels, ar
 - **Collapse:** double-click a tab or the bar of a group, or use the double arrow at its right. Only the titles stay: as a bar, or at the side as a narrow strip. The panels around it take the room. A click on a title opens the group again, as large as it was. A window of its own shrinks to its titles.
 - **Stacks and tabs:** the menu of a group shows it as a stack or as tabs, also while it is collapsed. Single panels in a stack collapse from their titles.
 - **Panel options:** right-click anywhere in a panel, or use the three dots. In the timeline and on an angle they are at the end of the menu there.
-- **Layout** at the top right saves the arrangement under a name, switches between saved ones, and opens closed panels. The button beside it hides all but the viewer and the timeline.
+- **Layout** at the top right saves the arrangement under a name, switches between saved ones, and opens closed panels. The button beside it hides all but the viewer, the timeline and the graph editor.
 
 ### Keyboard shortcuts
 

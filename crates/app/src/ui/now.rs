@@ -499,6 +499,9 @@ fn frame(
 /// What Delete would delete now: the button says what the key does.
 fn delete_name(engine: &Engine) -> &'static str {
     let project = &engine.project;
+    if engine.keys_come_first() {
+        return if engine.keyed.len() > 1 { "Delete keyframes" } else { "Delete keyframe" };
+    }
     if let (None, Selected::Overlay(_)) = (engine.picked, engine.selected) {
         return "Delete layer";
     }

@@ -789,6 +789,7 @@ impl App {
                 });
                 self.picture(ui, out);
             }
+            Pane::Graph => self.graph.show(ui, &self.engine, out),
             Pane::Timeline => self.timeline.show(ui, &self.engine, &mut self.images, out),
             _ => {
                 let inner = ui.max_rect().shrink2(vec2(10.0, 6.0));
@@ -941,6 +942,14 @@ pub fn panel_entry(ui: &mut Ui, engine: &Engine, pane: Pane, out: &mut Actions) 
     ui.menu_button(format!("{} panel", pane.title()), |ui| {
         pane_menu(ui, engine, pane, false, group, panels.window_of(pane).map(|w| w.id), out);
     });
+}
+
+/// Whether a panel can be seen, and not only its title.
+pub fn is_open(engine: &Engine, pane: Pane) -> bool {
+    let panels = &engine.settings.panels;
+    let group = panels.tree_of(pane).group_of(pane);
+    let front = |g: &Group| g.stacked || g.panels.iter().filter(|p| !panels.hidden.contains(p)).count() < 2 || g.front == Some(pane);
+    useful(engine).contains(&pane) && (docked(engine).contains(&pane) || panels.window_of(pane).is_some()) && group.is_some_and(|g| !g.collapsed && front(g))
 }
 
 /// Saved layouts, and which panels are open.

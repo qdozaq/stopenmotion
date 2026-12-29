@@ -2,7 +2,9 @@
 //! head for each, to choose, arrange, hide and lock it; at the right its clips, to move, trim and cut.
 
 use super::Actions;
+use super::canvas::toggled;
 use super::dock;
+use super::motion::{self, key_button, paint_key};
 use super::theme::{self, ACCENT, TEXT, WEAK};
 use super::timeline::{GAP, paint_thumb};
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
@@ -16,7 +18,8 @@ use eframe::egui::{
     StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
-use stopenmotion_core::{Kind, MotionPath, Overlay, Project};
+use stopenmotion_core::animate::Moving;
+use stopenmotion_core::{KeyRef, Kind, MotionPath, Overlay, Project, Property};
 
 /// Width of the heads in a timeline that is as wide as this.
 pub fn head_width(timeline: f32) -> f32 {
@@ -32,6 +35,8 @@ const ROW: f32 = 30.0;
 /// With room for the words above the waveform.
 const SPOKEN_ROW: f32 = 50.0;
 const WORDS: f32 = 17.0;
+/// Of an animated property, under its layer.
+const LANE: f32 = 24.0;
 /// Under the last layer, to drop one there.
 const SPACE: f32 = 4.0;
 const EDGE: f32 = 7.0;
@@ -43,17 +48,22 @@ pub struct Layers {
     arranging: Option<usize>,
     /// Where the context menu was opened: the clip, if there is one, the time, and the slot.
     menu: Option<(Option<u64>, usize, usize)>,
+    /// What its menu is for, if that was opened on keyframes.
+    on_keys: bool,
     /// How far down they are scrolled.
     scroll: f32,
     /// What was chosen last, to bring it into sight once.
     seen: Selected,
 }
 
-#[derive(Clone, Copy)]
 enum Drag {
     /// With how far into the clip it was grabbed, in frames.
     Move { id: u64, grip: i64 },
     Trim { id: u64, end: bool },
+    /// Keyframes, from this frame, and how far they are.
+    Keys { moving: Moving, from: i64, by: i64 },
+    /// Around keyframes, to select them. From here, as it is on the timeline and not on screen.
+    Marquee { from: egui::Vec2 },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,17 +77,59 @@ fn spoken(engine: &Engine, o: &Overlay) -> bool {
     engine.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty())
 }
 
-/// Top and bottom of each layer, from the top of the first.
-fn rows(engine: &Engine) -> Vec<(f32, f32)> {
+/// A layer in the timeline: from `top`, with its clips down to `clips`, and then a line for each property.
+#[derive(Clone)]
+struct Row {
+    top: f32,
+    clips: f32,
+    bottom: f32,
+    lanes: Vec<Property>,
+}
+
+impl Row {
+    fn moved(self, by: f32) -> Row {
+        Row { top: self.top + by, clips: self.clips + by, bottom: self.bottom + by, ..self }
+    }
+    fn lane(&self, i: usize) -> (f32, f32) {
+        (self.clips + i as f32 * LANE, self.clips + (i + 1) as f32 * LANE)
+    }
+}
+
+/// From the top of the first.
+fn rows(engine: &Engine) -> Vec<Row> {
     let project = &engine.project;
     let mut top = 0.0;
     (0..project.rows())
         .map(|row| {
-            let tall = project.overlays.iter().any(|o| o.row == row && spoken(engine, o));
-            top += if tall { SPOKEN_ROW } else { ROW };
-            (top - if tall { SPOKEN_ROW } else { ROW }, top)
+            let clips = || project.overlays.iter().filter(move |o| o.row == row);
+            let tall = clips().any(|o| spoken(engine, o));
+            let open = clips().any(|o| engine.expanded.contains(&o.id));
+            let lanes: Vec<Property> = Property::ALL.into_iter().filter(|p| open && clips().any(|o| !o.keyframes[*p].is_empty())).collect();
+            let below = top + if tall { SPOKEN_ROW } else { ROW };
+            let row = Row { top, clips: below, bottom: below + lanes.len() as f32 * LANE, lanes };
+            top = row.bottom;
+            row
         })
         .collect()
+}
+
+/// The keyframes of a layer that are shown: those within its clips, and of the one in front also those beyond.
+fn keys_of(engine: &Engine, row: usize) -> Vec<(KeyRef, bool)> {
+    let project = &engine.project;
+    let first = front(engine, row).map(|o| o.id);
+    let clips: Vec<&Overlay> = project.overlays.iter().filter(|o| o.row == row).collect();
+    let covers = |o: &Overlay, frame: i64| frame >= o.start && o.end(project.fps).is_none_or(|end| frame < end);
+    let mut keys = Vec::new();
+    for o in &clips {
+        for (property, k) in o.keyframes.all() {
+            let frame = o.start + k.at;
+            let inside = covers(o, frame);
+            if frame >= 0 && (inside || Some(o.id) == first && !clips.iter().any(|o| covers(o, frame))) {
+                keys.push((KeyRef { layer: o.id, property, frame }, inside));
+            }
+        }
+    }
+    keys
 }
 
 /// What kind of layer it is, as the user calls it.
@@ -107,14 +159,35 @@ struct Layout<'a> {
     /// Left edge of the first slot.
     left: f32,
     cell: f32,
-    /// Top and bottom of each row.
-    rows: Vec<(f32, f32)>,
+    rows: Vec<Row>,
+    /// All that are shown, with where they are and whether that is within their clip.
+    keys: Vec<(KeyRef, Pos2, bool)>,
 }
 
 impl Layout<'_> {
     fn new(engine: &Engine, top: f32, left: f32, cell: f32) -> Layout<'_> {
-        let rows = rows(engine).into_iter().map(|(from, to)| (top + from, top + to)).collect();
-        Layout { project: &engine.project, left, cell, rows }
+        let rows: Vec<Row> = rows(engine).into_iter().map(|r| r.moved(top)).collect();
+        let mut layout = Layout { project: &engine.project, left, cell, rows, keys: Vec::new() };
+        for (i, row) in layout.rows.iter().enumerate() {
+            for (key, inside) in keys_of(engine, i) {
+                let lane = row.lanes.iter().position(|p| *p == key.property).map(|i| row.lane(i));
+                let y = lane.map_or(row.clips - 8.0, |(a, b)| (a + b) / 2.0);
+                layout.keys.push((key, pos2(layout.frame_x(key.frame), y), inside));
+            }
+        }
+        layout
+    }
+
+    /// The middle of a frame.
+    fn frame_x(&self, time: i64) -> f32 {
+        self.start_x(time) + (self.cell - GAP) / 2.0
+    }
+
+    /// The keyframes here: in a summary there may be several on top of each other.
+    fn keys_at(&self, p: Pos2) -> Vec<KeyRef> {
+        let near = self.keys.iter().filter(|(_, at, _)| (at.x - p.x).abs() <= 8.0 && (at.y - p.y).abs() <= 10.0);
+        let Some((_, at, _)) = near.min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p))) else { return Vec::new() };
+        self.keys.iter().filter(|k| k.1 == *at).map(|k| k.0).collect()
     }
 
     fn x(&self, pos: i64) -> f32 {
@@ -139,7 +212,7 @@ impl Layout<'_> {
 
     fn rect(&self, start: i64, end: Option<i64>, row: usize) -> Rect {
         let last = end.map_or(self.project.last_pos() as i64, |end| self.project.pos_at(end - 1));
-        let (top, bottom) = self.rows.get(row).copied().unwrap_or_default();
+        let (top, bottom) = self.rows.get(row).map_or((0.0, 0.0), |r| (r.top, r.clips));
         let left = self.start_x(start);
         Rect::from_min_max(pos2(left, top + 1.0), pos2((self.x(last + 1) - GAP).max(left + 1.0), bottom - 1.0))
     }
@@ -158,7 +231,7 @@ impl Layout<'_> {
 
     /// One past the last for a new row.
     fn row(&self, y: f32) -> usize {
-        self.rows.iter().position(|(_, bottom)| y < *bottom).unwrap_or(self.rows.len())
+        self.rows.iter().position(|r| y < r.bottom).unwrap_or(self.rows.len())
     }
 
     fn at(&self, p: Pos2) -> Option<(&Overlay, Part)> {
@@ -186,7 +259,7 @@ impl Layers {
     /// Call before the rest: scrolls when the wheel turns over `area`, and to what was just chosen.
     pub fn scroll(&mut self, ui: &mut Ui, area: Rect, engine: &Engine) {
         let rows = rows(engine);
-        let all = rows.last().map_or(0.0, |r| r.1) + SPACE;
+        let all = rows.last().map_or(0.0, |r| r.bottom) + SPACE;
         let most = (all - area.height()).max(0.0);
         if most > 0.0 && ui.rect_contains_pointer(area) {
             ui.input_mut(|i| {
@@ -201,9 +274,10 @@ impl Layers {
         if self.seen != engine.selected {
             self.seen = engine.selected;
             if let Selected::Overlay(id) = engine.selected
-                && let Some((top, bottom)) = engine.project.overlay(id).and_then(|o| rows.get(o.row))
+                && let Some(row) = engine.project.overlay(id).and_then(|o| rows.get(o.row))
             {
-                self.scroll = self.scroll.min(*top).max(bottom - area.height());
+                // Its clips before all, if not all of it fits.
+                self.scroll = self.scroll.max(row.bottom - area.height()).min(row.top);
             }
         }
         self.scroll = self.scroll.clamp(0.0, most);
@@ -233,7 +307,7 @@ impl Layers {
     /// The heads, one for each layer.
     pub fn heads(&mut self, ui: &mut Ui, area: Rect, engine: &Engine, out: &mut Actions) {
         let project = &engine.project;
-        let rows: Vec<(f32, f32)> = rows(engine).into_iter().map(|(a, b)| (area.top() - self.scroll + a, area.top() - self.scroll + b)).collect();
+        let rows: Vec<Row> = rows(engine).into_iter().map(|r| r.moved(area.top() - self.scroll)).collect();
         let sight = area.intersect(ui.clip_rect());
         // Under the heads. Only for its menu, so it is no control that one could go to.
         let ground = ui.interact(area, ui.scope_id().with("heads"), Sense::CLICK);
@@ -243,8 +317,9 @@ impl Layers {
             add_entries(ui, engine, None, out);
             dock::panel_entry(ui, engine, Pane::Timeline, out);
         });
-        for (row, (top, bottom)) in rows.iter().copied().enumerate() {
-            let rect = Rect::from_x_y_ranges(area.x_range(), top..=bottom);
+        for (row, place) in rows.iter().enumerate() {
+            lane_heads(ui, area, sight, engine, row, place, out);
+            let rect = Rect::from_x_y_ranges(area.x_range(), place.top..=place.clips);
             let Some(clip) = front(engine, row).filter(|_| rect.intersects(sight)) else { continue };
             let chosen = engine.selected == Selected::Overlay(clip.id);
             let mut head = ui.new_child(UiBuilder::new().id_salt(("head", clip.id)).max_rect(rect.shrink2(vec2(6.0, 0.0))).layout(egui::Layout::right_to_left(Align::Center)));
@@ -283,10 +358,23 @@ impl Layers {
             }
             let shown = clip.visible && project.shows(clip) && (clip.is_sound() || project.show_overlays);
             let color = if shown { TEXT } else { WEAK.gamma_multiply(0.7) };
-            let left = rect.left() + 10.0;
+            let left = rect.left() + 25.0;
+            if project.overlays.iter().any(|o| o.row == row && !o.keyframes.is_empty()) {
+                let open = !place.lanes.is_empty();
+                let caret = Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(24.0, 24.0));
+                let mut ui = head.new_child(UiBuilder::new().id_salt("caret").max_rect(caret).layout(egui::Layout::left_to_right(Align::Center)));
+                let (symbol, verb) = if open { (icon::CARET_DOWN, "Hide") } else { (icon::CARET_RIGHT, "Show") };
+                let button = Button::new(RichText::new(symbol).size(12.0).color(WEAK)).fill(Color32::TRANSPARENT).min_size(vec2(24.0, 24.0));
+                let name = format!("{verb} keyframes of {}", clip.name);
+                if ui.add(button).on_hover_text(&name).accessible_name(name).clicked() {
+                    // All of its clips, or it would stay open for another.
+                    let clips = project.overlays.iter().filter(|o| o.row == row && (!open || engine.expanded.contains(&o.id)));
+                    out.extend(clips.map(|o| Action::ExpandLayer { id: o.id, on: !open }));
+                }
+            }
             painter.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, kind(clip).0, FontId::proportional(15.0), if shown { WEAK } else { color });
             let name = if engine.finding_words(clip) { "Transcribing…".to_owned() } else { super::in_order(&clip.name) };
-            let room = Rect::from_x_y_ranges(left + 24.0..=head.cursor().right() - 4.0, rect.y_range());
+            let room = Rect::from_x_y_ranges(left + 21.0..=head.cursor().right() - 4.0, rect.y_range());
             if area.width() > 100.0 {
                 painter.with_clip_rect(room.intersect(sight)).text(room.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
             }
@@ -314,7 +402,7 @@ impl Layers {
         self.arrange_by_drag(ui, &rows, sight, out);
     }
 
-    fn arrange_by_drag(&mut self, ui: &Ui, rows: &[(f32, f32)], sight: Rect, out: &mut Actions) {
+    fn arrange_by_drag(&mut self, ui: &Ui, rows: &[Row], sight: Rect, out: &mut Actions) {
         let Some(from) = self.arranging.filter(|from| *from < rows.len()) else {
             self.arranging = None;
             return;
@@ -323,9 +411,9 @@ impl Layers {
         if let Some(at) = at {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             // The gap nearest the pointer, then what that makes of the layer's place.
-            let gap = rows.iter().position(|(a, b)| at.y < (a + b) / 2.0).unwrap_or(rows.len());
+            let gap = rows.iter().position(|r| at.y < (r.top + r.bottom) / 2.0).unwrap_or(rows.len());
             let to = if gap > from { gap - 1 } else { gap };
-            let y = rows.get(gap).map_or(rows[rows.len() - 1].1, |r| r.0);
+            let y = rows.get(gap).map_or(rows[rows.len() - 1].bottom, |r| r.top);
             ui.painter().with_clip_rect(sight.expand(2.0)).hline(sight.x_range(), y, Stroke::new(3.0, ACCENT));
             if released && to != from {
                 out.push(Action::MoveLayer { row: from, to });
@@ -369,8 +457,12 @@ impl Layers {
             area.y_range(),
         );
         painter.rect_filled(here, 0.0, Color32::from_white_alpha(14));
-        for (_, bottom) in &layout.rows {
-            painter.hline(painter.clip_rect().x_range(), *bottom, Stroke::new(1.0, theme::LINE.gamma_multiply(0.6)));
+        for row in &layout.rows {
+            let lanes = Rect::from_x_y_ranges(painter.clip_rect().x_range(), row.clips..=row.bottom);
+            painter.rect_filled(lanes, 0.0, Color32::from_black_alpha(50));
+            for y in (0..row.lanes.len()).map(|i| row.lane(i).0).chain([row.bottom]) {
+                painter.hline(painter.clip_rect().x_range(), y, Stroke::new(1.0, theme::LINE.gamma_multiply(0.6)));
+            }
         }
         for clip in project.front_first() {
             let rect = layout.clip_rect(clip);
@@ -384,8 +476,9 @@ impl Layers {
             }
             paint_frame(&painter, rect, clip, engine);
         }
+        paint_keys(&painter, &layout, engine);
         painter.vline(here.left(), area.y_range(), Stroke::new(1.5, Color32::WHITE));
-        let all = layout.rows.last().map_or(0.0, |r| r.1) - layout.rows.first().map_or(0.0, |r| r.0) + SPACE;
+        let all = layout.rows.last().map_or(0.0, |r| r.bottom) - layout.rows.first().map_or(0.0, |r| r.top) + SPACE;
         if all > area.height() {
             // How much there is, and where in it one is.
             let part = area.height() / all;
@@ -394,16 +487,31 @@ impl Layers {
             painter.rect_filled(bar, 2.0, Color32::from_white_alpha(70));
         }
 
-        self.drag(ui, &r, &layout, &painter, out);
+        self.drag(ui, &r, &layout, &painter, engine, out);
         if r.clicked()
             && let Some(p) = r.interact_pointer_pos()
         {
+            let keys = layout.keys_at(p);
             out.push(match layout.at(p) {
+                _ if !keys.is_empty() => {
+                    let keys = if ui.input(|i| i.modifiers.shift) { toggled(&engine.keyed, keys) } else { keys };
+                    Action::SelectKeyframes { keys }
+                }
                 Some((clip, _)) => Action::Select { item: Selected::Overlay(clip.id) },
                 None => Action::Goto { pos: layout.slot(p.x).max(0) as usize },
             });
         }
-        if let Some((clip, part)) = r.hover_pos().and_then(|p| layout.at(p))
+        let on_keys = r.hover_pos().map(|p| layout.keys_at(p)).unwrap_or_default();
+        if !on_keys.is_empty() && self.drag.is_none() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            let tip = on_keys.iter().filter_map(|k| {
+                let o = project.overlay(k.layer)?;
+                let how = motion::how(o, *k).map_or("Custom", |how| how.name());
+                Some(format!("{}  {}  ({how})", k.property.name(), motion::text(engine, o, k.property, o.key_at(*k)?.value)))
+            });
+            let tip = format!("Frame {}\n{}\n\nDrag to move. Shift-click to select several.", on_keys[0].frame + 1, tip.collect::<Vec<_>>().join("\n"));
+            r.clone().on_hover_text_at_pointer(tip);
+        } else if let Some((clip, part)) = r.hover_pos().and_then(|p| layout.at(p))
             && self.drag.is_none()
         {
             ui.ctx().set_cursor_icon(match part {
@@ -421,26 +529,59 @@ impl Layers {
         self.menu(&r, &layout, engine, out);
     }
 
-    fn drag(&mut self, ui: &Ui, r: &Response, layout: &Layout, painter: &Painter, out: &mut Actions) {
+    fn drag(&mut self, ui: &Ui, r: &Response, layout: &Layout, painter: &Painter, engine: &Engine, out: &mut Actions) {
         if r.drag_started_by(PointerButton::Primary)
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
-            && let Some((clip, part)) = layout.at(p)
         {
-            out.push(Action::Select { item: Selected::Overlay(clip.id) });
-            if !clip.locked {
+            let keys = layout.keys_at(p);
+            if let Some(first) = keys.first() {
+                // One of the selected ones takes all of them along.
+                let known = keys.iter().all(|k| engine.keyed.contains(k));
+                let keys = match () {
+                    _ if known => engine.keyed.clone(),
+                    _ if ui.input(|i| i.modifiers.shift) => toggled(&engine.keyed, keys.iter().copied().filter(|k| !engine.keyed.contains(k))),
+                    _ => keys.clone(),
+                };
+                self.drag = Some(Drag::Keys { moving: Moving::new(layout.project, &keys), from: first.frame, by: 0 });
+                out.push(Action::SelectKeyframes { keys });
+            } else if let Some((clip, part)) = layout.at(p) {
+                out.push(Action::Select { item: Selected::Overlay(clip.id) });
+                if clip.locked {
+                    return;
+                }
                 self.drag = Some(match part {
                     Part::Middle => Drag::Move { id: clip.id, grip: layout.time(p.x) - clip.start },
                     part => Drag::Trim { id: clip.id, end: part == Part::End },
                 });
+            } else if !layout.keys.is_empty() {
+                self.drag = Some(Drag::Marquee { from: p - pos2(layout.left, layout.rows[0].top) });
             }
         }
-        let Some(drag) = self.drag else { return };
+        let Some(drag) = &mut self.drag else { return };
         let project = layout.project;
         // Escape ends a drag too, but without letting go of the button.
         let dropped = r.drag_stopped() && ui.input(|i| i.pointer.primary_released());
         if let Some(p) = r.interact_pointer_pos().or(ui.input(|i| i.pointer.latest_pos())) {
             match drag {
-                Drag::Move { id, grip } => {
+                Drag::Keys { moving, from, by } => {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                    let now = layout.time(p.x) - *from;
+                    if now != *by {
+                        *by = now;
+                        let (layers, keys) = moving.to(now, &|_, v| v);
+                        out.push(Action::PutKeyframes { layers, select: Some(keys) });
+                    }
+                }
+                Drag::Marquee { from } => {
+                    let around = Rect::from_two_pos(pos2(layout.left, layout.rows[0].top) + *from, p);
+                    painter.rect(around, 0.0, ACCENT.gamma_multiply(0.12), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                    if dropped {
+                        let keys = layout.keys.iter().filter(|(_, at, _)| around.contains(*at)).map(|k| k.0);
+                        let before = if ui.input(|i| i.modifiers.shift) { engine.keyed.clone() } else { Vec::new() };
+                        out.push(Action::SelectKeyframes { keys: before.into_iter().chain(keys).collect() });
+                    }
+                }
+                &mut Drag::Move { id, grip } => {
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                     let (start, row) = (layout.time(p.x) - grip, layout.row(p.y));
                     // Nearly at the start is meant to be at the start.
@@ -450,8 +591,8 @@ impl Layers {
                         let mut ghost = layout.rect(place.start, length.map(|l| place.start + l), place.row);
                         if place.new_row {
                             // Between two rows.
-                            let below = layout.rows.last().map_or(0.0, |r| r.1);
-                            let y = layout.rows.get(place.row).map_or(below, |r| r.0);
+                            let below = layout.rows.last().map_or(0.0, |r| r.bottom);
+                            let y = layout.rows.get(place.row).map_or(below, |r| r.top);
                             ghost = Rect::from_x_y_ranges(ghost.x_range(), y - 4.0..=y + 4.0);
                         }
                         paint_ghost(painter, ghost, place.start);
@@ -460,7 +601,7 @@ impl Layers {
                         }
                     }
                 }
-                Drag::Trim { id, end } => {
+                &mut Drag::Trim { id, end } => {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                     // The gap between slots nearest the pointer.
                     let gap = ((p.x - layout.left) / layout.cell).round() as i64;
@@ -485,16 +626,29 @@ impl Layers {
 
     fn menu(&mut self, r: &Response, layout: &Layout, engine: &Engine, out: &mut Actions) {
         if r.secondary_clicked() {
+            let keys = r.interact_pointer_pos().map(|p| layout.keys_at(p)).unwrap_or_default();
+            self.on_keys = !keys.is_empty();
+            if keys.iter().any(|k| !engine.keyed.contains(k)) {
+                out.push(Action::SelectKeyframes { keys });
+            }
             self.menu = r.interact_pointer_pos().map(|p| {
                 let pos = (layout.slot(p.x).max(0) as usize).min(layout.project.last_pos());
                 (layout.at(p).map(|(clip, _)| clip.id), layout.time(p.x).max(0) as usize, pos)
             });
-            if let Some((Some(id), ..)) = self.menu {
+            if let Some((Some(id), ..)) = self.menu.filter(|_| !self.on_keys) {
                 out.push(Action::Select { item: Selected::Overlay(id) });
             }
         }
         let project = &engine.project;
         let Some((clip, at, pos)) = self.menu else { return };
+        if self.on_keys {
+            r.context_menu(|ui| {
+                ui.set_min_width(190.0);
+                motion::key_entries(ui, engine, out);
+                dock::panel_entry(ui, engine, Pane::Timeline, out);
+            });
+            return;
+        }
         let add = format!("Add layer at frame {}", project.time_of(project.slot(pos)) + 1);
         let Some(clip) = clip else {
             r.context_menu(|ui| {
@@ -534,6 +688,10 @@ impl Layers {
                 out.push(Action::MoveOverlay { id, start: playhead as i64, row: None });
             }
             arrange(ui, engine, clip.row, out);
+            if !clip.is_sound() {
+                ui.separator();
+                ui.add_enabled_ui(!clip.locked, |ui| ui.menu_button("Parent", |ui| parents(ui, engine, clip, out)));
+            }
             ui.separator();
             let hide = match (clip.is_sound(), clip.visible) {
                 (true, true) => "Mute",
@@ -575,6 +733,82 @@ pub fn add_entries(ui: &mut Ui, engine: &Engine, at: Option<usize>, out: &mut Ac
     let tip = "Records during playback, from the playhead or from the start, after a count of three";
     if ui.add_enabled(engine.recording().is_none(), voice).on_hover_text(tip).accessible_name("Record voice-over").clicked() {
         add(Action::StartRecording);
+    }
+}
+
+/// What it can follow, to choose from.
+pub fn parents(ui: &mut Ui, engine: &Engine, clip: &Overlay, out: &mut Actions) {
+    let mut entry = |ui: &mut Ui, name: String, parent: Option<u64>| {
+        if ui.add(Button::selectable(clip.parent == parent, name)).clicked() {
+            out.push(Action::SetParent { id: clip.id, parent });
+            ui.close();
+        }
+    };
+    entry(ui, "None".into(), None);
+    let project = &engine.project;
+    for o in project.front_first().into_iter().filter(|o| project.cannot_follow(clip.id, o.id).is_none()) {
+        entry(ui, super::in_order(&o.name), Some(o.id));
+    }
+}
+
+/// The heads of the animated properties under one: name, value, and whether there is a keyframe here.
+fn lane_heads(ui: &mut Ui, area: Rect, sight: Rect, engine: &Engine, row: usize, place: &Row, out: &mut Actions) {
+    for (i, property) in place.lanes.iter().copied().enumerate() {
+        let (top, bottom) = place.lane(i);
+        let rect = Rect::from_x_y_ranges(area.x_range(), top..=bottom);
+        // The clip in front may be one that does not move this.
+        let clips = || engine.project.overlays.iter().filter(move |o| o.row == row && !o.keyframes[property].is_empty());
+        let shown = front(engine, row).filter(|o| !o.keyframes[property].is_empty()).or_else(|| clips().next());
+        let Some(clip) = shown.filter(|_| rect.intersects(sight)) else { continue };
+        let mut ui = ui.new_child(UiBuilder::new().id_salt(("lane", clip.id, property)).max_rect(rect));
+        ui.set_clip_rect(sight);
+        let button = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(24.0, 24.0));
+        let all: Vec<KeyRef> = clips().flat_map(|o| o.keyframes[property].iter().map(move |k| KeyRef { layer: o.id, property, frame: o.start + k.at })).collect();
+        let chosen = all.iter().all(|k| engine.keyed.contains(k));
+        let r = ui.interact(rect.with_max_x(button.left()), ui.scope_id().with("name"), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, format!("{} keyframes of {}", property.name(), clip.name)));
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect.shrink2(vec2(0.0, 0.5)), 0.0, if chosen { theme::CHOSEN } else if r.hovered() { theme::RAISED } else { theme::SUNKEN });
+        painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::LINE));
+        let left = rect.left() + if area.width() > 100.0 { 46.0 } else { 8.0 };
+        let name = painter.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, property.name(), FontId::proportional(12.0), TEXT);
+        let value = motion::text(engine, clip, property, clip.value(property, engine.time() as f64));
+        let value = painter.layout_no_wrap(value, FontId::proportional(12.0), WEAK);
+        let at = pos2(button.left() - 4.0 - value.size().x, rect.center().y - value.size().y / 2.0);
+        if at.x > name.right() + 6.0 {
+            painter.galley(at, value, WEAK);
+        }
+        if r.on_hover_text("Selects all keyframes of this property").clicked() {
+            out.push(Action::SelectKeyframes { keys: all });
+        }
+        if area.width() > 100.0 {
+            key_button(&mut ui, button, engine, clip, property, out);
+        }
+    }
+}
+
+fn paint_keys(painter: &Painter, layout: &Layout, engine: &Engine) {
+    let sight = painter.clip_rect().expand(10.0);
+    let row_of = |id: u64| engine.project.overlay(id).and_then(|o| layout.rows.get(o.row));
+    // Between those that differ, a line: there it moves.
+    for o in &engine.project.overlays {
+        let Some(row) = row_of(o.id) else { continue };
+        for (i, property) in row.lanes.iter().enumerate() {
+            let y = (row.lane(i).0 + row.lane(i).1) / 2.0;
+            for pair in o.keyframes[*property].windows(2).filter(|p| p[0].value != p[1].value) {
+                let [a, b] = [pair[0].at, pair[1].at].map(|at| layout.frame_x((o.start + at).max(0)));
+                painter.hline(a..=b, y, Stroke::new(1.0, WEAK.gamma_multiply(0.6)));
+            }
+        }
+    }
+    for (key, at, inside) in layout.keys.iter().filter(|k| sight.contains(k.1)) {
+        let Some(o) = engine.project.overlay(key.layer) else { continue };
+        let mut painter = painter.clone();
+        painter.multiply_opacity(if *inside && o.visible { 1.0 } else { 0.45 });
+        let open = row_of(o.id).is_some_and(|r| !r.lanes.is_empty());
+        // In a summary there may be different ones in one place.
+        let how = if open { motion::how(o, *key) } else { Some(stopenmotion_core::Interpolation::Linear) };
+        paint_key(&painter, *at, how, engine.keyed.contains(key), if open { motion::SIZE } else { 4.0 });
     }
 }
 

@@ -1,6 +1,7 @@
 //! Clips on the layers of the timeline: videos, pictures and motion paths to animate along with, which
 //! are laid over the picture and never part of the film, and the sounds, which can be.
 
+use crate::animate::{HOME, Keyframes};
 use crate::MotionPath;
 use crate::guide::MAX_TICKS;
 use crate::pt::{Pt, pt};
@@ -58,12 +59,23 @@ pub struct Overlay {
     pub opacity: f32,
     /// Of a sound, 0..=1.
     pub volume: f32,
-    /// Center [x, y] in units of the frame's height, from its top left: in 16:9 the middle is [0.889, 0.5].
+    /// Position [x, y] in units of the frame's height, from its top left: in 16:9 the middle is [0.889, 0.5].
+    /// With a parent, [0.889, 0.5] is the middle of the parent. Where there are keyframes, those count instead of
+    /// this; the same goes for scale, rotation and opacity.
     pub center: Pt,
     /// [x, y]. 1 = fits the frame.
     pub scale: Pt,
     /// Clockwise, in degrees.
     pub rotation: f32,
+    /// The point that is at its position, and that it turns and scales around, from its middle: [x, y] in units
+    /// of the frame's height, at scale 1.
+    #[serde(skip_serializing_if = "is_middle")]
+    pub anchor: Pt,
+    /// Id of the layer it follows. Its position, scale and rotation are then relative to that one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    #[serde(skip_serializing_if = "Keyframes::is_empty")]
+    pub keyframes: Keyframes,
     /// Project frame (from 0) that shows its first frame. May be negative.
     pub start: i64,
     pub timing: Timing,
@@ -101,9 +113,12 @@ impl Default for Overlay {
             locked: false,
             opacity: 0.5,
             volume: 1.0,
-            center: pt(8.0 / 9.0, 0.5),
+            center: HOME,
             scale: pt(1.0, 1.0),
             rotation: 0.0,
+            anchor: Pt::default(),
+            parent: None,
+            keyframes: Keyframes::default(),
             start: 0,
             timing: Timing::RealTime { speed: 1.0 },
             looped: false,
@@ -115,6 +130,10 @@ impl Default for Overlay {
             row: 0,
         }
     }
+}
+
+fn is_middle(p: &Pt) -> bool {
+    *p == Pt::default()
 }
 
 /// A length in frames, rounded up but not for a rounding error.
@@ -268,6 +287,7 @@ impl Overlay {
             let start = start.unwrap_or(self.start).clamp(last - MAX_TICKS as i64, last - 2);
             let end = end.unwrap_or(last);
             self.fit_pass(end - start, project_fps);
+            self.keyframes.shift(self.start - start);
             self.start = start;
             return;
         }
@@ -300,6 +320,8 @@ impl Overlay {
         let by = moved as f64 * self.step(project_fps);
         let (from, to) = self.used();
         let mut clip = Overlay { start, source_in: from, source_out: to, ..self.clone() };
+        // They stay at the same frames of the film.
+        clip.keyframes.shift(-moved);
         if self.looped {
             clip.loop_from = (self.loop_from + by).rem_euclid(to - from);
             clip.length = self.length.map(|l| l - moved);
@@ -319,19 +341,16 @@ impl Overlay {
         if own > aspect { pt(aspect, aspect / own) } else { pt(own, 1.0) }
     }
 
-    /// Corners clockwise from top left, in canvas units.
+    /// Its corners as it is drawn, clockwise from top left. `Project::matrix_of` takes them to where they are.
     pub fn corners(&self, aspect: f32) -> [Pt; 4] {
-        let size = self.fitted(aspect);
-        let half = pt(size.x * self.scale.x / 2.0, size.y * self.scale.y / 2.0);
-        [pt(-half.x, -half.y), pt(half.x, -half.y), half, pt(-half.x, half.y)]
-            .map(|c| self.center + c.rotated(self.rotation.to_radians()))
+        let half = self.fitted(aspect) * 0.5;
+        [pt(-half.x, -half.y), pt(half.x, -half.y), half, pt(-half.x, half.y)].map(|c| HOME + c)
     }
 
+    /// Whether a point of it, as it is drawn, is on the picture.
     pub fn contains(&self, p: Pt, aspect: f32) -> bool {
-        let size = self.fitted(aspect);
-        let local = (p - self.center).rotated(-self.rotation.to_radians());
-        local.x.abs() <= (size.x * self.scale.x / 2.0).abs()
-            && local.y.abs() <= (size.y * self.scale.y / 2.0).abs()
+        let (size, local) = (self.fitted(aspect), p - HOME);
+        local.x.abs() <= size.x / 2.0 && local.y.abs() <= size.y / 2.0
     }
 
     /// New scale when a corner grabbed at `from` is dragged to `to`.
@@ -516,7 +535,8 @@ mod tests {
     #[test]
     fn hit_test_follows_rotation() {
         let o = Overlay { center: pt(0.8, 0.5), scale: pt(0.5, 0.1), rotation: 90.0, ..clip(24.0, 1) };
-        assert!(o.contains(pt(0.8, 0.8), 16.0 / 9.0));
-        assert!(!o.contains(pt(1.1, 0.5), 16.0 / 9.0));
+        let on = |p| o.contains(o.matrix(0.0).inverse().apply(p), 16.0 / 9.0);
+        assert!(on(pt(0.8, 0.8)));
+        assert!(!on(pt(1.1, 0.5)));
     }
 }

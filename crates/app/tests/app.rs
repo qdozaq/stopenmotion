@@ -2709,7 +2709,7 @@ fn a_right_click_anywhere_in_a_panel_has_its_options() {
     assert!(shows("Layer panel") && shows("Shot panel"));
     // It is about the panel that was clicked.
     app.input(json!([{ "click": "Shot panel" }, { "right_click": "Aspect ratio" }, { "click": "Close panel" }]));
-    assert_eq!(app.state()["settings"]["panels"]["hidden"], json!(["shot"]));
+    assert_eq!(app.state()["settings"]["panels"]["hidden"], json!(["graph", "shot"]));
     // Where the timeline has a menu of its own, they are in that. Beside it they are as elsewhere.
     for place in ["Scrubber", "Frames", "Layer clips", "Layer Test clip"] {
         let at = middle(rect_of(&app, place));
@@ -2720,4 +2720,222 @@ fn a_right_click_anywhere_in_a_panel_has_its_options() {
     }
     app.input(json!([{ "right_click": "Frame rate" }, { "click": "Collapse panel" }]));
     assert!(!shows("Scrubber"));
+}
+
+/// A layer, scaled down, with a keyframe for its rotation on frames 2 and 10.
+fn animated(app: &App) -> u64 {
+    let state = app.post("/simulate", json!({ "frames": 16, "pos": 2, "overlay_frames": 48, "project": { "fps": 12 }, "ui": { "timeline_zoom": 40.0 } }));
+    let id = state["project"]["overlays"][0]["id"].as_u64().unwrap();
+    app.act(json!([{ "type": "put_overlay", "overlay": { "id": id, "scale": [0.4, 0.4] } }, { "type": "select", "item": { "overlay": id } }]));
+    app.input(json!({ "click": "Animate rotation" }));
+    app.act(json!({ "type": "goto_frame", "frame": 10 }));
+    app.act(json!({ "type": "set_keyframe", "id": id, "property": "rotation", "value": 80 }));
+    app.act(json!({ "type": "select", "item": { "overlay": id } }));
+    id
+}
+
+fn keyframes(state: &Value, property: &str) -> Vec<(i64, f64)> {
+    let keys = state["project"]["overlays"][0]["keyframes"][property].as_array().cloned().unwrap_or_default();
+    let number = |v: &Value| (v.as_f64().or(v[0].as_f64()).unwrap() * 100.0).round() / 100.0;
+    keys.iter().map(|k| (k["at"].as_i64().unwrap(), number(&k["value"]))).collect()
+}
+
+#[test]
+fn a_change_to_what_moves_is_a_keyframe() {
+    let app = App::start();
+    let id = animated(&app);
+    let ui = || app.get("/ui").to_string();
+    assert_eq!(keyframes(&app.state(), "rotation"), [(2, 0.0), (10, 80.0)]);
+    // On the way it is between them, in the panel too, and still has a keyframe only where one was made.
+    app.act(json!({ "type": "goto_frame", "frame": 6 }));
+    assert!(ui().contains("40.0°") && ui().contains("Add rotation keyframe"));
+    // What does not move is changed for good.
+    let grab = app.canvas()(0.889, 0.5);
+    let state = app.input(json!({ "drag": [grab, [grab[0] + 60.0, grab[1]]] }));
+    assert!(keyframes(&state, "position").is_empty() && state["project"]["overlays"][0]["center"][0].as_f64().unwrap() > 0.95);
+    // One in between changes nothing, until it is given a value.
+    let state = app.input(json!({ "click": "Add rotation keyframe" }));
+    assert_eq!(keyframes(&state, "rotation"), [(2, 0.0), (6, 40.0), (10, 80.0)]);
+    let state = app.input(json!({ "click": "Remove rotation keyframe" }));
+    assert_eq!(keyframes(&state, "rotation"), [(2, 0.0), (10, 80.0)]);
+    // A key animates where it is, and moving it elsewhere makes the next one. Undo takes back the whole drag.
+    let state = app.input(json!({ "click": "Animate position" }));
+    assert_eq!(keyframes(&state, "position").len(), 1);
+    app.act(json!({ "type": "goto_frame", "frame": 12 }));
+    let at = [grab[0] + 60.0, grab[1]];
+    let state = app.input(json!({ "drag": [at, [at[0] - 100.0, at[1] + 40.0]] }));
+    assert_eq!(keyframes(&state, "position").iter().map(|k| k.0).collect::<Vec<_>>(), [6, 12]);
+    let state = app.input(json!({ "key": "Z", "modifiers": ["command"] }));
+    assert_eq!(keyframes(&state, "position").len(), 1);
+    // By number for what moves is refused with the right way.
+    assert!(app.fail(json!({ "type": "put_overlay", "overlay": { "id": id, "rotation": 5 } })).contains("set_keyframe"));
+    // It stays as it is without them.
+    app.act(json!({ "type": "goto_frame", "frame": 6 }));
+    let state = app.act(json!({ "type": "clear_keyframes", "id": id }));
+    let layer = &state["project"]["overlays"][0];
+    assert!(layer.get("keyframes").is_none() && (layer["rotation"].as_f64().unwrap() - 40.0).abs() < 0.01);
+}
+
+#[test]
+fn keyframes_are_moved_and_shaped_in_the_timeline_and_the_panel() {
+    let app = App::start();
+    let id = animated(&app);
+    let shows = |label: &str| app.get("/ui").to_string().contains(&format!("\"{label}\""));
+    // The layer has opened, with a line for the property.
+    let name = rect_of(&app, "Rotation keyframes of Test clip");
+    let y = (name[1] + name[3]) / 2.0;
+    let x = |frame: i64| app.clips()(frame as f64 + 0.47, 0)[0];
+    let clip = middle(rect_of(&app, "Layer Test clip"))[1];
+    assert!(y > clip + 15.0);
+    // Selected, it is in the panel, and Delete is about it.
+    let state = app.input(json!({ "click": [x(10), y] }));
+    assert_eq!(state["selected_keyframes"], json!([{ "layer": id, "property": "rotation", "frame": 10 }]));
+    assert!(shows("Rotation keyframe") && shows("Delete keyframe"));
+    // Dragged past nothing and onto another frame.
+    let state = app.input(json!({ "drag": [[x(10), y], [x(13), y]] }));
+    assert_eq!((keyframes(&state, "rotation"), &state["selected_keyframes"][0]["frame"]), (vec![(2, 0.0), (13, 80.0)], &json!(13)));
+    // Around both, and both at once.
+    let state = app.input(json!({ "drag": [[x(0), y + 9.0], [x(15), y - 9.0]] }));
+    assert_eq!(state["selected_keyframes"].as_array().unwrap().len(), 2);
+    app.input(json!({ "key": "F9" }));
+    let state = app.input(json!({ "drag": [[x(2), y], [x(4), y]] }));
+    assert_eq!(keyframes(&state, "rotation"), [(4, 0.0), (15, 80.0)]);
+    let easing = &state["project"]["overlays"][0]["keyframes"]["rotation"][0]["easing"]["custom"];
+    let near = |v: &Value, to: f64| (v.as_f64().unwrap() - to).abs() < 0.01;
+    assert!(near(&easing[1], 0.0) && near(&easing[3], 1.0), "{easing}");
+    // One of them out with Shift. Then the panel is about the other.
+    app.input(json!([{ "click": [x(4), y], "modifiers": ["shift"] }]));
+    assert_eq!(app.state()["selected_keyframes"][0]["frame"], 15);
+    app.input(json!([{ "click": "Linear" }]));
+    // A menu there, and Delete. With one left it stands still.
+    app.input(json!([{ "right_click": [x(15), y] }, { "click": "Delete keyframe" }]));
+    assert_eq!(keyframes(&app.state(), "rotation"), [(4, 0.0)]);
+    let state = app.input(json!([{ "click": [x(4), y] }, { "key": "Delete" }]));
+    assert!(state["project"]["overlays"][0].get("keyframes").is_none());
+    assert!(!shows("Rotation keyframes of Test clip"));
+}
+
+#[test]
+fn a_closed_layer_shows_a_summary_of_its_keyframes() {
+    let app = App::start();
+    let id = animated(&app);
+    app.act(json!([{ "type": "set_keyframe", "id": id, "property": "scale", "frame": 10, "value": 0.5 }, { "type": "select", "item": { "overlay": id } }]));
+    app.input(json!({ "click": "Hide keyframes of Test clip" }));
+    let bottom = rect_of(&app, "Layer Test clip")[3] - 8.0;
+    // Both that are on that frame, and the clip beside them can still be moved.
+    let at = [app.clips()(10.47, 0)[0], bottom];
+    let state = app.input(json!({ "click": at }));
+    assert_eq!(state["selected_keyframes"].as_array().unwrap().len(), 2);
+    let from = app.clips()(4.0, 0);
+    let state = app.input(json!({ "drag": [from, [from[0] + 120.0, from[1]]] }));
+    // Its keyframes go along.
+    assert_eq!((&state["project"]["overlays"][0]["start"], keyframes(&state, "rotation")), (&json!(3), vec![(2, 0.0), (10, 80.0)]));
+    // From one to the next: they are on frames 5 and 13 now.
+    app.act(json!({ "type": "goto_frame", "frame": 0 }));
+    app.input(json!({ "click": "Layer Test clip" }));
+    let mut seen = Vec::new();
+    for key in ["ArrowRight", "ArrowRight", "ArrowLeft"] {
+        seen.push(app.input(json!({ "key": key, "modifiers": ["alt"] }))["playhead"]["pos"].clone());
+    }
+    assert_eq!(seen, [5, 13, 5]);
+}
+
+#[test]
+fn the_graph_changes_values_and_curves() {
+    let app = App::start();
+    let id = animated(&app);
+    let state = app.input(json!({ "key": "G" }));
+    assert_eq!(state["settings"]["panels"]["hidden"], json!([]));
+    let last = middle(rect_of(&app, "Rotation keyframe at frame 11"));
+    let first = middle(rect_of(&app, "Rotation keyframe at frame 3"));
+    // Up by a quarter of the way between the two, with Shift not in time.
+    let up = (first[1] - last[1]) / 4.0;
+    let state = app.input(json!({ "drag": { "from": first, "to": [first[0] + 9.0, first[1] - up], "modifiers": ["shift"] } }));
+    let keys = keyframes(&state, "rotation");
+    assert!(keys[0].0 == 2 && (keys[0].1 - 20.0).abs() < 1.5 && keys[1] == (10, 80.0), "{keys:?}");
+    // The handle of the selected one. It may go beyond.
+    let handle = middle(rect_of(&app, "Handle out of frame 3"));
+    let state = app.input(json!({ "drag": [handle, [handle[0] + 10.0, handle[1] + 90.0]] }));
+    let curve = &state["project"]["overlays"][0]["keyframes"]["rotation"][0]["easing"]["custom"];
+    assert!(curve[0].as_f64().unwrap() > 0.35 && curve[1].as_f64().unwrap() < 0.0, "{curve}");
+    // A double-click on the curve adds one that fits. In the middle of the ruler one can scrub.
+    let last = middle(rect_of(&app, "Rotation keyframe at frame 11"));
+    let state = app.input(json!({ "click": [last[0], last[1] + 60.0] }));
+    // Or the next two are taken for more of the same.
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert_eq!(state["selected_keyframes"], json!([]));
+    app.act(json!({ "type": "interpolate_keyframes", "keys": [{ "layer": id, "property": "rotation", "frame": 2 }], "how": "linear" }));
+    let (a, b) = (middle(rect_of(&app, "Rotation keyframe at frame 3")), middle(rect_of(&app, "Rotation keyframe at frame 11")));
+    let state = app.input(json!({ "double_click": [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0] }));
+    assert_eq!(keyframes(&state, "rotation").len(), 3);
+    assert_eq!(state["selected_keyframes"][0]["frame"], 6);
+    // Another one of its properties, and the key closes it.
+    app.act(json!([{ "type": "set_keyframe", "id": id, "property": "scale", "frame": 1, "value": [0.4, 0.4] }, { "type": "set_keyframe", "id": id, "property": "scale", "frame": 9, "value": [0.4, 0.8] }]));
+    app.input(json!({ "click": "Graph of scale" }));
+    rect_of(&app, "Scale keyframe y at frame 10");
+    assert_eq!(app.input(json!({ "key": "G" }))["settings"]["panels"]["hidden"], json!(["graph"]));
+}
+
+#[test]
+fn a_child_follows_its_parent() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 12, "pos": 0, "overlay_frames": 48, "overlay_clips": 2, "project": { "fps": 12 } }));
+    let id = |i: usize| state["project"]["overlays"][i]["id"].as_u64().unwrap();
+    let (parent, child) = (id(0), id(1));
+    app.act(json!([
+        { "type": "put_overlay", "overlay": { "id": parent, "scale": [0.5, 0.5], "center": [0.5, 0.3] } },
+        { "type": "put_overlay", "overlay": { "id": child, "scale": [0.2, 0.2], "center": [1.2, 0.7] } },
+        { "type": "select", "item": { "overlay": child } }
+    ]));
+    app.input(json!([{ "click": "Parent" }, { "click": "Test clip 1" }]));
+    let layer = |i: usize| app.state()["project"]["overlays"][i].clone();
+    assert_eq!(layer(1)["parent"], parent);
+    // Relative to a parent at half its size.
+    assert!((layer(1)["scale"][0].as_f64().unwrap() - 0.4).abs() < 1e-3);
+    // The parent moves by 0.4 and the child with it: it is found where it went, and dragged as far as the pointer goes.
+    app.act(json!([{ "type": "put_overlay", "overlay": { "id": parent, "center": [0.9, 0.3] } }, { "type": "select", "item": "none" }]));
+    let at = app.canvas()(1.6, 0.7);
+    assert_eq!(app.input(json!({ "click": at }))["selected"], json!({ "overlay": child }));
+    let old = layer(1)["center"][1].as_f64().unwrap();
+    let to = app.canvas()(1.6, 0.6);
+    app.input(json!({ "drag": [at, to] }));
+    assert!((layer(1)["center"][1].as_f64().unwrap() - (old - 0.2)).abs() < 0.01, "{} {old}", layer(1)["center"]);
+    // No circles, and it says why.
+    assert!(app.fail(json!({ "type": "set_parent", "id": parent, "parent": child })).contains("already follows"));
+    assert!(app.fail(json!({ "type": "put_overlay", "overlay": { "id": child, "parent": null } })).contains("set_parent"));
+    // Without its parent it stays where it is, also after a restart.
+    app.act(json!({ "type": "delete_overlay", "id": parent }));
+    let free = layer(0);
+    assert!(free.get("parent").is_none() && (free["center"][0].as_f64().unwrap() - 1.6).abs() < 0.01 && (free["scale"][0].as_f64().unwrap() - 0.2).abs() < 1e-3, "{free}");
+    let state = app.input(json!({ "key": "Z", "modifiers": ["command"] }));
+    assert_eq!(state["project"]["overlays"][1]["parent"], parent);
+}
+
+#[test]
+fn the_way_of_a_layer_is_shaped_in_the_viewer() {
+    let app = App::start();
+    let id = animated(&app);
+    app.act(json!([
+        { "type": "clear_keyframes", "id": id }, { "type": "goto_frame", "frame": 5 },
+        { "type": "set_keyframe", "id": id, "property": "position", "frame": 0, "value": [0.3, 0.8] },
+        { "type": "set_keyframe", "id": id, "property": "position", "frame": 10, "value": [1.4, 0.8] },
+        { "type": "select", "item": { "overlay": id } }
+    ]));
+    let end = app.canvas()(1.4, 0.8);
+    let state = app.input(json!({ "drag": [end, app.canvas()(1.5, 0.5)] }));
+    assert_eq!((keyframes(&state, "position"), &state["selected_keyframes"][0]["frame"]), (vec![(0, 0.3), (10, 1.5)], &json!(10)));
+    // Alt-click makes a curve of it, as on a motion path.
+    let state = app.input(json!({ "click": app.canvas()(1.5, 0.5), "modifiers": ["alt"] }));
+    assert!(state["project"]["overlays"][0]["keyframes"]["position"][1]["h_in"].is_array());
+    // Something follows a motion path along it.
+    let state = app.act(json!({ "type": "put_overlay", "overlay": { "kind": "path", "start": 0, "path": { "anchors": [{ "p": [0.2, 0.2] }, { "p": [1.2, 0.2] }], "ticks": 11 } } }));
+    let path = state["selected"]["overlay"].as_u64().unwrap();
+    app.act(json!([{ "type": "clear_keyframes", "id": id }, { "type": "goto_frame", "frame": 0 }, { "type": "set_parent", "id": id, "parent": path }, { "type": "goto_frame", "frame": 10 }, { "type": "select", "item": "none" }]));
+    // It was at 0.7 or so when it began to follow, and has gone 1 to the right with it.
+    let state = app.state();
+    let layer = state["project"]["overlays"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap();
+    let x = layer["center"][0].as_f64().unwrap() + 1.0;
+    // Turned by 80 degrees, it is higher than wide.
+    let inside = app.canvas()((x - 0.15).min(1.75), layer["center"][1].as_f64().unwrap());
+    assert_eq!(app.input(json!({ "click": inside }))["selected"], json!({ "overlay": id }), "{layer}");
 }

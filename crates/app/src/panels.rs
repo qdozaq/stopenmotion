@@ -10,6 +10,8 @@ use std::collections::BTreeSet;
 pub enum Pane {
     Viewer,
     Timeline,
+    /// The graph editor, for the curves between keyframes.
+    Graph,
     Layer,
     Onion,
     Shot,
@@ -17,13 +19,17 @@ pub enum Pane {
     Angles,
 }
 
+/// Width of the graph editor beside the timeline.
+const GRAPH: f32 = 480.0;
+
 impl Pane {
-    pub const ALL: [Pane; 7] = [Pane::Viewer, Pane::Timeline, Pane::Layer, Pane::Onion, Pane::Shot, Pane::Markers, Pane::Angles];
+    pub const ALL: [Pane; 8] = [Pane::Viewer, Pane::Timeline, Pane::Graph, Pane::Layer, Pane::Onion, Pane::Shot, Pane::Markers, Pane::Angles];
 
     pub fn title(self) -> &'static str {
         match self {
             Pane::Viewer => "Viewer",
             Pane::Timeline => "Timeline",
+            Pane::Graph => "Graph editor",
             Pane::Layer => "Layer",
             Pane::Onion => "Onion skinning",
             Pane::Shot => "Shot",
@@ -34,7 +40,7 @@ impl Pane {
 
     /// Those that need all the room they get. They cannot be sections of a stack.
     pub fn fills(self) -> bool {
-        matches!(self, Pane::Viewer | Pane::Timeline)
+        matches!(self, Pane::Viewer | Pane::Timeline | Pane::Graph)
     }
 
     /// The least it can be used in, with its tab. All of them adapt to what they get.
@@ -42,6 +48,7 @@ impl Pane {
         match self {
             Pane::Viewer => [250.0, 200.0],
             Pane::Timeline => [300.0, 214.0],
+            Pane::Graph => [270.0, 150.0],
             Pane::Angles => [120.0, 90.0],
             _ => [200.0, 76.0],
         }
@@ -52,6 +59,7 @@ impl Pane {
         match self {
             Pane::Viewer => [800.0, 480.0],
             Pane::Timeline => [640.0, 300.0],
+            Pane::Graph => [GRAPH, 280.0],
             Pane::Angles => [176.0, 300.0],
             Pane::Layer => [294.0, 420.0],
             _ => [294.0, 240.0],
@@ -177,8 +185,10 @@ impl Default for Panels {
         let part = |size, node| Part { size, node };
         let side = group(&[Pane::Layer, Pane::Onion, Pane::Shot, Pane::Markers], true);
         let upper = vec![part(176.0, group(&[Pane::Angles], false)), part(800.0, group(&[Pane::Viewer], false)), part(294.0, side)];
-        let main = Node::Column(vec![part(480.0, Node::Row(upper)), part(300.0, group(&[Pane::Timeline], false))]);
-        Panels { main, windows: Vec::new(), hidden: BTreeSet::new() }
+        // The graph is there when it is wanted.
+        let lower = vec![part(640.0, group(&[Pane::Timeline], false)), part(GRAPH, group(&[Pane::Graph], false))];
+        let main = Node::Column(vec![part(480.0, Node::Row(upper)), part(300.0, Node::Row(lower))]);
+        Panels { main, windows: Vec::new(), hidden: BTreeSet::from([Pane::Graph]) }
     }
 }
 
@@ -387,7 +397,10 @@ pub fn split(parts: &[Part], down: bool, total: f32, shown: &BTreeSet<Pane>) -> 
         some.iter().zip(&collapsed).map(|(p, slim)| if *slim { (BAR, BAR) } else { (p.size, p.node.least(shown)[down as usize]) }).collect();
     let flexible = flexible(&some, &collapsed, shown);
     // With nothing open, the rest stays empty.
-    let sizes = if collapsed.iter().all(|c| *c) { vec![BAR; here.len()] } else { lengths(&wanted, flexible, total) };
+    let sizes = if here.len() == 1 {
+        // The others are closed, so there is no row to speak of.
+        vec![total]
+    } else if collapsed.iter().all(|c| *c) { vec![BAR; here.len()] } else { lengths(&wanted, flexible, total) };
     Split { here, collapsed, wanted, flexible, sizes }
 }
 
@@ -558,6 +571,11 @@ impl Panels {
             self.main = Panels::default().main;
         } else {
             for pane in Pane::ALL.into_iter().filter(|p| !seen.contains(p)) {
+                // From before there was one: where it is by default, and closed.
+                if pane == Pane::Graph && self.main.insert_beside(Pane::Timeline, Side::Right, group(&[pane], false), GRAPH) {
+                    self.hidden.insert(pane);
+                    continue;
+                }
                 let side = if pane == Pane::Timeline { Side::Bottom } else { Side::Right };
                 let size = pane.usual()[side.down() as usize];
                 self.main.wrap(side, group(&[pane], false), size, size);
@@ -608,17 +626,17 @@ mod tests {
     #[test]
     fn panels_go_where_they_are_put() {
         let mut p = Panels::default();
-        assert_eq!(draw(&p.main), "{[(Angles)|(Viewer)|(Layer+Onion+Shot+Markers)]/(Timeline)}");
+        assert_eq!(draw(&p.main), "{[(Angles)|(Viewer)|(Layer+Onion+Shot+Markers)]/[(Timeline)|(Graph)]}");
         // Within a stack, beside it, and into a group as a tab.
-        assert_eq!(moved(&mut p, Shot, Place::With { panel: Layer, before: Some(Layer) }), "{[(Angles)|(Viewer)|(Shot+Layer+Onion+Markers)]/(Timeline)}");
+        assert_eq!(moved(&mut p, Shot, Place::With { panel: Layer, before: Some(Layer) }), "{[(Angles)|(Viewer)|(Shot+Layer+Onion+Markers)]/[(Timeline)|(Graph)]}");
         let beside = |panel, side| Place::Beside { panel, side, size: Some(200.0) };
-        assert_eq!(moved(&mut p, Onion, beside(Viewer, Side::Left)), "{[(Angles)|(Onion)|(Viewer)|(Shot+Layer+Markers)]/(Timeline)}");
-        assert_eq!(moved(&mut p, Markers, beside(Onion, Side::Bottom)), "{[(Angles)|{(Onion)/(Markers)}|(Viewer)|(Shot+Layer)]/(Timeline)}");
-        assert_eq!(moved(&mut p, Angles, Place::With { panel: Markers, before: None }), "{[{(Onion)/(Markers Angles)}|(Viewer)|(Shot+Layer)]/(Timeline)}");
+        assert_eq!(moved(&mut p, Onion, beside(Viewer, Side::Left)), "{[(Angles)|(Onion)|(Viewer)|(Shot+Layer+Markers)]/[(Timeline)|(Graph)]}");
+        assert_eq!(moved(&mut p, Markers, beside(Onion, Side::Bottom)), "{[(Angles)|{(Onion)/(Markers)}|(Viewer)|(Shot+Layer)]/[(Timeline)|(Graph)]}");
+        assert_eq!(moved(&mut p, Angles, Place::With { panel: Markers, before: None }), "{[{(Onion)/(Markers Angles)}|(Viewer)|(Shot+Layer)]/[(Timeline)|(Graph)]}");
         // The inspector as high as the window.
-        assert_eq!(moved(&mut p, Layer, Place::Edge { side: Side::Right }), "[{[{(Onion)/(Markers Angles)}|(Viewer)|(Shot)]/(Timeline)}|(Layer)]");
+        assert_eq!(moved(&mut p, Layer, Place::Edge { side: Side::Right }), "[{[{(Onion)/(Markers Angles)}|(Viewer)|(Shot)]/[(Timeline)|(Graph)]}|(Layer)]");
         // One of a group beside the rest of it, and a group of one beside itself: nothing.
-        assert_eq!(moved(&mut p, Angles, beside(Angles, Side::Top)), "[{[{(Onion)/(Angles)/(Markers)}|(Viewer)|(Shot)]/(Timeline)}|(Layer)]");
+        assert_eq!(moved(&mut p, Angles, beside(Angles, Side::Top)), "[{[{(Onion)/(Angles)/(Markers)}|(Viewer)|(Shot)]/[(Timeline)|(Graph)]}|(Layer)]");
         let before = p.clone();
         moved(&mut p, Angles, beside(Angles, Side::Top));
         assert_eq!(p, before);
@@ -638,9 +656,9 @@ mod tests {
     fn a_group_moves_as_it_is() {
         let mut p = Panels::default();
         p.move_to(Shot, true, Place::Beside { panel: Viewer, side: Side::Left, size: None }).unwrap();
-        assert_eq!(draw(&p.main), "{[(Angles)|(Layer+Onion+Shot+Markers)|(Viewer)]/(Timeline)}");
+        assert_eq!(draw(&p.main), "{[(Angles)|(Layer+Onion+Shot+Markers)|(Viewer)]/[(Timeline)|(Graph)]}");
         p.move_to(Layer, true, Place::With { panel: Timeline, before: Some(Timeline) }).unwrap();
-        assert_eq!(draw(&p.main), "{[(Angles)|(Viewer)]/(Layer Onion Shot Markers Timeline)}");
+        assert_eq!(draw(&p.main), "{[(Angles)|(Viewer)]/[(Layer Onion Shot Markers Timeline)|(Graph)]}");
         p.move_to(Onion, true, Place::Window { at: None, size: None }).unwrap();
         assert_eq!((draw(&p.windows[0].node).as_str(), p.windows.len()), ("(Layer Onion Shot Markers Timeline)", 1));
         p.move_to(Onion, true, Place::Back).unwrap();
@@ -654,7 +672,7 @@ mod tests {
 
     #[test]
     fn what_is_put_beside_something_takes_its_room_from_the_right_one() {
-        let shown: BTreeSet<Pane> = Pane::ALL.into_iter().filter(|p| *p != Angles).collect();
+        let shown: BTreeSet<Pane> = Pane::ALL.into_iter().filter(|p| ![Angles, Graph].contains(p)).collect();
         let size = |p: &Panels, pane| p.main.size_of(pane, [1440.0, 860.0], &shown).unwrap();
         let mut p = Panels::default();
         let put = |p: &mut Panels, pane, panel, side, length| {
@@ -673,7 +691,7 @@ mod tests {
 
     #[test]
     fn what_is_collapsed_leaves_its_room_to_others() {
-        let shown: BTreeSet<Pane> = Pane::ALL.into_iter().filter(|p| *p != Angles).collect();
+        let shown: BTreeSet<Pane> = Pane::ALL.into_iter().filter(|p| ![Angles, Graph].contains(p)).collect();
         let size = |p: &Panels, pane| p.main.size_of(pane, [1440.0, 860.0], &shown).unwrap();
         let start = Panels::default();
         let mut p = start.clone();
@@ -727,7 +745,7 @@ mod tests {
         assert_eq!(p, Panels::default());
         // From a window to somewhere else than before.
         moved(&mut p, Markers, window());
-        assert_eq!(moved(&mut p, Markers, Place::With { panel: Timeline, before: Some(Timeline) }), "{[(Angles)|(Viewer)|(Layer+Onion+Shot)]/(Markers Timeline)}");
+        assert_eq!(moved(&mut p, Markers, Place::With { panel: Timeline, before: Some(Timeline) }), "{[(Angles)|(Viewer)|(Layer+Onion+Shot)]/[(Markers Timeline)|(Graph)]}");
         assert!(p.windows.is_empty());
     }
 
@@ -740,7 +758,7 @@ mod tests {
         p.sanitize();
         let mut all = p.main.panels();
         all.sort();
-        assert_eq!((all, p.windows.len(), p.hidden.len()), (Pane::ALL.to_vec(), 1, 0));
+        assert_eq!((all, p.windows.len(), p.hidden.len()), (Pane::ALL.to_vec(), 1, 1));
         assert!(!p.main.group_of(Viewer).unwrap().stacked);
         assert_eq!((p.windows[0].at, p.windows[0].size), (None, [140.0, 140.0]));
         let once = p.clone();

@@ -191,6 +191,13 @@ commands! {
         LayerForward "Bring layer forward" ["Cmd+CloseBracket"],
         LayerBackward "Send layer backward" ["Cmd+OpenBracket"],
     }
+    "Animation" {
+        AddKeyframe "Add keyframe" ["Y"],
+        EasyEase "Easy ease" ["F9"],
+        PreviousKeyframe "Previous keyframe" ["Alt+Left"],
+        NextKeyframe "Next keyframe" ["Alt+Right"],
+        Graph "Graph editor" ["G"],
+    }
     "View" {
         Onion "Onion skinning" ["S"],
         Grid "Grid" ["D"],
@@ -254,7 +261,7 @@ impl Command {
     /// Whether it goes on for as long as the key is held down.
     pub fn repeats(self) -> bool {
         use Command::*;
-        matches!(self, StepBack | StepForward | JumpBack | JumpForward | MoveEarlier | MoveLater | HoldLonger | HoldShorter | Undo | Redo)
+        matches!(self, PreviousKeyframe | NextKeyframe | StepBack | StepForward | JumpBack | JumpForward | MoveEarlier | MoveLater | HoldLonger | HoldShorter | Undo | Redo)
     }
     pub fn angle(self) -> Option<usize> {
         (self as usize).checked_sub(Command::Angle1 as usize).filter(|n| *n < 9)

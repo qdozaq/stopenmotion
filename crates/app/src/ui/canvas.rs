@@ -13,8 +13,9 @@ use eframe::egui::{
 };
 use std::time::Duration;
 use stopenmotion_camera::Status;
+use stopenmotion_core::animate::{HOME, Matrix};
 use stopenmotion_core::pt::pt;
-use stopenmotion_core::{Anchor, Kind, MotionPath, Overlay, Pt, Slot};
+use stopenmotion_core::{Anchor, KeyRef, Keyframe, Kind, LayerKeyframes, MotionPath, Overlay, Property, Pt, Slot, Value};
 
 /// How near the pointer must be to grab something, in points.
 const GRAB: f32 = 9.0;
@@ -41,17 +42,43 @@ enum Drag {
     Anchor { layer: Overlay, index: usize },
     Handle { layer: Overlay, index: usize, out: bool },
     Path { layer: Overlay, from: Pt },
-    Move { overlay: Overlay, from: Pt },
-    Scale { overlay: Overlay, from: Pt },
-    Rotate { overlay: Overlay, from: Pt },
+    Move { pose: Pose, from: Pt },
+    Scale { pose: Pose, from: Pt },
+    Rotate { pose: Pose, from: Pt },
+    /// A keyframe on the path of a layer's position.
+    Key { layer: Overlay, index: usize },
+    KeyHandle { layer: Overlay, index: usize, out: bool },
     /// Which part of the picture the film shows. With how it was, and the way there is to go.
     /// `frame` is the picture it is for, if the part moves during the film.
     Part { shape: [u32; 2], at: f32, frame: Option<usize>, from: Pt, room: Pt },
 }
 
+/// A layer, and how it is at the moment that is shown.
+#[derive(Clone)]
+struct Pose {
+    layer: Overlay,
+    now: Overlay,
+    time: i64,
+}
+
+impl Pose {
+    fn of(layer: &Overlay, time: i64) -> Pose {
+        Pose { layer: layer.clone(), now: layer.posed(time), time }
+    }
+    /// With a keyframe where that is needed.
+    fn changed(&self, change: impl FnOnce(&mut Overlay)) -> Action {
+        let (mut overlay, mut now) = (self.layer.clone(), self.now.clone());
+        change(&mut now);
+        overlay.take_pose(&self.now, &now, self.time);
+        Action::PutOverlay { overlay }
+    }
+}
+
 /// Between canvas units and the screen.
 #[derive(Clone, Copy)]
 struct View {
+    /// From what these are the units of to those of the picture: a layer, or what a layer follows.
+    of: Matrix,
     /// The picture.
     rect: Rect,
     /// All there is to draw on.
@@ -60,11 +87,23 @@ struct View {
 
 impl View {
     fn to_screen(self, p: Pt) -> Pos2 {
+        let p = self.of.apply(p);
         self.rect.min + vec2(p.x, p.y) * self.rect.height()
     }
     fn to_canvas(self, p: Pos2) -> Pt {
         let v = (p - self.rect.min) / self.rect.height();
-        pt(v.x, v.y)
+        self.of.inverse().apply(pt(v.x, v.y))
+    }
+    fn within(self, of: Matrix) -> View {
+        View { of, ..self }
+    }
+    /// How a layer is drawn, now.
+    fn on(self, engine: &Engine, layer: &Overlay) -> View {
+        self.within(engine.project.matrix_of(layer, engine.time() as f64))
+    }
+    /// Where its position counts, which is in what it follows.
+    fn around(self, engine: &Engine, layer: &Overlay) -> View {
+        self.within(engine.project.parent_matrix(layer, engine.time() as f64))
     }
     fn near(self, a: Pt, b: Pos2) -> bool {
         self.to_screen(a).distance(b) <= GRAB
@@ -100,7 +139,7 @@ impl Canvas {
         } else {
             vec2(room.width(), room.width() / aspect)
         };
-        let view = View { rect: Rect::from_center_size(area.center(), size), area };
+        let view = View { of: Matrix::IDENTITY, rect: Rect::from_center_size(area.center(), size), area };
         let painter = ui.painter_at(area);
 
         painter.rect_filled(view.rect, 0.0, Color32::BLACK);
@@ -119,7 +158,7 @@ impl Canvas {
                         let faint = now.is_none() && engine.selected != Selected::Overlay(layer.id);
                         let mut painter = painter.clone();
                         painter.multiply_opacity(if faint { 0.4 } else { 1.0 });
-                        paint_ticks(&painter, view, path, now, engine.project.per_picture);
+                        paint_ticks(&painter, view.on(engine, layer), path, now, engine.project.per_picture);
                     }
                     None => paint_overlay(&picture, view, engine, images, layer),
                 }
@@ -238,15 +277,19 @@ impl Canvas {
     fn paint_selection(&self, painter: &Painter, view: View, engine: &Engine) {
         match engine.selected {
             Selected::Overlay(id) if engine.project.show_overlays => {
+                if let Some(layer) = moving(engine) {
+                    paint_trail(painter, view.around(engine, layer), engine, layer);
+                }
                 if let Some((layer, path)) = editable_path(engine, id) {
                     let current = self.anchor.filter(|(of, _)| *of == layer.id).map(|(_, i)| i);
-                    paint_anchors(painter, view, &path.anchors, current, false);
+                    paint_anchors(painter, view.on(engine, layer), &path.anchors, current, false);
                     return;
                 }
                 // Around nothing they would only be in the way.
                 let time = engine.project.time_of(engine.slot());
                 let shown = |o: &&Overlay| o.is_picture() && laid_over(engine, o) && o.source_index(time, engine.project.fps).is_some();
                 let Some(overlay) = engine.project.overlay(id).filter(shown) else { return };
+                let view = view.on(engine, overlay);
                 let corners = overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c));
                 let color = if overlay.locked { WEAK } else { ACCENT };
                 painter.add(Shape::closed_line(corners.to_vec(), Stroke::new(1.5, color)));
@@ -257,6 +300,15 @@ impl Canvas {
                     for corner in corners {
                         let square = Rect::from_center_size(corner, Vec2::splat(9.0));
                         painter.rect(square, 1.0, Color32::WHITE, Stroke::new(1.5, color), StrokeKind::Middle);
+                    }
+                    if overlay.is_animated() {
+                        // What it turns around.
+                        let at = view.to_screen(HOME + overlay.anchor);
+                        for (width, color) in [(3.0, Color32::from_black_alpha(130)), (1.5, color)] {
+                            painter.circle_stroke(at, 5.0, Stroke::new(width, color));
+                            painter.line_segment([at - vec2(9.0, 0.0), at + vec2(9.0, 0.0)], Stroke::new(width, color));
+                            painter.line_segment([at - vec2(0.0, 9.0), at + vec2(0.0, 9.0)], Stroke::new(width, color));
+                        }
                     }
                 }
             }
@@ -347,6 +399,7 @@ impl Canvas {
         if let (Some(Command::Delete), Selected::Overlay(id), Some((of, index))) = (command, engine.selected, self.anchor)
             && of == id
             && engine.picked.is_none()
+            && engine.keyed.is_empty()
             && let Some((layer, path)) = editable_path(engine, id)
             && path.anchors.len() > 2
             && index < path.anchors.len()
@@ -367,15 +420,17 @@ impl Canvas {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             self.drag = grab(view, origin, engine);
-            if let Some(drag) = &self.drag {
-                self.take(drag.item(), drag.anchor(), engine, out);
+            match &self.drag {
+                Some(drag) if drag.key().is_some() => out.extend(drag.key().filter(|k| !engine.keyed.contains(k)).map(|k| Action::SelectKeyframes { keys: vec![k] })),
+                Some(drag) => self.take(drag.item(), drag.anchor(), engine, out),
+                None => {}
             }
         }
         if response.dragged_by(primary)
             && let (Some(drag), Some(pointer)) = (&self.drag, response.interact_pointer_pos())
         {
-            out.push(drag.moved_to(view.to_canvas(pointer), modifiers));
-            ui.ctx().set_cursor_icon(drag.cursor(view, pointer, true));
+            out.push(drag.moved_to(drag.view(view, engine).to_canvas(pointer), modifiers));
+            ui.ctx().set_cursor_icon(drag.cursor(drag.view(view, engine), pointer, true));
         }
         if response.drag_stopped() {
             self.drag = None;
@@ -383,7 +438,7 @@ impl Canvas {
         let Some(pointer) = response.hover_pos() else { return };
         let under = grab(view, pointer, engine);
         if self.drag.is_none() {
-            let cursor = under.as_ref().map_or(CursorIcon::Default, |under| under.cursor(view, pointer, false));
+            let cursor = under.as_ref().map_or(CursorIcon::Default, |under| under.cursor(under.view(view, engine), pointer, false));
             ui.ctx().set_cursor_icon(cursor);
         }
         if !response.clicked() {
@@ -397,15 +452,21 @@ impl Canvas {
                     out.push(changed(&layer, |path| path.insert_anchor(segment, t)));
                 }
             }
+            Some(Drag::Key { layer, index }) if modifiers.alt => out.push(rounded(&layer, index)),
+            Some(drag) if drag.key().is_some() => {
+                let key = drag.key().into_iter();
+                let keys = if modifiers.shift { toggled(&engine.keyed, key) } else { key.collect() };
+                out.push(Action::SelectKeyframes { keys });
+            }
             // Alt-click switches a point between a corner and a curve.
             Some(Drag::Anchor { layer, index }) if modifiers.alt => {
                 out.push(changed(&layer, |path| toggle_corner(path, index)));
             }
             Some(Drag::Part { .. }) => {
                 let time = engine.project.time_of(engine.slot());
-                let here = view.to_canvas(pointer);
                 let on = |o: &&Overlay| {
-                    o.is_picture() && laid_over(engine, o) && !o.locked && o.source_index(time, engine.project.fps).is_some() && o.contains(here, engine.project.aspect())
+                    o.is_picture() && laid_over(engine, o) && !o.locked && o.source_index(time, engine.project.fps).is_some()
+                        && o.contains(view.on(engine, o).to_canvas(pointer), engine.project.aspect())
                 };
                 let item = engine.project.front_first().into_iter().find(on).map_or(Selected::None, |o| Selected::Overlay(o.id));
                 self.anchor = None;
@@ -422,7 +483,7 @@ impl Canvas {
     /// Selects what was clicked or grabbed.
     fn take(&mut self, item: Selected, anchor: Option<(u64, usize)>, engine: &Engine, out: &mut Actions) {
         self.anchor = anchor;
-        if engine.selected != item || engine.picked.is_some() {
+        if engine.selected != item || engine.picked.is_some() || !engine.keyed.is_empty() && self.drag.is_none() {
             out.push(Action::Select { item });
         }
     }
@@ -433,67 +494,118 @@ fn laid_over(engine: &Engine, overlay: &Overlay) -> bool {
     overlay.visible && !overlay.in_film() && engine.project.shows(overlay)
 }
 
+/// The chosen layer, if its position has keyframes that can be seen and changed.
+fn moving(engine: &Engine) -> Option<&Overlay> {
+    engine.chosen().filter(|o| engine.project.show_overlays && !o.locked && laid_over(engine, o) && !o.keyframes.position.is_empty())
+}
+
+/// The selection with these added, or without them if they are in it.
+pub fn toggled(selected: &[KeyRef], keys: impl IntoIterator<Item = KeyRef>) -> Vec<KeyRef> {
+    let keys: Vec<KeyRef> = keys.into_iter().collect();
+    let gone = keys.iter().all(|k| selected.contains(k));
+    selected.iter().copied().filter(|k| !gone || !keys.contains(k)).chain(keys.iter().copied().filter(|k| !gone && !selected.contains(k))).collect()
+}
+
+/// The keyframes of the position, as the points of a path.
+fn stops(layer: &Overlay) -> Vec<Anchor> {
+    layer.keyframes.position.iter().map(|k| Anchor { p: k.value.pt(), h_in: k.h_in, h_out: k.h_out }).collect()
+}
+
+fn with_stop(layer: &Overlay, index: usize, change: impl FnOnce(&mut Keyframe)) -> Action {
+    let mut keyframes = layer.keyframes.clone();
+    keyframes.position.get_mut(index).map(change);
+    Action::PutKeyframes { layers: vec![LayerKeyframes { id: layer.id, keyframes }], select: None }
+}
+
+/// Switches the path at a keyframe between a corner and a curve.
+fn rounded(layer: &Overlay, index: usize) -> Action {
+    let mut path = MotionPath { anchors: stops(layer), ..Default::default() };
+    toggle_corner(&mut path, index);
+    with_stop(layer, index, |k| (k.h_in, k.h_out) = (path.anchors[index].h_in, path.anchors[index].h_out))
+}
+
 /// What a press at `at` would take hold of.
 fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     let p = &engine.project;
     let here = view.to_canvas(at);
-    if let Selected::Overlay(id) = engine.selected
-        && let Some((layer, path)) = editable_path(engine, id)
-    {
-        // The nearest of its points and handles, a point winning a tie: a handle may be very short.
-        let mut near: Vec<(f32, Drag)> = Vec::new();
-        for (index, a) in path.anchors.iter().enumerate() {
-            near.push((view.to_screen(a.p).distance(at), Drag::Anchor { layer: layer.clone(), index }));
-            for (out, handle, used) in [(true, a.h_out, index + 1 < path.anchors.len()), (false, a.h_in, index > 0)] {
-                if used && handle != Pt::default() {
-                    let distance = view.to_screen(a.p + handle).distance(at);
-                    near.push((distance, Drag::Handle { layer: layer.clone(), index, out }));
+    let nearest = |mut near: Vec<(f32, Drag)>| {
+        // A point wins a tie: a handle may be very short.
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.into_iter().next().filter(|(distance, _)| *distance <= GRAB).map(|(_, drag)| drag)
+    };
+    let points = |view: View, anchors: &[Anchor], point: &dyn Fn(usize) -> Drag, handle: &dyn Fn(usize, bool) -> Drag| {
+        let mut near = Vec::new();
+        for (index, a) in anchors.iter().enumerate() {
+            near.push((view.to_screen(a.p).distance(at), point(index)));
+            for (out, h, used) in [(true, a.h_out, index + 1 < anchors.len()), (false, a.h_in, index > 0)] {
+                if used && h != Pt::default() {
+                    near.push((view.to_screen(a.p + h).distance(at), handle(index, out)));
                 }
             }
         }
-        let nearest = near.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, drag)) = nearest.filter(|(distance, _)| *distance <= GRAB) {
+        nearest(near)
+    };
+    if let Selected::Overlay(id) = engine.selected
+        && let Some((layer, path)) = editable_path(engine, id)
+    {
+        let on = view.on(engine, layer);
+        let point = |index| Drag::Anchor { layer: layer.clone(), index };
+        if let Some(drag) = points(on, &path.anchors, &point, &|index, out| Drag::Handle { layer: layer.clone(), index, out }) {
             return Some(drag);
         }
         // The line of the chosen one, whatever is in front of it.
         if near_path(view, at, engine, layer).is_some() {
-            return Some(Drag::Path { layer: layer.clone(), from: here });
+            return Some(Drag::Path { layer: layer.clone(), from: on.to_canvas(at) });
         }
     }
     let usable = |o: &&Overlay| p.show_overlays && !o.locked && laid_over(engine, o);
-    let now = p.time_of(engine.slot());
-    if let Selected::Overlay(id) = engine.selected
-        && let Some(o) = p.overlay(id).filter(usable).filter(|o| o.is_picture() && o.source_index(now, p.fps).is_some())
-    {
-        if rotate_knob(view, o, p.aspect()).distance(at) <= GRAB {
-            return Some(Drag::Rotate { overlay: o.clone(), from: here });
+    let time = engine.time();
+    let shown = |o: &Overlay| o.is_picture() && o.source_index(time as usize, p.fps).is_some();
+    let pose = |o: &Overlay| (Pose::of(o, time), view.around(engine, o).to_canvas(at));
+    if let Some(o) = engine.chosen().filter(usable).filter(|o| shown(o)) {
+        let on = view.on(engine, o);
+        if rotate_knob(on, o, p.aspect()).distance(at) <= GRAB {
+            let (pose, from) = pose(o);
+            return Some(Drag::Rotate { pose, from });
         }
-        if o.corners(p.aspect()).iter().any(|c| view.near(*c, at)) {
-            return Some(Drag::Scale { overlay: o.clone(), from: here });
+        if o.corners(p.aspect()).iter().any(|c| on.near(*c, at)) {
+            let (pose, from) = pose(o);
+            return Some(Drag::Scale { pose, from });
+        }
+    }
+    if let Some(o) = moving(engine) {
+        let point = |index| Drag::Key { layer: o.clone(), index };
+        let around = view.around(engine, o);
+        let drag = points(around, &stops(o), &point, &|index, out| Drag::KeyHandle { layer: o.clone(), index, out });
+        // Where the layer itself is now, one means that, and not a keyframe of another moment that is there too.
+        let here = shown(o) && around.near(o.value(Property::Position, time as f64).pt(), at);
+        let other = |d: &Drag| d.key().is_some_and(|k| k.frame != time && !engine.keyed.contains(&k));
+        if let Some(drag) = drag.filter(|d| !(here && matches!(d, Drag::Key { .. }) && other(d))) {
+            return Some(drag);
         }
     }
     // Paths are thin, so they are found through a picture that lies on them.
     let layers: Vec<&Overlay> = p.front_first().into_iter().filter(usable).collect();
-    let points = |o: &&Overlay| o.path.as_ref()?.anchors.iter().position(|a| view.near(a.p, at));
+    let points = |o: &&Overlay| o.path.as_ref()?.anchors.iter().position(|a| view.on(engine, o).near(a.p, at));
     if let Some((layer, index)) = layers.iter().find_map(|o| Some((*o, points(o)?))) {
         return Some(Drag::Anchor { layer: layer.clone(), index });
     }
     if let Some(layer) = layers.iter().find(|o| near_path(view, at, engine, o).is_some()) {
-        return Some(Drag::Path { layer: (*layer).clone(), from: here });
+        return Some(Drag::Path { layer: (*layer).clone(), from: view.on(engine, layer).to_canvas(at) });
     }
-    let time = p.time_of(engine.slot());
-    let overlay = layers.into_iter().find(|o| o.is_picture() && o.source_index(time, p.fps).is_some() && o.contains(here, p.aspect()));
+    let overlay = layers.into_iter().find(|o| shown(o) && o.contains(view.on(engine, o).to_canvas(at), p.aspect()));
     // The bright part is what one takes hold of, unless a reference was chosen before.
     let chosen = |o: &Overlay| engine.selected == Selected::Overlay(o.id);
     if let Some(overlay) = overlay.filter(|o| p.shape.is_none() || chosen(o)) {
-        return Some(Drag::Move { overlay: overlay.clone(), from: here });
+        let (pose, from) = pose(overlay);
+        return Some(Drag::Move { pose, from });
     }
     let shape = p.shape?;
     let ((w, h), (width, height)) = (p.film_size(p.view), p.size_of(p.view));
     let room = pt((width - w) as f32 / height as f32, (height - h) as f32 / height as f32);
     (room.len() > 0.01 && view.rect.contains(at)).then_some(Drag::Part {
         shape,
-        at: p.part_at(time),
+        at: p.part_at(time as usize),
         frame: p.shape_moves.then(|| p.frame_near(engine.slot())).flatten(),
         from: here,
         room,
@@ -504,10 +616,10 @@ impl Drag {
     /// `held`: while it is dragged, rather than before.
     fn cursor(&self, view: View, pointer: Pos2, held: bool) -> CursorIcon {
         match self {
-            Drag::Anchor { .. } | Drag::Handle { .. } => CursorIcon::Crosshair,
+            Drag::Anchor { .. } | Drag::Handle { .. } | Drag::Key { .. } | Drag::KeyHandle { .. } => CursorIcon::Crosshair,
             Drag::Path { .. } | Drag::Move { .. } => CursorIcon::Move,
-            Drag::Scale { overlay, .. } => {
-                let d = pointer - view.to_screen(overlay.center);
+            Drag::Scale { pose, .. } => {
+                let d = pointer - view.to_screen(pose.now.center);
                 if d.x * d.y > 0.0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw }
             }
             Drag::Rotate { .. } | Drag::Part { .. } if held => CursorIcon::Grabbing,
@@ -518,13 +630,27 @@ impl Drag {
     fn item(&self) -> Selected {
         match self {
             Drag::Part { .. } => Selected::None,
-            Drag::Anchor { layer, .. } | Drag::Handle { layer, .. } | Drag::Path { layer, .. } => {
+            Drag::Anchor { layer, .. } | Drag::Handle { layer, .. } | Drag::Path { layer, .. } | Drag::Key { layer, .. } | Drag::KeyHandle { layer, .. } => {
                 Selected::Overlay(layer.id)
             }
-            Drag::Move { overlay, .. } | Drag::Scale { overlay, .. } | Drag::Rotate { overlay, .. } => {
-                Selected::Overlay(overlay.id)
-            }
+            Drag::Move { pose, .. } | Drag::Scale { pose, .. } | Drag::Rotate { pose, .. } => Selected::Overlay(pose.layer.id),
         }
+    }
+
+    /// The view in whose units it is dragged.
+    fn view(&self, view: View, engine: &Engine) -> View {
+        match self {
+            Drag::Part { .. } => view,
+            Drag::Anchor { layer, .. } | Drag::Handle { layer, .. } | Drag::Path { layer, .. } => view.on(engine, layer),
+            Drag::Key { layer, .. } | Drag::KeyHandle { layer, .. } => view.around(engine, layer),
+            Drag::Move { pose, .. } | Drag::Scale { pose, .. } | Drag::Rotate { pose, .. } => view.around(engine, &pose.layer),
+        }
+    }
+
+    /// The keyframe it is about, if any.
+    fn key(&self) -> Option<KeyRef> {
+        let (Drag::Key { layer, index } | Drag::KeyHandle { layer, index, .. }) = self else { return None };
+        Some(KeyRef { layer: layer.id, property: Property::Position, frame: layer.start + layer.keyframes.position.get(*index)?.at })
     }
 
     /// The point of a path it is about, if any.
@@ -549,42 +675,45 @@ impl Drag {
             }
             Drag::Anchor { layer, index } => changed(layer, |path| path.anchors[*index].p = to),
             Drag::Handle { layer, index, out } => changed(layer, |path| {
-                let a = &mut path.anchors[*index];
-                let handle = to - a.p;
-                let (this, other) = if *out { (&mut a.h_out, &mut a.h_in) } else { (&mut a.h_in, &mut a.h_out) };
-                *this = handle;
-                // Keep the path smooth here, unless Alt asks for a corner.
-                if !modifiers.alt
-                    && let Some(direction) = handle.unit()
-                {
-                    *other = -direction * other.len();
-                }
+                let Anchor { p, h_in, h_out } = &mut path.anchors[*index];
+                pull(to - *p, *out, modifiers.alt, h_in, h_out);
             }),
+            Drag::Key { layer, index } => with_stop(layer, *index, |k| k.value = Value::Two(to)),
+            Drag::KeyHandle { layer, index, out } => with_stop(layer, *index, |k| pull(to - k.value.pt(), *out, modifiers.alt, &mut k.h_in, &mut k.h_out)),
             Drag::Path { layer, from } => changed(layer, |path| {
                 for a in &mut path.anchors {
                     a.p = a.p + (to - *from);
                 }
             }),
-            Drag::Move { overlay, from } => {
-                Action::PutOverlay { overlay: Overlay { center: overlay.center + (to - *from), ..overlay.clone() } }
-            }
-            Drag::Scale { overlay, from } => Action::PutOverlay {
-                overlay: Overlay { scale: overlay.scale_by_drag(*from, to, modifiers.alt), ..overlay.clone() },
-            },
-            Drag::Rotate { overlay, from } => {
+            Drag::Move { pose, from } => pose.changed(|o| o.center = o.center + (to - *from)),
+            Drag::Scale { pose, from } => pose.changed(|o| o.scale = o.scale_by_drag(*from, to, modifiers.alt)),
+            Drag::Rotate { pose, from } => pose.changed(|o| {
                 let angle = |p: Pt| {
-                    let d = p - overlay.center;
+                    let d = p - o.center;
                     d.y.atan2(d.x).to_degrees()
                 };
-                let mut rotation = overlay.rotation + angle(to) - angle(*from);
+                // The short way, from wherever it is: with keyframes it matters how many turns it has made.
+                let by = (angle(to) - angle(*from) + 180.0).rem_euclid(360.0) - 180.0;
+                let mut rotation = o.rotation + by;
                 if modifiers.shift {
                     rotation = (rotation / 15.0).round() * 15.0;
                 }
-                // Into -180..=180, which reads better than 350.
-                rotation = (rotation + 180.0).rem_euclid(360.0) - 180.0;
-                Action::PutOverlay { overlay: Overlay { rotation, ..overlay.clone() } }
-            }
+                if pose.layer.keyframes.rotation.is_empty() {
+                    // Into -180..=180, which reads better than 350.
+                    rotation = (rotation + 180.0).rem_euclid(360.0) - 180.0;
+                }
+                o.rotation = rotation;
+            }),
         }
+    }
+}
+
+/// Sets one handle of a point, and turns the other one with it unless there is to be a `corner`.
+fn pull(handle: Pt, out: bool, corner: bool, h_in: &mut Pt, h_out: &mut Pt) {
+    let (this, other) = if out { (h_out, h_in) } else { (h_in, h_out) };
+    *this = handle;
+    if !corner && let Some(direction) = handle.unit() {
+        *other = -direction * other.len();
     }
 }
 
@@ -617,14 +746,17 @@ fn toggle_corner(path: &mut MotionPath, index: usize) {
 /// Which segment of the layer's path is right here, and where on it.
 fn near_path(view: View, at: Pos2, engine: &Engine, layer: &Overlay) -> Option<(usize, f32)> {
     let (_, path) = editable_path(engine, layer.id)?;
-    let (segment, t, distance) = path.path().nearest(view.to_canvas(at))?;
-    (distance * view.rect.height() <= GRAB * 0.8).then_some((segment, t))
+    let on = view.on(engine, layer);
+    let (segment, t, _) = path.path().nearest(on.to_canvas(at))?;
+    let a = &path.anchors[segment..segment + 2];
+    let near = MotionPath { anchors: a.to_vec(), ..Default::default() }.path().point(t);
+    (on.to_screen(near).distance(at) <= GRAB * 0.8).then_some((segment, t))
 }
 
 fn rotate_knob(view: View, overlay: &Overlay, aspect: f32) -> Pos2 {
     let c = overlay.corners(aspect).map(|c| view.to_screen(c));
     let top = c[0].lerp(c[1], 0.5);
-    let up = eframe::egui::emath::Rot2::from_angle(overlay.rotation.to_radians()) * vec2(0.0, -26.0);
+    let up = (top - c[2].lerp(c[3], 0.5)).normalized() * 26.0;
     // Inside the clip where there is no room outside it.
     if view.area.shrink(8.0).contains(top + up) { top + up } else { top - up }
 }
@@ -763,7 +895,8 @@ fn paint_overlay(painter: &Painter, view: View, engine: &Engine, images: &mut Im
     let Some(index) = overlay.source_index(time, engine.project.fps) else { return };
     let path = engine.overlay_path(overlay, index);
     let Some(texture) = images.get(&path, Size::View, 1.0) else { return };
-    let color = Color32::WHITE.gamma_multiply(overlay.opacity);
+    let view = view.on(engine, overlay);
+    let color = Color32::WHITE.gamma_multiply(overlay.value(Property::Opacity, time as f64).get(0));
     let corners = overlay.corners(engine.project.aspect());
     let mut mesh = Mesh::with_texture(texture.id());
     for (corner, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
@@ -809,6 +942,31 @@ fn paint_ticks(painter: &Painter, view: View, path: &MotionPath, current: Option
         let font = FontId::proportional(12.0);
         painter.text(text_at + vec2(1.0, 1.0), Align2::CENTER_CENTER, &label, font.clone(), Color32::BLACK);
         painter.text(text_at, Align2::CENTER_CENTER, &label, font, Color32::WHITE);
+    }
+}
+
+/// The way of a layer whose position is animated: a dot for each frame, and its keyframes as points.
+fn paint_trail(painter: &Painter, view: View, engine: &Engine, layer: &Overlay) {
+    let keys = &layer.keyframes.position;
+    let (first, last) = (keys[0].at, keys[keys.len() - 1].at.min(keys[0].at + 1000));
+    let at = |t: f64| view.to_screen(layer.value(Property::Position, layer.start as f64 + t).pt());
+    if last > first {
+        let steps = ((last - first) * 4).clamp(24, 1500);
+        // Where it jumps there is no way to show.
+        let points: Vec<Pos2> = (0..=steps).map(|i| at(first as f64 + (last - first) as f64 * i as f64 / steps as f64)).collect();
+        outlined(painter, points, 1.5, ACCENT);
+        let now = engine.time() - layer.start;
+        for t in first..=last {
+            let (radius, color) = if t == now { (4.5, Color32::WHITE) } else { (2.2, ACCENT) };
+            painter.circle(at(t as f64), radius, color, Stroke::new(1.0, Color32::from_black_alpha(160)));
+        }
+    }
+    paint_anchors(painter, view, &stops(layer), None, false);
+    for (key, stop) in keys.iter().zip(stops(layer)) {
+        if engine.keyed.contains(&KeyRef { layer: layer.id, property: Property::Position, frame: layer.start + key.at }) {
+            let square = Rect::from_center_size(view.to_screen(stop.p), Vec2::splat(9.0));
+            painter.rect(square, 1.0, ACCENT, Stroke::new(1.0, Color32::BLACK), StrokeKind::Middle);
+        }
     }
 }
 

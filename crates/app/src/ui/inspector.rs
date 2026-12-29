@@ -3,6 +3,8 @@
 use super::theme::{self, ACCENT, WEAK, icon_button};
 use super::Actions;
 use super::flow::Flow;
+use super::graph::interpolations;
+use super::motion::{self, key_button};
 use crate::action::{Action, Selected};
 use crate::engine::{Engine, count};
 use crate::panels::Pane;
@@ -17,7 +19,8 @@ use stopenmotion_core::project::MAX_GRID;
 use super::dialogs::{has_own_shape, own_shape, shape_box};
 use stopenmotion_core::pt::pt;
 use stopenmotion_speech as speech;
-use stopenmotion_core::{Easing, Kind, Onion, Overlay, Slot, Timing};
+use stopenmotion_core::animate::HOME;
+use stopenmotion_core::{Easing, KeyRef, Kind, Onion, Overlay, Property, Slot, Timing, Value};
 
 const LABEL: f32 = 78.0;
 /// The least width of a column, if there is more than one.
@@ -66,7 +69,7 @@ pub fn show(ui: &mut Ui, engine: &Engine, pane: Pane, out: &mut Actions) {
         }
         Pane::Shot => picture(f, engine, out),
         Pane::Markers => pins(f, engine, out),
-        Pane::Viewer | Pane::Timeline | Pane::Angles => {}
+        Pane::Viewer | Pane::Timeline | Pane::Graph | Pane::Angles => {}
     });
 }
 
@@ -238,14 +241,23 @@ fn row(f: &mut Flow, label: &str, add: impl FnOnce(&mut Ui)) {
 
 /// A labelled row. Hovering the label shows `tip`, which `add` gets to put on the control as well.
 fn tipped_row(f: &mut Flow, label: &str, tip: &str, add: impl FnOnce(&mut Ui, &str)) {
+    marked_row(f, label, tip, |_, _| {}, add);
+}
+
+/// With something small at the end of the label.
+fn marked_row(f: &mut Flow, label: &str, tip: &str, mark: impl FnOnce(&mut Ui, Rect), add: impl FnOnce(&mut Ui, &str)) {
     let above = f.width() < NARROW;
-    let name = |ui: &mut Ui, height: f32| {
+    let mut mark = Some(mark);
+    let mut name = |ui: &mut Ui, height: f32| {
         let (rect, name) = ui.allocate_exact_size(vec2(LABEL, height), Sense::hover());
         if !tip.is_empty() {
             name.on_hover_text(tip);
         }
         let font = egui::TextStyle::Body.resolve(ui.style());
         ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, font, WEAK);
+        if let Some(mark) = mark.take() {
+            mark(ui, Rect::from_center_size(pos2(rect.right() - 9.0, rect.center().y), vec2(24.0, 24.0)));
+        }
     };
     f.add(|ui| {
         if above && !label.is_empty() {
@@ -378,6 +390,15 @@ fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
         ui.push_id(overlay.id, |ui| name_field(ui, &mut edited.name, width));
     });
     f.enabled = !overlay.locked;
+    // What moves is shown as it is now, and a change to it is a keyframe here.
+    let time = engine.time();
+    let posed = overlay.posed(time);
+    let mut now = posed.clone();
+    if !overlay.is_sound() {
+        transform_fields(f, engine, overlay, &mut now, out);
+        key_fields(f, engine, out);
+        f.enabled = !overlay.locked;
+    }
     match overlay.kind {
         Kind::Path => path_fields(f, engine, &mut edited),
         Kind::Sound => {
@@ -386,11 +407,11 @@ fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
             split(f, engine, overlay, out);
         }
         Kind::Picture => {
-            transform_fields(f, engine, &mut edited);
             timing_fields(f, engine, &mut edited, out);
             split(f, engine, overlay, out);
         }
     }
+    edited.take_pose(&posed, &now, time);
     if edited != *overlay {
         out.push(Action::PutOverlay { overlay: edited });
     }
@@ -460,18 +481,7 @@ fn path_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
     if every > 1 {
         f.add(|ui| ui.weak(format!("Shooting on {every}s: the long ticks are your exposures.")));
     }
-    row(f, "Easing", |ui| {
-        let easing = &mut path.easing;
-        egui::ComboBox::from_id_salt("easing").width(ui.available_width().min(420.0)).selected_text(easing.name()).show_ui(ui, |ui| {
-            for preset in Easing::PRESETS {
-                ui.selectable_value(easing, preset, preset.name());
-            }
-            let custom = matches!(easing, Easing::Custom(_));
-            if ui.selectable_label(custom, "Custom Bézier").clicked() && !custom {
-                *easing = Easing::Custom(easing.as_custom());
-            }
-        }).response.accessible_name("Easing");
-    });
+    row(f, "Easing", |ui| easing_box(ui, &mut path.easing, false, false));
     curve_editor(f, &mut path.easing);
     let tip = format!("Length of the ticks, {:.0}% of the frame height. Display only.", path.tick_length * 100.0);
     tipped_row(f, "Tick size", &tip, |ui, tip| {
@@ -644,47 +654,163 @@ fn split(f: &mut Flow, engine: &Engine, o: &Overlay, out: &mut Actions) {
     }
 }
 
-/// In numbers, what can also be dragged in the picture.
-fn transform_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
-    let tip = "Opacity over the frame. Not exported.";
-    tipped_row(f, "Opacity", tip, |ui, tip| {
-        ui.add(percent(&mut o.opacity)).on_hover_text(tip).accessible_name("Layer opacity");
-    });
-    let middle = engine.project.aspect() / 2.0;
-    let tip = "Offset from the center, in percent of the frame height. You can also drag it in the viewer.";
-    tipped_row(f, "Position", tip, |ui, tip| {
-        for (value, zero, prefix, name) in [(&mut o.center.x, middle, "x ", "Position x"), (&mut o.center.y, 0.5, "y ", "Position y")] {
-            let mut percent = (*value - zero) * 100.0;
-            let field = DragValue::new(&mut percent).speed(0.2).max_decimals(1).prefix(prefix).suffix("%");
-            if ui.add(field).on_hover_text(tip).accessible_name(name).changed() {
-                *value = zero + percent / 100.0;
+/// In numbers, what can also be dragged in the picture. `now` is the layer as it is at this frame.
+fn transform_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, now: &mut Overlay, out: &mut Actions) {
+    let mut keyed = |f: &mut Flow, property: Property, tip: &str, now: &mut Overlay| {
+        let mark = |ui: &mut Ui, rect: Rect| key_button(ui, rect, engine, layer, property, out);
+        marked_row(f, property.name(), tip, mark, |ui, tip| match property {
+            Property::Opacity => _ = ui.add(percent(&mut now.opacity)).on_hover_text(tip).accessible_name("Layer opacity"),
+            _ => {
+                let mut value = now.value_of(property);
+                if value_fields(ui, engine, layer, property, &mut value, tip) {
+                    now.fix(property, value);
+                }
             }
+        });
+    };
+    if layer.is_picture() {
+        keyed(f, Property::Opacity, "Opacity over the frame. Not exported.", now);
+    }
+    let from = if layer.parent.is_some() { "the middle of the parent" } else { "the center" };
+    keyed(f, Property::Position, &format!("Offset from {from}, in percent of the frame height. You can also drag it in the viewer."), now);
+    keyed(f, Property::Scale, "100% fits the frame. You can also drag a corner in the viewer; Alt scales x and y separately.", now);
+    keyed(f, Property::Rotation, "Clockwise, in degrees. You can also drag the round handle in the viewer; Shift snaps to 15°.", now);
+    let tip = "The point it turns and scales around, from the middle of the layer, in percent of the frame height.";
+    tipped_row(f, "Anchor", tip, |ui, tip| {
+        let mut at = [layer.anchor.x * 100.0, layer.anchor.y * 100.0];
+        let mut changed = false;
+        for (value, prefix, name) in at.iter_mut().zip([("x ", "Anchor x"), ("y ", "Anchor y")]).map(|(v, (p, n))| (v, p, n)) {
+            let field = DragValue::new(value).speed(0.2).max_decimals(1).prefix(prefix).suffix("%");
+            changed |= ui.add(field).on_hover_text(tip).accessible_name(name).changed();
+        }
+        if changed {
+            out.push(Action::SetAnchorPoint { id: layer.id, anchor: pt(at[0] / 100.0, at[1] / 100.0) });
         }
     });
-    let tip = "100% fits the frame. You can also drag a corner in the viewer; Alt scales x and y separately.";
-    tipped_row(f, "Scale", tip, |ui, tip| {
-        for (value, prefix, name) in [(&mut o.scale.x, "x ", "Scale x"), (&mut o.scale.y, "y ", "Scale y")] {
-            let field = DragValue::new(value)
-                .range(0.02..=50.0)
-                .speed(0.005)
-                .prefix(prefix)
-                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-                .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
-            ui.add(field)
-                .on_hover_text(tip)
-                .accessible_name(name);
-        }
-    });
-    let tip = "Clockwise, in degrees. You can also drag the round handle in the viewer; Shift snaps to 15°.";
-    tipped_row(f, "Rotation", tip, |ui, tip| {
-        ui.add(DragValue::new(&mut o.rotation).speed(0.5).max_decimals(1).suffix("°"))
-            .on_hover_text(tip)
-            .accessible_name("Rotation");
+    let tip = "The layer it follows. It moves, scales and turns along with it, and its own values are relative to it. \
+               Following a motion path carries it along the path.";
+    tipped_row(f, "Parent", tip, |ui, tip| {
+        let parent = layer.parent.and_then(|id| engine.project.overlay(id));
+        let name = parent.map_or("None".to_owned(), |p| super::in_order(&p.name));
+        let combo = egui::ComboBox::from_id_salt("parent").width((ui.available_width() - 60.0).clamp(80.0, 360.0)).truncate().selected_text(name);
+        let menu = combo.show_ui(ui, |ui| super::layers::parents(ui, engine, layer, out));
+        menu.response.on_hover_text(tip).accessible_name("Parent");
         let reset = ui.button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
         if reset.accessible_name("Reset transform").clicked() {
-            (o.center, o.scale, o.rotation) = (pt(middle, 0.5), pt(1.0, 1.0), 0.0);
+            let middle = if layer.parent.is_some() { HOME } else { pt(engine.project.aspect() / 2.0, 0.5) };
+            (now.center, now.scale, now.rotation) = (middle, pt(1.0, 1.0), 0.0);
         }
     });
+}
+
+/// Fields for a value, in percent or degrees. Whether it was changed.
+fn value_fields(ui: &mut Ui, engine: &Engine, layer: &Overlay, property: Property, value: &mut Value, tip: &str) -> bool {
+    let names: &[(&str, &str)] = match property {
+        Property::Position => &[("x ", "Position x"), ("y ", "Position y")],
+        Property::Scale => &[("x ", "Scale x"), ("y ", "Scale y")],
+        Property::Rotation => &[("", "Rotation")],
+        Property::Opacity => &[("", "Opacity")],
+    };
+    let mut changed = false;
+    for (axis, (prefix, name)) in names.iter().enumerate() {
+        let (zero, unit) = motion::scale_of(engine, layer, property, axis);
+        let mut shown = (value.get(axis) - zero) * unit;
+        let field = DragValue::new(&mut shown).speed(if property == Property::Rotation { 0.5 } else { 0.2 }).max_decimals(1);
+        if ui.add(field.prefix(*prefix).suffix(motion::unit(property))).on_hover_text(tip).accessible_name(*name).changed() {
+            *value = value.with(axis, zero + shown / unit).fit(property);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The selected keyframes: when, what, and how it goes on from there.
+fn key_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
+    let keys = &engine.keyed;
+    let Some((first, layer)) = keys.first().and_then(|k| Some((*k, engine.project.overlay(k.layer)?))) else { return };
+    let Some(key) = layer.key_at(first) else { return };
+    let same = keys.iter().all(|k| k.property == first.property);
+    f.enabled = !keys.iter().any(|k| engine.project.overlay(k.layer).is_some_and(|o| o.locked));
+    f.add(|ui| {
+        ui.separator();
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::right_to_left(Align::Center), |ui| {
+            if icon_button(ui, icon::TRASH, "Delete keyframes", false, true).clicked() {
+                out.push(Action::DeleteKeyframes { keys: None });
+            }
+            if icon_button(ui, icon::BEZIER_CURVE, &engine.hint("Graph editor", Command::Graph), false, true).clicked() {
+                out.push(Action::ShowPanel { panel: Pane::Graph, on: true });
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let what = match (keys.len(), same) {
+                    (1, _) => format!("{} keyframe", first.property.name()),
+                    (n, true) => format!("{n} {} keyframes", first.property.name().to_lowercase()),
+                    (n, false) => format!("{n} keyframes"),
+                };
+                ui.add(egui::Label::new(RichText::new(what).strong()).truncate());
+            });
+        });
+    });
+    let several = keys.len() > 1;
+    let tip = if several { "Frame of the first one. The others move along." } else { "Frame of the film. You can also drag it in the timeline." };
+    tipped_row(f, "Frame", tip, |ui, tip| {
+        let earliest = keys.iter().map(|k| k.frame).min().unwrap_or(first.frame);
+        let mut frame = earliest + 1;
+        if ui.add(DragValue::new(&mut frame).speed(0.1)).on_hover_text(tip).accessible_name("Keyframe frame").changed() && frame != earliest + 1 {
+            out.push(Action::MoveKeyframes { keys: None, by: frame - earliest - 1, add: None });
+        }
+        if ui.button("Playhead").on_hover_text("Moves it to the current frame").accessible_name("Move keyframe to playhead").clicked() && engine.time() != earliest {
+            out.push(Action::MoveKeyframes { keys: None, by: engine.time() - earliest, add: None });
+        }
+    });
+    if same {
+        let tip = if several { "Value of the first one. The others change by as much." } else { "Value at this keyframe" };
+        tipped_row(f, "Value", tip, |ui, tip| {
+            let mut value = key.value;
+            // Two fields of one name would be in the panel otherwise.
+            ui.push_id("keyframe", |ui| {
+                if value_fields(ui, engine, layer, first.property, &mut value, tip) {
+                    let by = |axis: usize| value.get(axis) - key.value.get(axis);
+                    let add = if first.property.axes() == 2 { Value::Two(pt(by(0), by(1))) } else { Value::One(by(0)) };
+                    out.push(Action::MoveKeyframes { keys: None, by: 0, add: Some(add) });
+                }
+            });
+        });
+    }
+    tipped_row(f, "Easing", "How it goes into and out of the keyframe", |ui, _| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        interpolations(ui, engine, out);
+    });
+    // The last one of a property leads nowhere.
+    let leads = |k: &KeyRef| engine.project.overlay(k.layer).is_some_and(|o| o.keyframes[k.property].last().is_some_and(|last| o.start + last.at > k.frame));
+    if keys.iter().any(leads) {
+        let common = engine.keyed_easing();
+        let mut easing = common.unwrap_or(key.easing);
+        tipped_row(f, "To next", "Easing from here to the next keyframe", |ui, _| {
+            easing_box(ui, &mut easing, true, common.is_none());
+        });
+        if easing != Easing::Hold {
+            curve_editor(f, &mut easing);
+        }
+        if easing != common.unwrap_or(key.easing) {
+            let keys = Some(keys.iter().copied().filter(leads).collect());
+            out.push(Action::EaseKeyframes { keys, easing });
+        }
+    }
+    f.add(|ui| ui.separator());
+}
+
+/// `mixed`: those it is for do not have the same.
+fn easing_box(ui: &mut Ui, easing: &mut Easing, hold: bool, mixed: bool) {
+    let name = if mixed { "Mixed" } else { easing.name() };
+    egui::ComboBox::from_id_salt("easing").width(ui.available_width().min(420.0)).selected_text(name).show_ui(ui, |ui| {
+        for preset in Easing::PRESETS.into_iter().chain(hold.then_some(Easing::Hold)) {
+            ui.selectable_value(easing, preset, preset.name());
+        }
+        let custom = matches!(easing, Easing::Custom(_));
+        if ui.selectable_label(custom, "Custom Bézier").clicked() && !custom {
+            *easing = Easing::Custom(easing.as_custom());
+        }
+    }).response.accessible_name("Easing");
 }
 
 fn sound_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay, out: &mut Actions) {
