@@ -505,7 +505,7 @@ impl Engine {
             }
             if taken.is_empty() {
                 // It is still to be taken again, unless the user has moved on to something else.
-                if let Some(id) = shot.retake.map(|r| r.id).filter(|_| shot.epoch == self.epoch && self.slot() == Slot::Live)
+                if let Some(id) = shot.retake.map(|r| r.id).filter(|_| shot.epoch == self.epoch && self.slot() == Slot::Live && !self.retaking())
                     && let Some(frame) = self.project.frames.iter().position(|f| f.id == id)
                 {
                     let _ = self.dispatch(Action::RetakeFrame { frame });
@@ -539,7 +539,8 @@ impl Engine {
                 self.project.set_size(angle, size);
             }
         }
-        let live = self.slot() == Slot::Live;
+        let mut slot = self.slot();
+        let live = slot == Slot::Live;
         let old = retake.as_ref().and_then(|r| self.project.frames.iter().position(|f| f.id == r.id));
         let at = if let Some(at) = old {
             // Angles that were not taken again keep the picture they had.
@@ -548,9 +549,13 @@ impl Engine {
             self.project.replace(at, pictures);
             at
         } else {
-            // While another one is taken again, the live slot is only visiting there.
-            let at = self.retake.as_ref().map_or(self.project.live_at, |r| self.live_after(r.then));
+            let at = self.next_at();
             self.project.insert_shots(at, vec![taken.clone(); self.project.per_picture]);
+            if let Slot::Frame(i) = slot
+                && i >= at
+            {
+                slot = Slot::Frame(i + self.project.per_picture);
+            }
             at
         };
         self.deed = Some(match old {
@@ -566,7 +571,7 @@ impl Engine {
         // What went wrong before has been overcome.
         self.notices.retain(|n| n.level != Level::Error || n.text != STARTING);
         self.picked = None;
-        self.pos = if live { self.project.live_at } else { self.pos };
+        self.pos = if live { self.project.live_at } else { self.project.pos_of(slot) };
         let files: Vec<&String> = taken.values().collect();
         self.log.add(Level::Info, "camera", "picture taken", json!({ "frame": at, "files": files }));
         // Pictures are precious: do not wait for the autosave.

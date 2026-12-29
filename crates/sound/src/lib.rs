@@ -1,18 +1,26 @@
-//! Plays the sound of a timeline. No UI and no project knowledge.
+//! Plays the sound of a timeline and records the microphone. No UI and no project knowledge.
 //!
 //! `mix` adds up clips, `program` knows what is heard at which instant, `engine` runs in the
 //! audio callback, `output` talks to the sound card and `keeper` opens and closes it.
+//!
+//! `tape` takes in and keeps what the microphone hears, `resample` brings it to `RATE`, `input`
+//! talks to the microphone and `recorder` opens and closes it.
 
 mod engine;
+mod input;
 mod keeper;
 mod mix;
 mod output;
 mod program;
+mod recorder;
+mod resample;
+mod tape;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use program::Program;
+pub use recorder::{Recorder, Recording};
 
 /// Samples per second of every recording given to this crate. Mono.
 pub const RATE: u32 = 48_000;

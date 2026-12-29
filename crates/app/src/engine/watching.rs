@@ -36,6 +36,8 @@ pub(super) struct Looked {
 
 /// What a picture was like when it was taken, and compared with the one before.
 pub(super) struct Kept {
+    /// What the round was when it was asked for.
+    round: u64,
     angle: u64,
     look: Arc<Look>,
     change: Option<Change>,
@@ -140,17 +142,21 @@ impl Engine {
             return;
         }
         let before = self.watching.before.clone().filter(|(of, _)| *of == angle);
+        self.watching.forget();
+        let round = self.watching.round;
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let look = Arc::new(look(&frame));
             let change = before.map(|(_, before)| compare(&before, &look));
-            let _ = tx.send(Message::Kept(Kept { angle, look, change }));
+            let _ = tx.send(Message::Kept(Kept { round, angle, look, change }));
             wake();
         });
-        self.watching.forget();
     }
 
     pub(super) fn kept(&mut self, kept: Kept) {
+        if kept.round != self.watching.round {
+            return;
+        }
         self.watching.before = Some((kept.angle, kept.look));
         self.watching.forget();
         // While a picture is still there to be taken again without having to move anything.
@@ -179,13 +185,14 @@ impl Engine {
             return;
         }
         self.recalled = Some(path.clone());
+        let round = self.watching.round;
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let Ok(picture) = image::open(path) else { return };
             if (picture.width(), picture.height()) == size {
                 let rgb = picture.into_rgb8();
                 let look = Arc::new(Look::of(size.0, size.1, 3, &rgb));
-                let _ = tx.send(Message::Kept(Kept { angle: view, look, change: None }));
+                let _ = tx.send(Message::Kept(Kept { round, angle: view, look, change: None }));
                 wake();
             }
         });

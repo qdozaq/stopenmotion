@@ -43,6 +43,8 @@ pub enum Action {
     TogglePlay,
     /// Plays the last second before the live view and ends on that: does the next move fit?
     PlayEnd,
+    /// Plays the whole film from its start and ends on the live view. A very short one a few times.
+    Watch,
     /// Shows the picture before instead of what the playhead is on, to flip between the two.
     Flip { on: bool },
     SetFps { fps: f64 },
@@ -110,6 +112,8 @@ pub enum Action {
         frames: Option<usize>,
     },
 
+    /// Makes all words over the pictures look like those of this clip.
+    StyleWords { like: u64 },
     /// Puts the words found in a sound over the pictures as they are said.
     AddSubtitles { id: u64 },
 
@@ -380,6 +384,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"stop"},
 {"type":"toggle_play"},
 {"type":"play_end"},
+{"type":"watch"},
 {"type":"flip","on":true},
 {"type":"set_fps","fps":12},
 {"type":"set_per_picture","frames":2},
@@ -402,6 +407,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"set_card","frame":0,"words":{"text":"The red goat\\nA film by Ann","size":0.15,"card":[24,38,74]}},
 {"type":"add_words","words":{"text":"Hello!","place":"bottom","font":"hand"},"start":3,"frames":12},
 {"type":"add_subtitles","id":6},
+{"type":"style_words","like":7},
 {"type":"set_shape","shape":[9,16],"at":0.4},
 {"type":"show_grid","on":true},
 {"type":"set_onion","onion":{"enabled":true,"before":3,"after":1,"opacity":0.5,"falloff":0.4,"tint":true}},

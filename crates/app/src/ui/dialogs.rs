@@ -246,6 +246,7 @@ impl Dialogs {
         let e = &mut self.export;
         let project = &engine.project;
         let n = project.frames.len();
+        e.range = e.range.map(|at| at.clamp(1, n.max(1)));
         // It may have been removed since.
         e.angle = e.angle.filter(|a| project.has_angle(*a));
         let angles: Vec<u64> =

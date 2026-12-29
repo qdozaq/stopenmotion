@@ -38,6 +38,13 @@ pub struct Words {
     pub color: [u8; 3],
     /// A colour behind it that covers the whole picture: a title card. None = over the picture.
     pub card: Option<[u8; 3]>,
+    /// Which card it is, so that two next to each other that say the same stay two.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub id: u64,
+}
+
+fn is_zero(id: &u64) -> bool {
+    *id == 0
 }
 
 impl Default for Words {
@@ -49,6 +56,7 @@ impl Default for Words {
             size: 0.12,
             color: [255; 3],
             card: None,
+            id: 0,
         }
     }
 }
@@ -81,6 +89,7 @@ impl Project {
         let live = self.live_at;
         let pictures: Pictures = self.angle_ids().map(|a| (a, file.to_owned())).collect();
         self.insert_shots(at, vec![pictures; frames]);
+        let words = Words { id: self.new_id(), ..words };
         for frame in &mut self.frames[at..at + frames] {
             frame.words = Some(words.clone());
         }
@@ -103,7 +112,7 @@ impl Project {
         let titles = self.frames.iter().take_while(|f| f.words.is_some()).count();
         self.remove(from, to);
         let left = self.frames.iter().take_while(|f| f.words.is_some()).count();
-        if from == 0 && left < titles {
+        if left < titles && from < titles {
             self.shift_clips(left as i64 - titles as i64);
         }
     }
@@ -117,6 +126,8 @@ impl Project {
     /// Changes the words of the card that is up at a frame.
     pub fn set_card(&mut self, index: usize, words: Words, file: &str) {
         let (first, last) = self.held(index);
+        let id = self.frames[first].words.as_ref().map_or(0, |w| w.id);
+        let words = Words { id, ..words };
         let pictures: Pictures = self.angle_ids().map(|a| (a, file.to_owned())).collect();
         for frame in &mut self.frames[first..=last] {
             let (id, pin) = (frame.id, frame.pin.take());
@@ -297,6 +308,20 @@ mod tests {
         assert_eq!((p.overlays[0].start, p.frames.len(), p.shown_name()), (1, 2, "Untitled"));
         p.hold_all(3);
         assert_eq!((p.frames.len(), p.picture_count(), p.held(4)), (6, 2, (3, 5)));
+    }
+
+    #[test]
+    fn a_second_title_can_go_too() {
+        let mut p = film(3);
+        p.overlays.push(Overlay { id: 50, count: 5, start: 1, ..Default::default() });
+        p.add_card(0, words("Same"), "card.png", 10);
+        p.add_card(0, words("Same"), "card.png", 10);
+        assert_eq!((p.held(3), p.held(12), p.overlays[0].start), ((0, 9), (10, 19), 21));
+        p.delete(10, 19);
+        assert_eq!((p.overlays[0].start, p.frames.len()), (11, 13));
+        p.add_card(13, words("End"), "card.png", 5);
+        p.delete(13, 17);
+        assert_eq!(p.overlays[0].start, 11);
     }
 
     #[test]

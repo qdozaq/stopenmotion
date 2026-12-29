@@ -136,6 +136,8 @@ impl App {
         self.scale(&ctx);
         // First, as the other one takes the keys away.
         if self.engine.ui.simple {
+            self.control.iter_mut().for_each(|c| drop(c.take_dropped()));
+            (self.flip.blinking, self.flip.down, self.flip.on) = (None, None, false);
             self.simple.keys(&ctx, &self.engine, &mut out);
         } else {
             self.flip(&ctx, &mut out);

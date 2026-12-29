@@ -819,11 +819,11 @@ fn the_simple_view_cannot_be_broken() {
     let state = app.input(json!(mash.iter().map(|k| json!({ "key": k })).collect::<Vec<_>>()));
     assert_eq!((frames(&state), &state["ui"]["dialog"], &state["ui"]["simple"]), (1, &Value::Null, &json!(true)), "one picture for all of it");
     assert_eq!((&state["project"]["onion"]["enabled"], &state["project"]["even_brightness"]), (&json!(true), &json!(false)));
-    std::thread::sleep(Duration::from_millis(950));
+    std::thread::sleep(Duration::from_millis(650));
     assert_eq!(frames(&app.input(json!({ "click": "Take picture" }))), 2);
     // Pictures are not taken while the film plays, and it ends on the live view.
     app.act(json!({ "type": "set_fps", "fps": 1 }));
-    std::thread::sleep(Duration::from_millis(950));
+    std::thread::sleep(Duration::from_millis(650));
     let state = app.input(json!([{ "click": "Watch" }, { "key": "Space" }]));
     assert_eq!((&state["playing"], frames(&state)), (&json!(true), 2));
     let state = app.until("it is over", |s| s["playing"] == false);
@@ -883,6 +883,55 @@ fn an_export_is_offered_in_the_size_that_suits() {
     let gif = out.path().join("a.gif");
     app.act(json!({ "type": "export", "format": "gif", "out": gif, "size": [270, 480] }));
     assert!(ffprobe(&gif).starts_with("gif,270,480"));
+}
+
+#[test]
+fn edits_while_a_picture_is_taken_again_leave_the_end_where_it_is() {
+    let app = App::start();
+    let start = files(&app.post("/simulate", json!({ "frames": 10, "camera": "sim" })));
+    let live = |s: &Value| s["project"]["live_at"].as_u64();
+    let again = || app.act(json!([{ "type": "goto_frame", "frame": 2 }, { "type": "retake_frame", "frame": 2 }]));
+    again();
+    app.act(json!({ "type": "set_fps", "fps": 6 }));
+    let state = app.input(json!([{ "key": "U" }, { "key": "U" }]));
+    assert_eq!((live(&state), state["project"]["fps"].as_f64()), (Some(10), Some(12.0)));
+    // Pictures that arrive meanwhile go to the end.
+    let from = tempfile::tempdir().unwrap();
+    image::RgbImage::new(64, 36).save(from.path().join("a.png")).unwrap();
+    again();
+    let state = app.act(json!({ "type": "import_frames", "paths": [from.path()] }));
+    assert_eq!((&files(&state)[..10], live(&state)), (&start[..], Some(11)));
+    app.act(json!({ "type": "undo" }));
+    // A move is by what one sees, one place.
+    again();
+    app.act(json!({ "type": "goto_frame", "frame": 5 }));
+    let state = app.input(json!({ "key": "Period" }));
+    assert_eq!((&files(&state)[5], &files(&state)[6], live(&state)), (&start[6], &start[5], Some(10)));
+    app.act(json!({ "type": "undo" }));
+    // A copy goes on with it.
+    again();
+    let state = app.act(json!({ "type": "save_as", "path": app.dir.path().join("copy") }));
+    assert_eq!((&state["retaking"], live(&state), files(&state).len()), (&json!(true), Some(2), 10));
+    let state = app.input(json!({ "key": "Space" }));
+    assert_eq!((live(&state), files(&state).len(), files(&state)[2] == start[2]), (Some(10), 10, false));
+}
+
+#[test]
+fn the_simple_view_starts_clean() {
+    let app = App::start();
+    let mine = app.input(json!([{ "key": "Space" }, { "key": "Space" }, { "key": "F" }]));
+    app.act(json!([{ "type": "set_timer", "seconds": 60 }, { "type": "ui", "ui": { "simple": true } }]));
+    let state = app.state();
+    assert!(state["dir"] != mine["dir"] && state["timer"].is_null() && state["flipped"].is_null() && frames(&state) == 0);
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(app.state()["flipped"].is_null());
+    // A film of one picture is played often enough to be seen.
+    app.input(json!({ "key": "Space" }));
+    let began = Instant::now();
+    app.input(json!({ "click": "Watch" }));
+    app.until("it is over", |s| s["playing"] == false);
+    assert!(began.elapsed() > Duration::from_millis(400));
+    assert_eq!(app.state()["project"]["looped"], true);
 }
 
 /// Mean brightness of a square of the screenshot around a canvas point.

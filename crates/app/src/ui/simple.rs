@@ -3,7 +3,7 @@
 
 use super::now::{big_color, headline};
 use super::theme::{self, ACCENT};
-use super::{Actions, delete_near};
+use super::Actions;
 use crate::action::{Action, UiState};
 use crate::engine::Engine;
 use eframe::egui::{self, Align, Button, Color32, Frame, Key, Layout, Margin, Panel, ProgressBar, RichText, Ui, vec2};
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 const HEIGHT: f32 = 170.0;
 /// The shortest time between two pictures: a key that is hammered on takes one, not ten.
-const PAUSE: Duration = Duration::from_millis(900);
+const PAUSE: Duration = Duration::from_millis(600);
 /// How long the button to leave has to be held.
 const HOLD: f64 = 2.0;
 
@@ -85,8 +85,12 @@ impl Simple {
                     && self.pressed.is_none_or(|at| at.elapsed() > PAUSE)
                 {
                     self.pressed = Some(Instant::now());
+                    let project = &engine.project;
+                    let last = (0..project.live_at).rev().find(|i| project.frames[*i].words.is_none());
+                    if let Some((from, to)) = last.map(|i| project.held(i)) {
+                        out.push(Action::DeleteFrames { from, to });
+                    }
                     out.push(Action::GotoLive);
-                    out.extend(delete_near(engine));
                 }
                 if large(ui, width, icon::PLUS, "New film", theme::HOVER, has) {
                     out.push(Action::NewProject { path: None, name: Some("Film 1".into()), alike: false });
@@ -119,8 +123,7 @@ fn watch(engine: &Engine, out: &mut Actions) {
     if engine.playing() {
         out.push(Action::Stop);
     } else if engine.project.picture_count() > 0 {
-        // From the start, once: it ends on the live view, ready for the next picture.
-        out.extend([Action::GotoLive, Action::SetLoop { on: false }, Action::Play]);
+        out.push(Action::Watch);
     }
 }
 

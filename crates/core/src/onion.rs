@@ -59,15 +59,23 @@ impl Onion {
         };
         // Nothing can be lined up with a title.
         let is_picture = |i: &usize| project.frames[*i].words.is_none();
-        let earlier: Vec<usize> = std::iter::successors(here.checked_sub(1), |i| project.held(*i).0.checked_sub(1))
+        let mut earlier: Vec<usize> = std::iter::successors(here.checked_sub(1), |i| project.held(*i).0.checked_sub(1))
             .filter(is_picture)
             .take(self.before as usize)
             .collect();
-        let later: Vec<usize> = std::iter::successors(Some(next), |i| Some(project.held(*i).1 + 1))
+        let mut later: Vec<usize> = std::iter::successors(Some(next), |i| Some(project.held(*i).1 + 1))
             .take_while(|i| *i < project.frames.len())
             .filter(is_picture)
             .take(self.after as usize)
             .collect();
+        if project.looped && matches!(slot, Slot::Frame(_)) {
+            // In a loop the last picture is before the first one, and has to fit it.
+            let n = project.frames.len();
+            let back = std::iter::successors(n.checked_sub(1), |i| project.held(*i).0.checked_sub(1)).take_while(|i| *i > here);
+            earlier.extend(back.filter(is_picture).take((self.before as usize).saturating_sub(earlier.len())));
+            let on = std::iter::successors(Some(0), |i| Some(project.held(*i).1 + 1)).take_while(|i| *i < here);
+            later.extend(on.filter(is_picture).take((self.after as usize).saturating_sub(later.len())));
+        }
         let mut skins = Vec::new();
         for distance in (1..=self.before.max(self.after)).rev() {
             let opacity = self.opacity_at(distance);
@@ -96,7 +104,18 @@ mod tests {
     fn film(live_at: usize, n: usize) -> Project {
         let mut p = Project::default();
         p.insert(0, (0..n).map(|i| i.to_string()));
-        Project { live_at, ..p }
+        Project { live_at, looped: false, ..p }
+    }
+
+    #[test]
+    fn in_a_loop_the_ends_meet() {
+        let mut p = film(6, 6);
+        p.looped = true;
+        assert_eq!(frames(&onion(1, 1).skins(&p, Slot::Frame(5))), [0, 4]);
+        assert_eq!(frames(&onion(2, 0).skins(&p, Slot::Frame(0))), [4, 5]);
+        assert_eq!(frames(&onion(9, 0).skins(&p, Slot::Frame(2))), [3, 4, 5, 0, 1]);
+        // The next picture is not known to be the last one.
+        assert_eq!(frames(&onion(1, 1).skins(&p, Slot::Live)), [5]);
     }
 
     #[test]

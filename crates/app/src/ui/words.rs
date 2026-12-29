@@ -91,6 +91,7 @@ fn first_title(engine: &Engine) -> Words {
 /// Goes to the title of the film, making one if there is none, to type in it.
 pub fn title(ctx: &egui::Context, engine: &Engine, out: &mut Actions) {
     if engine.project.frames.first().is_some_and(|f| f.words.is_some()) {
+        out.push(Action::Select { item: Selected::None });
         out.push(Action::GotoFrame { frame: 0 });
     } else {
         out.push(Action::AddCard { at: Some(0), words: first_title(engine), frames: None });
@@ -218,12 +219,9 @@ fn over_pictures(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
             out.push(Action::PutOverlay { overlay: Overlay { words: Some(edited), ..(*clip).clone() } });
         }
         let alike = |w: &Words| Words { text: w.text.clone(), ..words.clone() };
-        let others: Vec<_> = clips.iter().filter(|c| c.words.as_ref().is_some_and(|w| alike(w) != *w)).collect();
-        if !others.is_empty() && ui.button("Make the others look like this").clicked() {
-            for other in others {
-                let words = other.words.as_ref().map(alike);
-                out.push(Action::PutOverlay { overlay: Overlay { words, ..(**other).clone() } });
-            }
+        let differ = clips.iter().filter_map(|c| c.words.as_ref()).any(|w| alike(w) != *w);
+        if differ && ui.button("Make the others look like this").clicked() {
+            out.push(Action::StyleWords { like: clip.id });
         }
         ui.weak("Drag it in the timeline to say when, and its ends to say for how long.");
     }
