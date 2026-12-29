@@ -8,15 +8,17 @@ Three more test users, the design critic again and a third code review.
 
 ### New
 
-- **Pictures taken out** (in the film's menu): every picture that was deleted or taken again, also after closing the app. Click one to put it back.
+- **Pictures taken out** (in the film's menu): every picture that was deleted or taken again, also after closing the app. Click one, and it goes back to where it was.
+- Export shows five pictures of the film as they will be, for every shape that leaves something out.
 - **The part that an upright or square film shows can move.** Tick "Moves during the film", go to a picture, drag the bright part to the action, go on to another picture and drag again. In between it glides.
 - **A count of three** before a recording, large in the picture.
 - Undo says what it has undone and shows you where.
 
 ### Changed
 
-- **A title takes nothing apart.** Sound, paths, references and words stay with their pictures when a title is added, moved, held or deleted, also in the middle of the film. A voice that goes on across a new title is cut there; music goes on.
-- The timeline keeps its height however many sounds and references there are, so the picture and "Take picture" stay where they are.
+- **A title takes nothing apart.** Sound, paths, references and words stay with their pictures when a title is added, moved, held or deleted, also in the middle of the film. Under a title nothing runs on: paths and references wait, and a voice is cut in the next pause and goes on after it. Music just plays.
+- The timeline keeps its height from the first picture on, however many sounds and references there are, so the picture and "Take picture" stay where they are. While it is empty, it says what can be dropped there.
+- Going to a picture lets go of whatever was selected, so pressing Delete twice deletes two pictures and never a sound.
 - Pinning a picture puts the cursor in its note.
 - Blinking shows itself, with a button to stop it. Esc ends it, and every other mode.
 - `Y` adds the title of the film, and after that the title of the next scene.
@@ -39,7 +41,7 @@ Four new test users, a design critic and a second code review.
 
 ### New
 
-- **Record your voice** (the microphone next to "Sound"). The film plays from where you are and stays silent, so that you can speak to it. The recording lands where you spoke. Space keeps it, Esc throws it away.
+- **Record your voice** (the microphone next to "Sound"). The film plays from where you are and stays silent, so that you can speak to it. The recording lands where you spoke. Space ends it.
 - **Titles between scenes:** "Title here, for the next scene". In the timeline a title shows its text and colour, so you can tell scenes apart and drag them.
 - **Pins with notes while the film plays:** press M and type. All pins are listed at the top of the side panel, with their time; tick them off as you go.
 - **Another shape for one file:** choosing a shape in Export no longer changes the film. The file says which shape it is ("Mug 9x16.mp4").

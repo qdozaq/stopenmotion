@@ -106,7 +106,8 @@ impl Canvas {
             paint_skins(&picture, view.rect, engine, images);
         }
         if engine.project.show_overlays && !engine.pictures_only() {
-            for overlay in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o)) {
+            let on_title = matches!(engine.slot(), Slot::Frame(i) if engine.project.frames[i].words.is_some());
+            for overlay in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o) && !on_title) {
                 paint_overlay(&picture, view, engine, images, overlay);
             }
         }
@@ -139,7 +140,7 @@ impl Canvas {
         let on_title = matches!(engine.slot(), Slot::Frame(i) if engine.project.frames[i].words.is_some());
         if engine.project.show_guides && !engine.pictures_only() && !on_title {
             for guide in engine.project.guides.iter().filter(|g| g.visible && g.angle == engine.project.view) {
-                paint_guide(&painter, view, guide, time, engine.project.per_picture);
+                paint_guide(&painter, view, guide, engine.project.tick_for(guide, time), engine.project.per_picture);
             }
         }
         if let Some(at) = engine.timer_at.filter(|_| engine.slot() == Slot::Live).or(engine.speak_at()) {
@@ -425,6 +426,16 @@ impl Canvas {
                 toggle_corner(&mut guide, index);
                 out.push(Action::PutGuide { guide });
             }
+            Some(Drag::Part { .. }) => {
+                let time = engine.project.time_of(engine.slot());
+                let here = view.to_canvas(pointer);
+                let on = |o: &&Overlay| {
+                    laid_over(engine, o) && !o.locked && o.source_index(time, engine.project.fps).is_some() && o.contains(here, engine.project.aspect())
+                };
+                let item = engine.project.front_first().into_iter().find(on).map_or(Selected::None, |o| Selected::Overlay(o.id));
+                self.anchor = None;
+                out.push(Action::Select { item });
+            }
             Some(drag) => self.take(drag.item(), drag.anchor(), engine, out),
             None => {
                 self.anchor = None;
@@ -494,7 +505,9 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     let time = p.time_of(engine.slot());
     let shows = |o: &&Overlay| o.source_index(time, p.fps).is_some();
     let overlay = p.front_first().into_iter().filter(usable).filter(shows).find(|o| o.contains(here, p.aspect()));
-    if let Some(overlay) = overlay {
+    // The bright part is what one takes hold of, unless a reference was chosen before.
+    let chosen = |o: &Overlay| engine.selected == Selected::Overlay(o.id);
+    if let Some(overlay) = overlay.filter(|o| p.shape.is_none() || chosen(o)) {
         return Some(Drag::Move { overlay: overlay.clone(), from: here });
     }
     let shape = p.shape?;
@@ -767,12 +780,11 @@ fn paint_path(painter: &Painter, view: View, guide: &Guide) {
 }
 
 /// `every`: for how many frames a picture is up. The marks between two pictures are shorter.
-fn paint_guide(painter: &Painter, view: View, guide: &Guide, time: usize, every: usize) {
+fn paint_guide(painter: &Painter, view: View, guide: &Guide, current: Option<usize>, every: usize) {
     let [r, g, b] = guide.color;
     let color = Color32::from_rgb(r, g, b);
     paint_path(painter, view, guide);
     let marks = guide.tick_marks();
-    let current = guide.tick_for(time);
     for (i, mark) in marks.iter().enumerate() {
         let now = current == Some(i);
         let long = if now { 1.5 } else if i % every.max(1) == 0 { 1.0 } else { 0.35 };

@@ -485,6 +485,13 @@ impl App {
         // Slower than what can harm anyone, which begins at three a second.
         const BLINK: f64 = 0.8;
         const TAP: f64 = 0.3;
+        if self.engine.recording().is_some() {
+            (self.flip.blinking, self.flip.down, self.now.blinking) = (None, None, false);
+            if std::mem::take(&mut self.flip.on) {
+                out.push(Action::Flip { on: false });
+            }
+            return;
+        }
         let now = ctx.input(|i| i.time);
         let quiet = self.engine.ui.dialog.is_none() && !self.dialogs.renaming() && !ctx.text_edit_focused();
         let down = quiet && (ctx.input(|i| i.key_down(Key::F) && !i.modifiers.command) || self.now.flip);
@@ -575,7 +582,7 @@ impl App {
                 if let Some(i) = frame {
                     let first = project.held(i).0;
                     let pinned = project.frames[first].pin.is_some();
-                    if engine.playing() || !pinned {
+                    if !engine.ui.big && (engine.playing() || !pinned) {
                         // What is wrong can be typed at once, also while the film goes on.
                         self.now.note = Some((project.frames[first].id, true));
                     }

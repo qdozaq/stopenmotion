@@ -546,6 +546,8 @@ impl Engine {
             // Angles that were not taken again keep the picture they had.
             let mut pictures = self.project.frames[at].pictures();
             pictures.extend(taken.clone());
+            let last = self.project.held(at).1;
+            self.project.note_taken_out(at, last);
             self.project.replace(at, pictures);
             at
         } else {

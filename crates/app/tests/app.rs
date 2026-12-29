@@ -1061,8 +1061,8 @@ fn what_was_taken_out_can_be_put_back_even_later() {
     assert!(!app.state()["can_undo"].as_bool().unwrap());
     app.input(json!([{ "click": "Project menu" }, { "click": "Pictures taken out…" }]));
     app.act(json!({ "type": "list_taken_out" }));
-    let state = app.input(json!([{ "click": format!("Put back {}", taken[1]) }, { "click": "Close" }]));
-    assert_eq!(files(&state), [taken[2].clone(), taken[1].clone()]);
+    let state = app.input(json!({ "click": format!("Put back {}", taken[1]) }));
+    assert_eq!((files(&state), &state["ui"]["dialog"]), (vec![taken[1].clone(), taken[2].clone()], &Value::Null));
     assert!(app.fail(json!({ "type": "put_back", "file": "../project.json" })).contains("not there"));
     assert_eq!(frames(&app.input(json!({ "key": "U" }))), 1);
 }
@@ -1118,6 +1118,49 @@ fn moving_to_the_live_slot_puts_it_before_that() {
     app.act(json!([{ "type": "set_live_position", "at": 2 }, { "type": "goto_frame", "frame": 0 }]));
     let state = app.input(json!({ "key": "Period" }));
     assert_eq!((files(&state), state["project"]["live_at"].as_u64()), (vec![f[1].clone(), f[0].clone(), f[2].clone()], Some(2)));
+}
+
+#[test]
+fn a_new_title_cuts_a_recording_without_known_words_too() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 40, "project": { "fps": 10 }, "camera": "sim" }));
+    // Blinking when one presses Record must not end it.
+    app.input(json!([{ "key": "ArrowLeft" }, { "key": "Home" }, { "key": "L" }, { "key": "F" }]));
+    app.act(json!({ "type": "start_recording" }));
+    app.until("it goes on", |s| s["recording"]["seconds"].as_f64() > Some(2.4));
+    app.input(json!({ "key": "F" }));
+    let state = app.input(json!({ "key": "Space" }));
+    assert_eq!(state["project"]["overlays"].as_array().unwrap().len(), 1);
+    let state = app.act(json!({ "type": "add_card", "at": 10, "words": { "text": "Two" }, "frames": 20 }));
+    let mut starts: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().map(|o| o["start"].as_i64().unwrap()).collect();
+    starts.sort();
+    assert!(starts.len() == 2 && starts[0] == 0 && (30..=36).contains(&starts[1]), "{starts:?}");
+    assert!(state["notices"].to_string().contains("cut in a pause"));
+}
+
+#[test]
+fn a_picture_goes_back_where_it_was() {
+    let app = App::start();
+    let start = files(&app.post("/simulate", json!({ "frames": 8, "camera": "sim" })));
+    app.act(json!([{ "type": "hold", "frame": 3, "frames": 2 }, { "type": "delete_frames", "from": 3, "to": 4 }, { "type": "goto_live" }]));
+    let state = app.act(json!({ "type": "put_back", "file": start[3] }));
+    let now = files(&state);
+    assert_eq!((&now[3], &now[4], &now[5], state["playhead"]["pos"].as_u64()), (&start[3], &start[3], &start[4], Some(3)));
+    // One that was taken again goes next to the new one.
+    app.act(json!([{ "type": "goto_frame", "frame": 6 }, { "type": "retake_frame", "frame": 6 }]));
+    app.input(json!({ "key": "Space" }));
+    let state = app.act(json!({ "type": "put_back", "file": start[5] }));
+    assert_eq!((&files(&state)[5], &files(&state)[6]), (&start[4], &start[5]));
+}
+
+#[test]
+fn deleting_twice_deletes_two_pictures() {
+    let app = App::start();
+    let state = app.post("/simulate", json!({ "frames": 6, "words": ["one"], "ui": { "timeline_zoom": 60 } }));
+    app.act(json!({ "type": "select", "item": { "overlay": state["project"]["overlays"][0]["id"] } }));
+    app.act(json!({ "type": "goto_frame", "frame": 2 }));
+    let state = app.input(json!([{ "key": "Delete" }, { "key": "Delete" }]));
+    assert_eq!((frames(&state), state["project"]["overlays"].as_array().unwrap().len()), (4, 1));
 }
 
 /// Mean brightness of a square of the screenshot around a canvas point.

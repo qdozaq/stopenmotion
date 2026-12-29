@@ -86,7 +86,21 @@ pub struct Project {
     pub guides: Vec<Guide>,
     pub show_overlays: bool,
     pub overlays: Vec<Overlay>,
+    /// Pictures that were in the film, and where, to put them back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub taken_out: Vec<TakenOut>,
     pub next_id: u64,
+}
+
+/// A picture that was deleted or taken again.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TakenOut {
+    pub pictures: Pictures,
+    /// For how many frames it was held.
+    pub frames: usize,
+    /// The picture before it; empty = it was the first.
+    pub after: String,
 }
 
 impl Default for Project {
@@ -116,6 +130,7 @@ impl Default for Project {
             guides: Vec::new(),
             show_overlays: true,
             overlays: Vec::new(),
+            taken_out: Vec::new(),
             next_id: 1,
         }
     }
@@ -152,10 +167,64 @@ impl Project {
         let before = (0..upto).rev().find_map(chosen);
         let after = (upto..self.frames.len()).find_map(chosen);
         match (before, after) {
-            (Some((a, from)), Some((b, to))) => from + (to - from) * (index - a) as f32 / (b - a) as f32,
+            (Some((a, from)), Some((b, to))) => {
+                // Titles do not count: nobody would see it move there.
+                let filmed = |upto: usize| self.frames[a..upto].iter().filter(|f| f.words.is_none()).count() as f32;
+                let all = filmed(b);
+                if all == 0.0 { to } else { from + (to - from) * filmed(index).min(all) / all }
+            }
             (Some((_, part)), None) | (None, Some((_, part))) => part,
             (None, None) => self.shape_at,
         }
+    }
+
+    /// Remembers where pictures are that are about to go.
+    pub fn note_taken_out(&mut self, from: usize, to: usize) {
+        let mut at = from;
+        while at <= to && at < self.frames.len() {
+            let (first, last) = self.held(at);
+            if self.frames[at].words.is_none() {
+                let file = |f: &Frame| f.pictures().into_values().next().unwrap_or_default();
+                let before = self.frames[..first].iter().rfind(|f| f.words.is_none()).map_or(String::new(), file);
+                let pictures = self.frames[at].pictures();
+                self.taken_out.retain(|t| t.pictures != pictures);
+                self.taken_out.push(TakenOut { pictures, frames: last - first + 1, after: before });
+            }
+            at = last + 1;
+        }
+        let much = self.taken_out.len().saturating_sub(2000);
+        self.taken_out.drain(..much);
+    }
+
+    /// Puts a picture back where it was, or if nobody knows, at `else_at`. Returns its first frame.
+    pub fn put_back(&mut self, file: &str, else_at: usize) -> usize {
+        let known = self.taken_out.iter().position(|t| t.pictures.values().any(|f| f == file));
+        let Some(known) = known.map(|i| self.taken_out.remove(i)) else {
+            let at = else_at.min(self.frames.len());
+            self.insert_shots(at, vec![Pictures::from([(self.view, file.to_owned())]); self.per_picture]);
+            return at;
+        };
+        // If the one before it is gone too, then after the one before that, and so on.
+        let mut after = known.after.clone();
+        let mut at = else_at.min(self.frames.len());
+        for _ in 0..=self.taken_out.len() {
+            if after.is_empty() {
+                at = self.frames.iter().take_while(|f| f.words.is_some()).count();
+                break;
+            }
+            if let Some(i) = self.frames.iter().rposition(|f| f.pictures().values().any(|f| *f == after)) {
+                at = self.held(i).1 + 1;
+                break;
+            }
+            match self.taken_out.iter().find(|t| t.pictures.values().any(|f| *f == after)) {
+                Some(before) => after = before.after.clone(),
+                None => break,
+            }
+        }
+        let mut pictures = known.pictures;
+        pictures.retain(|angle, _| self.has_angle(*angle));
+        self.insert_shots(at, vec![pictures; known.frames.clamp(1, crate::holds::MAX_HOLD)]);
+        at
     }
 
     /// Chooses the part that is shown at a picture; None = no longer there, but on the way.
@@ -280,7 +349,14 @@ impl Project {
         let words: Vec<Option<Words>> = self.frames[from..=to].iter().map(|f| f.words.clone()).collect();
         let copies: Vec<Pictures> = self.frames[from..=to].iter().map(|f| f.pictures()).collect();
         let n = self.insert_shots(to + 1, copies);
-        self.frames[to + 1..=to + n].iter_mut().zip(words).for_each(|(f, words)| f.words = words);
+        // A copy of a title is another title.
+        let mut ids = std::collections::HashMap::new();
+        for (i, words) in (to + 1..=to + n).zip(words) {
+            self.frames[i].words = words.map(|w| {
+                let id = *ids.entry(w.id).or_insert_with(|| self.new_id());
+                Words { id, ..w }
+            });
+        }
         n
     }
 
@@ -356,6 +432,7 @@ impl Project {
         self.onion.after = self.onion.after.min(20);
         self.sanitize_angles();
         self.frames.iter_mut().filter_map(|f| f.words.as_mut()).for_each(Words::sanitize);
+        self.taken_out.retain(|t| t.pictures.values().all(|file| crate::store::is_plain(file)));
         for g in &mut self.guides {
             sanitize_guide(g);
         }
@@ -386,6 +463,20 @@ impl Project {
             }
         }
         self.next_id = next;
+        // Titles from before they had ids, or copied by hand: each run is one of its own.
+        let mut seen = std::collections::HashSet::new();
+        let mut i = 0;
+        while i < self.frames.len() {
+            let last = self.held(i).1;
+            if let Some(id) = self.frames[i].words.as_ref().map(|w| w.id)
+                && (id == 0 || !seen.insert(id))
+            {
+                let new = self.new_id();
+                seen.insert(new);
+                self.frames[i..=last].iter_mut().filter_map(|f| f.words.as_mut()).for_each(|w| w.id = new);
+            }
+            i = last + 1;
+        }
         self.untangle();
     }
 }
@@ -646,6 +737,19 @@ mod tests {
         p.frames[1].part = Some(f32::NAN);
         p.sanitize();
         assert_eq!((p.part_at(1), project(0).part_at(5)), (0.3, 0.5));
+    }
+
+    #[test]
+    fn pictures_go_back_where_they_were() {
+        let mut p = project(6);
+        p.hold(2, 3);
+        // 0 1 2 2 2 3 4 5
+        p.note_taken_out(0, 4);
+        p.remove(0, 4);
+        assert_eq!((files(&p).as_str(), p.put_back("0", 9)), ("345", 0));
+        assert_eq!((p.put_back("2", 9), files(&p).as_str()), (1, "0222345"), "1 is not there, but 0 is");
+        assert_eq!((p.put_back("1", 9), files(&p).as_str()), (1, "01222345"));
+        assert_eq!((p.put_back("x", 99), p.taken_out.len(), p.live_at), (8, 0, 9));
     }
 
     #[test]

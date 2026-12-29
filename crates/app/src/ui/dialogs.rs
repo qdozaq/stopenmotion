@@ -195,7 +195,7 @@ impl Dialogs {
                     Dialog::Keys => keys::show(ui, engine),
                     Dialog::TakenOut => taken_out(ui, engine, images, out),
                     Dialog::NewFilm => self.new_film(ui, engine, out),
-                    Dialog::Export => self.export(ui, engine, headless, out),
+                    Dialog::Export => self.export(ui, engine, images, headless, out),
                     Dialog::ImportOverlay => self.reference(ui, engine, headless, false, out),
                     Dialog::AddSound => self.reference(ui, engine, headless, true, out),
                     Dialog::Cameras => self.cameras.show(ui, engine, out),
@@ -252,7 +252,7 @@ impl Dialogs {
     }
 
     /// Returns true to close.
-    fn export(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
+    fn export(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, headless: bool, out: &mut Actions) -> bool {
         let e = &mut self.export;
         // The film as it will be in this file.
         let mut project = engine.project.clone();
@@ -376,6 +376,9 @@ impl Dialogs {
             }
         });
 
+        if project.shape.is_some() {
+            glimpses(ui, engine, project, images);
+        }
         let [a, b] = e.range;
         let paths: Vec<PathBuf> = angles.iter().map(|a| e.out(project, *a)).collect();
         ui.add_space(4.0);
@@ -718,10 +721,29 @@ impl Dialogs {
     }
 }
 
+/// A few pictures as they will be in the file, or someone sends a film of an empty table.
+fn glimpses(ui: &mut Ui, engine: &Engine, film: &Project, images: &mut Images) {
+    let filmed: Vec<usize> = (0..film.frames.len()).filter(|i| film.frames[*i].words.is_none()).collect();
+    let Some(last) = filmed.len().checked_sub(1) else { return };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for part in 0..5 {
+            let i = filmed[last * part / 4];
+            let (rect, _) = ui.allocate_exact_size(vec2(80.0, 80.0), egui::Sense::hover());
+            if let Some(texture) = engine.frame_path(i).and_then(|p| images.get(&p, Size::Thumb, 1.0)) {
+                super::timeline::paint_film_thumb(ui.painter(), &texture, rect, film, film.part_at(i));
+            }
+        }
+    });
+    ui.weak("From the start to the end. To choose which part is shown, close this and drag the bright part in the picture.");
+}
+
 /// The tin of offcuts: what was deleted or taken again is still there, also after closing the app.
 fn taken_out(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) -> bool {
+    let mut chosen = false;
     ui.heading("Pictures taken out");
-    ui.weak("Deleted pictures, and those you have taken again, are kept with the film. Click one to put it back.");
+    ui.weak("Deleted pictures, and those you have taken again, are kept with the film. Click one to put it back where it was.");
     ui.add_space(8.0);
     let height = (ui.ctx().content_rect().height() - 210.0).clamp(160.0, 520.0);
     egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
@@ -750,11 +772,13 @@ fn taken_out(ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Action
                 };
                 if r.clicked() {
                     out.push(Action::PutBack { file });
+                    chosen = true;
                 }
             }
         });
     });
-    done(ui)
+    // It goes back to where it was, and there one is taken.
+    done(ui) || chosen
 }
 
 /// Runs a system dialog, except without a window, where it would wait for nobody.

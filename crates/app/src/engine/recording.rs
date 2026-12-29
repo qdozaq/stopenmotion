@@ -80,6 +80,8 @@ impl Engine {
 
     /// Ends it, and with `keep` puts it in the timeline.
     pub(super) fn stop_recording(&mut self, keep: bool) -> Outcome {
+        // Whoever ends it before it has begun has changed their mind.
+        let keep = keep && self.speak_at().is_none();
         let take = self.take.take().ok_or("Nothing is being recorded")?;
         self.halt();
         self.go(self.project.pos_of(Slot::Frame(take.from.min(self.project.frames.len()))));
@@ -123,6 +125,7 @@ impl Engine {
         // Looks for words only if that needs no download, which nobody has asked for.
         let words = speech::find(&self.settings.speech_model, &self.models_dir()).is_some();
         self.finish(Done::Overlay(Box::new(overlay), words), self.epoch);
+        self.notify(Level::Info, "sound", "recording kept", format!("Recording {number} is in the timeline"), None);
         self.save_now()
     }
 
@@ -137,7 +140,7 @@ impl Engine {
     }
 }
 
-const RECORDED: &str = "recorded here";
+pub(super) const RECORDED: &str = "recorded here";
 
 /// The frame a recording starts in, and its samples from the beginning of that frame on.
 fn placed(mut samples: Vec<i16>, late: f64, fps: f64) -> (usize, Vec<i16>) {

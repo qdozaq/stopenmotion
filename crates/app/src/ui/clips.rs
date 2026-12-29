@@ -14,14 +14,13 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use stopenmotion_core::{Overlay, Project};
 
-const ROW: f32 = 32.0;
 /// Of sounds: the words above the waveform.
 const SOUND_ROW: f32 = 56.0;
 const WORDS: f32 = 17.0;
 const SPACE: f32 = 4.0;
 /// Always this high, or the picture and Take picture would move with everything that is added. More
 /// rows than fit get lower ones.
-const MOST: f32 = 92.0;
+const MOST: f32 = 84.0;
 const EDGE: f32 = 7.0;
 
 #[derive(Default)]
@@ -47,15 +46,18 @@ enum Part {
 
 fn row_heights(project: &Project) -> Vec<f32> {
     let sound = |row| project.overlays.iter().any(|o| o.row == row && o.is_sound());
-    let heights: Vec<f32> =
-        (0..project.rows()).map(|row| if sound(row) { SOUND_ROW } else { ROW }).collect();
-    let fit = MOST / heights.iter().sum::<f32>().max(1.0);
-    heights.into_iter().map(|h| (h * fit).max(12.0)).collect()
+    let rows: Vec<bool> = (0..project.rows()).map(sound).collect();
+    let sounds = rows.iter().filter(|s| **s).count() as f32;
+    let others = rows.len() as f32 - sounds;
+    // The words are what one animates to, so sounds keep room for them, and the others fold.
+    let folded = (MOST - others * 12.0).max(sounds * 42.0) / sounds.max(1.0);
+    let sound_row = folded.min(if others > 0.0 { SOUND_ROW } else { MOST });
+    let other_row = ((MOST - sounds * sound_row) / others.max(1.0)).max(12.0);
+    rows.into_iter().map(|sound| if sound { sound_row } else { other_row }).collect()
 }
 
 pub fn height(project: &Project) -> f32 {
-    let rows = row_heights(project).iter().sum::<f32>();
-    if project.rows() > 0 { rows.max(MOST) + SPACE } else { 0.0 }
+    row_heights(project).iter().sum::<f32>().max(MOST) + SPACE
 }
 
 /// Where things are on screen.
@@ -155,6 +157,11 @@ impl Clips {
         let project = &engine.project;
         if project.overlays.is_empty() {
             self.drag = None;
+            // It is there from the start, or the picture would shrink with the first sound.
+            let place = Rect::from_x_y_ranges(ui.clip_rect().x_range(), area.y_range()).shrink2(vec2(12.0, 6.0));
+            ui.painter().rect_stroke(place, 6.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+            let text = "Drop a sound here, or a video to animate after";
+            ui.painter().text(place.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme::WEAK.gamma_multiply(0.8));
             return;
         }
         let layout = Layout::new(project, area, left, cell);

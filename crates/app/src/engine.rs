@@ -574,14 +574,16 @@ impl Engine {
 
     fn apply(&mut self, mut action: Action) -> Outcome {
         if self.take.is_some()
-            && !matches!(action, Action::StartRecording | Action::StopRecording { .. } | Action::Ui { .. } | Action::Dismiss { .. } | Action::RefreshCameras)
+            && !matches!(action, Action::StartRecording | Action::StopRecording { .. } | Action::Ui { .. } | Action::Dismiss { .. } | Action::RefreshCameras | Action::Flip { .. })
         {
             // The film runs along with the voice. Whatever interferes with that ends the recording,
             // which is kept: it is more likely to be missed than unwanted.
             if matches!(action, Action::Capture) {
                 return Err("Stop the recording first".into());
             }
-            let _ = self.stop_recording(true);
+            if let Err(e) = self.stop_recording(true) {
+                self.notify(Level::Error, "sound", "recording not kept", e, None);
+            }
             if matches!(action, Action::Stop | Action::TogglePlay) {
                 return Ok(());
             }
@@ -779,8 +781,9 @@ impl Engine {
                 if !self.edit("delete") {
                     self.deleted = 0;
                 }
+                self.project.note_taken_out(from, to);
                 if self.project.has_title(from..=to) {
-                    self.project.with_titles(|p| p.remove(from, to));
+                    self.project.with_titles(false, |p| p.remove(from, to));
                 } else {
                     self.project.remove(from, to);
                 }
@@ -801,12 +804,19 @@ impl Engine {
                     },
                     other => other,
                 });
+                // The next Delete is about the picture that is there now, not about something that was
+                // selected before.
+                self.selected = Selected::None;
+                self.picked = match self.slot() {
+                    Slot::Frame(i) => Some(self.project.held(i)),
+                    _ => None,
+                };
             }
             Action::DuplicateFrames { from, to } => {
                 self.check_frames(from, to)?;
                 self.edit("duplicate");
                 let n = if self.project.has_title(from..=to) {
-                    self.project.with_titles(|p| p.duplicate(from, to))
+                    self.project.with_titles(false, |p| p.duplicate(from, to))
                 } else {
                     self.project.duplicate(from, to)
                 };
@@ -822,7 +832,7 @@ impl Engine {
                     let was = self.slot();
                     self.edit(&format!("hold {}", self.project.frames[first].id));
                     if self.project.has_title(first..=last) {
-                        self.project.with_titles(|p| p.hold(i, frames));
+                        self.project.with_titles(false, |p| p.hold(i, frames));
                     } else {
                         self.project.hold(i, frames);
                     }
@@ -841,7 +851,7 @@ impl Engine {
                 let there = self.project.time_at(pos as i64).max(0) as usize;
                 let titles = self.project.has_title(from.min(there)..=to.max(there).min(self.project.frames.len() - 1));
                 let moved = if titles {
-                    self.project.with_titles(|p| p.move_frames(from, to, pos))
+                    self.project.with_titles(true, |p| p.move_frames(from, to, pos))
                 } else {
                     self.project.move_frames(from, to, pos)
                 };
@@ -874,19 +884,15 @@ impl Engine {
                     return Err("That picture is not there".into());
                 }
                 self.end_retake();
-                let (slot, at) = (self.slot(), match self.slot() {
+                let at = match self.slot() {
                     Slot::Frame(i) => self.project.held(i).1 + 1,
                     _ => self.project.live_at,
-                });
-                self.edit("put back");
-                let n = self.project.per_picture;
-                self.project.insert_shots(at, vec![Pictures::from([(self.project.view, file.clone())]); n]);
-                self.pos = match slot {
-                    Slot::Frame(_) => self.project.pos_of(Slot::Frame(at)),
-                    _ => self.project.live_at,
                 };
-                self.picked = None;
-                self.taken_out.retain(|p| p.file_name().is_none_or(|n| n.to_string_lossy() != file));
+                self.edit("put back");
+                let at = self.project.put_back(&file, at);
+                self.taken_out = files::unused(&store::frames_dir(&self.dir), &self.project);
+                // To see where it went.
+                self.go(self.project.pos_of(Slot::Frame(at)));
             }
             Action::KeepOld => {
                 let id = self.retake.as_ref().ok_or("No picture is being taken again")?.id;
@@ -939,26 +945,14 @@ impl Engine {
                 let frames = frames.clamp(1, stopenmotion_core::holds::MAX_HOLD);
                 let there = at.unwrap_or(self.project.frames.len()).min(self.project.frames.len());
                 let before_all = at == Some(0) && self.project.frames.is_empty();
-                if there < self.project.frames.len() {
-                    // A voice that goes on across the new title is cut there, or all it says after
-                    // that would come too early. Music just goes on.
-                    let fps = self.project.fps;
-                    let across = |o: &&Overlay| {
-                        let voice = self.sound(o).and_then(|s| s.words.as_ref()).is_some_and(|w| !w.words.is_empty());
-                        voice && o.start < there as i64 && o.end(fps).is_some_and(|end| end > there as i64)
-                    };
-                    let voices: Vec<u64> = self.project.overlays.iter().filter(across).map(|o| o.id).collect();
-                    for id in voices {
-                        self.project.cut_overlay(id, there as i64);
-                    }
+                let mut cut = false;
+                if next || there < self.project.frames.len() {
+                    cut = self.cut_for_title(there);
                 }
-                let first = self.project.add_card(there, words, &file, frames);
-                if next {
-                    self.project.live_at = first + frames;
-                }
-                if before_all {
-                    // It is the title of what is still to be filmed.
-                    self.project.live_at = self.project.frames.len();
+                let first = self.project.add_card(there, words, &file, frames, next || before_all);
+                if cut {
+                    let text = "Your voice was cut in a pause at the new title, so that it stays with its pictures.";
+                    self.offer_undo("voice cut", text.into());
                 }
                 self.selected = Selected::None;
                 self.go(self.project.pos_of(Slot::Frame(first)));
@@ -1255,6 +1249,8 @@ impl Engine {
                 let same = self.lock.is_some() && path.canonicalize().ok() == self.dir.canonicalize().ok();
                 let lock = if same { None } else { store::lock(&path)? };
                 self.leave_project()?;
+                // Which may have given the folder its name.
+                let path = if same { self.dir.clone() } else { path };
                 let loaded = store::load(&path)?;
                 let lock = if same { self.lock.take() } else { lock };
                 self.enter_project(path, loaded.project, lock);
@@ -1415,6 +1411,37 @@ impl Engine {
     /// The film as it is without what is only for the moment.
     fn lasting(&self) -> Project {
         Project { live_at: self.next_at(), ..self.project.clone() }
+    }
+
+    /// Cuts what runs across the place of a new title, so that it goes on after it: references, and
+    /// voices, these in the first pause from there on. Music just plays on. True if a voice was cut.
+    fn cut_for_title(&mut self, there: usize) -> bool {
+        let (fps, at) = (self.project.fps, there as i64);
+        let across = |o: &&Overlay| !o.locked && !o.looped && !o.is_text() && o.start < at && o.end(fps).is_some_and(|end| end > at);
+        let mut cuts = Vec::new();
+        for clip in self.project.overlays.iter().filter(across) {
+            if !clip.is_sound() {
+                cuts.push((clip.id, at, false));
+                continue;
+            }
+            let Some(sound) = self.sound(clip) else { continue };
+            let voice = clip.source == recording::RECORDED || sound.words.as_ref().is_some_and(|w| !w.words.is_empty());
+            if voice {
+                // The quietest place within half a second, the first of several.
+                let loud = |time: i64| {
+                    let units = |t: f64| clip.source_at(t, fps).unwrap_or(0.0);
+                    sound.peak(units(time as f64 - 0.3), units(time as f64 + 0.3))
+                };
+                let end = clip.end(fps).unwrap_or(at);
+                let last = (at + (fps * 0.5).ceil() as i64).min(end - 1).max(at);
+                let quiet = (at..=last).min_by(|a, b| loud(*a).total_cmp(&loud(*b))).unwrap_or(at);
+                cuts.push((clip.id, quiet, true));
+            }
+        }
+        for (id, at, _) in &cuts {
+            self.project.cut_overlay(*id, *at);
+        }
+        cuts.iter().any(|c| c.2)
     }
 
     /// Moves the playhead. The frame it lands on is picked, so that Delete means that frame
@@ -2236,9 +2263,10 @@ impl Engine {
     /// Finishes with the current project, so that nothing of it is lost.
     fn leave_project(&mut self) -> Outcome {
         self.halt();
-        if self.take.is_some() {
-            // It is more likely to be missed than unwanted.
-            let _ = self.stop_recording(true);
+        if self.take.is_some()
+            && let Err(e) = self.stop_recording(true)
+        {
+            self.notify(Level::Error, "sound", "recording not kept", e, None);
         }
         while let Ok(message) = self.rx.try_recv() {
             self.receive(message);

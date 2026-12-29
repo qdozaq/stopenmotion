@@ -224,9 +224,10 @@ impl Now {
             _ => RichText::new(icon::TIMER).size(17.0).into(),
         };
         let button = Button::new(text).min_size(vec2(36.0, 30.0));
-        let menu = egui::containers::menu::MenuButton::from_button(button)
-            .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
-        let (r, _) = menu.ui(ui, |ui| {
+        let r = ui.add(button);
+        // Upwards: below is Take picture.
+        let menu = egui::Popup::menu(&r).align(egui::RectAlign::TOP_END);
+        menu.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_width(230.0);
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
             ui.strong("Timer");
@@ -237,7 +238,11 @@ impl Now {
                 let field = egui::DragValue::new(every).range(1.0..=86_400.0).speed(0.1).max_decimals(1).suffix(" seconds");
                 ui.add(field).accessible_name("Seconds between pictures");
             });
-            if theme::primary_button(ui, "Start", engine.can_capture()).accessible_name("Start the timer").clicked() {
+            let start = ui.add_enabled_ui(engine.can_capture(), |ui| {
+                let text = RichText::new("Start").color(theme::ON_ACCENT).strong();
+                ui.add_sized([84.0, 28.0], Button::new(text).fill(ACCENT)).accessible_name("Start the timer")
+            });
+            if start.inner.clicked() {
                 out.push(Action::SetTimer { seconds: Some(*every) });
                 ui.close();
             }
@@ -324,7 +329,7 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             dot = Some(ACCENT);
             ("Keep still".to_owned(), "taking the picture".to_owned())
         }
-        _ if deed.is_some() => {
+        _ if deed.is_some_and(|d| d.good || engine.ui.big || engine.ui.simple || !engine.notices.iter().any(|n| n.text == d.text)) => {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
             let Deed { text, more, .. } = deed.expect("it was just there");
             let done = deed.is_some_and(|d| d.good);

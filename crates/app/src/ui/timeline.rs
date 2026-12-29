@@ -22,7 +22,7 @@ pub const GAP: f32 = 2.0;
 
 /// The whole panel. It depends on how many rows of references there are.
 pub fn height(engine: &Engine) -> f32 {
-    BAR + RULER + CELL + clips::height(&engine.project) + 24.0
+    BAR + RULER + CELL + clips::height(&engine.project) + 14.0
 }
 
 #[derive(Default)]
@@ -343,7 +343,11 @@ impl Timeline {
                 Slot::Frame(i) if ui.input(|i| i.modifiers.shift) => {
                     out.push(Action::SelectFrames { range: Some([anchor, i]) });
                 }
-                _ => out.push(Action::Goto { pos }),
+                _ => {
+                    // One thing at a time: Delete must not find a sound after the picture.
+                    out.push(Action::Select { item: crate::action::Selected::None });
+                    out.push(Action::Goto { pos });
+                }
             }
         }
         if r.drag_started_by(egui::PointerButton::Primary)
@@ -500,7 +504,7 @@ impl Timeline {
 }
 
 /// A picture as the film shows it.
-fn paint_film_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect, project: &stopenmotion_core::Project, at: f32) {
+pub fn paint_film_thumb(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect, project: &stopenmotion_core::Project, at: f32) {
     let ((w, h), (width, height)) = (project.film_size(project.view), project.size_of(project.view));
     if (w, h) == (width, height) {
         // Whole, however small: from the middle alone one cannot tell what is in it.

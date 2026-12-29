@@ -16,6 +16,6 @@ pub use angles::{Angle, Pictures};
 pub use guide::{Anchor, Easing, Guide};
 pub use onion::Onion;
 pub use overlay::{Kind, Overlay, Timing};
-pub use project::{Frame, Project, Slot};
+pub use project::{Frame, Project, Slot, TakenOut};
 pub use pt::Pt;
 pub use words::Words;
