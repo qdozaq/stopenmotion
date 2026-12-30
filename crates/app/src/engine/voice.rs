@@ -44,7 +44,7 @@ impl Engine {
             (Ear::Failed(why), _) | (_, Some(Spotting::Failed(why))) => Hearing::Failed(why),
             (_, None) => Hearing::Starting("Downloading the speech model"),
             (Ear::Opening, _) => Hearing::Starting("Opening the microphone"),
-            (_, Some(Spotting::Loading)) => Hearing::Starting("Loading the speech model"),
+            (_, Some(Spotting::Loading)) => Hearing::Starting("Getting ready"),
             (Ear::Running { level }, Some(Spotting::Ready)) => Hearing::Listening(level),
         })
     }
@@ -65,17 +65,13 @@ impl Engine {
         json!({ "word": self.settings.voice_word, "state": state, "heard": self.last_heard().map(|h| h.0) })
     }
 
-    /// The model it needs, and how much there is to download first, if it is not there.
+    /// How much there is to download first, if anything.
     pub fn voice_download(&self) -> Option<u64> {
-        let (id, bytes) = self.voice_model();
-        speech::find(id, &self.models_dir()).is_none().then_some(bytes)
+        self.voice_needs().map(|m| m.bytes)
     }
 
-    fn voice_model(&self) -> (&'static str, u64) {
-        let models = speech::models();
-        // The one chosen for transcripts, as its language is the user's.
-        let model = models.iter().find(|m| m.id == self.settings.speech_model).unwrap_or(&models[0]);
-        (model.id, model.bytes)
+    fn voice_needs(&self) -> Option<&'static speech::Model> {
+        speech::needs(&self.models_dir(), &self.settings.speech_model)
     }
 
     pub(super) fn set_voice(&mut self, on: bool, word: Option<String>) -> Outcome {
@@ -85,6 +81,9 @@ impl Engine {
                 return Err("Choose a word or a short phrase to say".into());
             }
             if word != self.settings.voice_word {
+                if let Some(spotter) = self.voice.as_ref().and_then(|v| v.parts.as_ref()?.spotter.as_ref()) {
+                    spotter.expect(&word);
+                }
                 self.settings.voice_word = word;
                 self.settings_dirty = Some(Instant::now());
             }
@@ -102,17 +101,18 @@ impl Engine {
         if self.silent {
             return Ok(());
         }
-        let (id, _) = self.voice_model();
-        let models = self.models_dir();
-        if let Some(path) = speech::find(id, &models) {
-            self.voice_ready(path);
-        } else if !self.jobs.iter().any(|j| j.label == FETCHING) {
+        let Some(model) = self.voice_needs() else {
+            self.voice_ready();
+            return Ok(());
+        };
+        if !self.jobs.iter().any(|j| j.label == FETCHING) {
+            let models = self.models_dir();
             self.start_job(FETCHING, true, move |progress| {
                 let mut step = |done: f32| {
                     progress.set(done);
                     !progress.is_cancelled()
                 };
-                speech::download(id, &models, &mut step).map(Done::VoiceModel).map_err(|e| match e {
+                speech::download(model.id, &models, &mut step).map(|_| Done::VoiceModel).map_err(|e| match e {
                     speech::Error::Cancelled => "cancelled".to_owned(),
                     speech::Error::Failed(reason) => reason,
                 })
@@ -121,10 +121,11 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn voice_ready(&mut self, model: PathBuf) {
-        let wake = self.wake.clone();
+    pub(super) fn voice_ready(&mut self) {
+        let (wake, models, model) = (self.wake.clone(), self.models_dir(), self.settings.speech_model.clone());
+        let word = self.settings.voice_word.clone();
         if let Some(parts) = self.voice.as_mut().and_then(|v| v.parts.as_mut()) {
-            parts.spotter = Some(Spotter::start(model, wake));
+            parts.spotter = Some(Spotter::start(&models, &model, &word, wake));
         }
     }
 

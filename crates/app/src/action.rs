@@ -41,7 +41,7 @@ pub enum Action {
     SetTimer { seconds: Option<f64> },
     /// Captures a frame when a word is said, for hands that are full. It has to be said by itself, not in a sentence.
     /// Turned on, the microphone listens until this is turned off or the app quits; macOS asks the user for access
-    /// the first time. Runs locally; downloads a speech model if there is none yet. Pauses during playback, voice-over
+    /// the first time. Runs locally, with the dictation of macOS 26 or a small built-in model; only on older macOS it downloads one. Pauses during playback, voice-over
     /// recording and while a dialog is open. `voice_trigger` in the state has what was heard last.
     SetVoiceTrigger {
         on: bool,

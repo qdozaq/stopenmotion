@@ -1,11 +1,10 @@
 //! A thread that listens for short utterances and tells what was said, with a model that stays
 //! loaded.
 
-use crate::engine::{Engine, check};
-use crate::timing::whole_words;
+use crate::Model;
 use crate::utterances::Utterances;
 use crate::{Error, RATE};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -42,6 +41,7 @@ pub struct Spotter {
     shared: Arc<Shared>,
     sound: Sender<Chunk>,
     stop: CancelToken,
+    phrase: Arc<Mutex<String>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -64,21 +64,82 @@ struct Shared {
 /// Sound and when it had come.
 struct Chunk(Vec<f32>, Instant);
 
+/// What finds the words here.
+enum With {
+    /// That of the system. Nothing to download, and as good as the large models at single words.
+    #[cfg(dictation)]
+    Dictation,
+    /// The one that is part of the app.
+    #[cfg(not(target_os = "macos"))]
+    Small,
+    /// One for transcripts, by its id: on a Mac that is too old for the first.
+    #[cfg(target_os = "macos")]
+    Model(&'static Model),
+}
+
+fn with(model: &str) -> With {
+    #[cfg(dictation)]
+    if crate::dictation::exists() {
+        return With::Dictation;
+    }
+    #[cfg(target_os = "macos")]
+    return With::Model(crate::models().iter().find(|m| m.id == model).unwrap_or(&crate::models()[0]));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = model;
+        With::Small
+    }
+}
+
+/// The model that has to be downloaded into `dir` before a `Spotter` can start, if there is one. `model` is the
+/// one for transcripts, which is used where there is nothing better.
+pub fn needs(dir: &Path, model: &str) -> Option<&'static Model> {
+    match with(model) {
+        #[cfg(dictation)]
+        With::Dictation => None,
+        #[cfg(not(target_os = "macos"))]
+        With::Small => {
+            let _ = dir;
+            None
+        }
+        #[cfg(target_os = "macos")]
+        With::Model(model) => Some(model).filter(|m| crate::find(m.id, dir).is_none()),
+    }
+}
+
+/// A second of noise. The first time takes much longer: better with this than when somebody waits for it.
+pub fn hiss() -> Vec<f32> {
+    let hiss = |i: u32| (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65536.0 - 0.5;
+    (0..RATE).map(|i| hiss(i) * 0.02).collect()
+}
+
 impl Spotter {
-    /// `wake` is called on another thread when the state has changed or something was heard.
-    pub fn start(model: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Spotter {
-        Spotter::start_with(wake, move |stop| {
-            check(&model, &mut |_| !stop.is_cancelled())?;
-            let mut engine = Engine::load(&model, stop)?;
-            // The first time takes much longer. Better now than when somebody waits for it.
-            let hiss = |i: u32| (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65536.0 - 0.5;
-            engine.run(&(0..RATE).map(|i| hiss(i) * 0.02).collect::<Vec<_>>())?;
-            Ok(move |samples: &[f32]| {
-                let words = whole_words(engine.run(samples)?);
-                let words: Vec<String> = words.into_iter().map(|w| w.text).collect();
-                Ok(words.join(" "))
-            })
-        })
+    /// `wake` is called on another thread when the state has changed or something was heard. What it `needs` has to
+    /// be in `dir`. It tells whatever is said, but may be better at `phrase`.
+    pub fn start(dir: &Path, model: &str, phrase: &str, wake: Arc<dyn Fn() + Send + Sync>) -> Spotter {
+        let phrase = Arc::new(Mutex::new(phrase.to_owned()));
+        let mut spotter = match with(model) {
+            #[cfg(dictation)]
+            With::Dictation => Spotter::start_with(wake, |_| crate::dictation::load()),
+            #[cfg(not(target_os = "macos"))]
+            With::Small => {
+                let (dir, phrase) = (dir.to_owned(), phrase.clone());
+                Spotter::start_with(wake, move |_| crate::small::load(&dir, phrase))
+            }
+            #[cfg(target_os = "macos")]
+            With::Model(model) => {
+                let path = crate::find(model.id, dir);
+                let path = path.unwrap_or_else(|| dir.join(model.id));
+                Spotter::start_with(wake, move |stop| crate::engine::load_for_words(&path, stop))
+            }
+        };
+        spotter.phrase = phrase;
+        spotter
+    }
+
+    /// Listens for another phrase from now on.
+    pub fn expect(&self, phrase: &str) {
+        *lock(&self.phrase) = phrase.to_owned();
     }
 
     /// `load` gives what recognises an utterance.
@@ -112,6 +173,7 @@ impl Spotter {
             shared,
             sound,
             stop,
+            phrase: Arc::default(),
             thread: thread.ok(),
         }
     }

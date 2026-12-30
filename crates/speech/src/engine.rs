@@ -221,6 +221,19 @@ impl Engine {
     }
 }
 
+/// What a `Spotter` uses where there is nothing better: keeps the model loaded.
+#[cfg(target_os = "macos")]
+pub fn load_for_words(model: &Path, stop: &CancelToken) -> Result<impl FnMut(&[f32]) -> Result<String, Error> + use<>, Error> {
+    check(model, &mut |_| !stop.is_cancelled())?;
+    let mut engine = Engine::load(model, stop)?;
+    engine.run(&crate::spotter::hiss())?;
+    Ok(move |samples: &[f32]| {
+        let words = whole_words(engine.run(samples)?);
+        let words: Vec<String> = words.into_iter().map(|w| w.text).collect();
+        Ok(words.join(" "))
+    })
+}
+
 fn open(path: &Path, stop: &CancelToken, backend: Backend) -> transcribe_cpp::Result<Session> {
     let options = ModelOptions {
         backend,

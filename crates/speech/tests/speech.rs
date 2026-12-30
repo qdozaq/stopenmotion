@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use stopenmotion_speech::{Error, RATE, Word, download, find, models, words};
+use stopenmotion_speech::{Error, RATE, Spotter, Spotting, Word, download, find, is_said, models, needs, words};
 
 /// What macOS's own voice says. `[[slnc 1500]]` makes a pause.
 fn say(text: &str) -> Vec<f32> {
@@ -323,4 +323,33 @@ fn a_downloaded_model_is_found_and_works() {
         (found[8].start - voices[voices.len() - 1].0).abs() < 0.1,
         "{found:?}"
     );
+}
+
+/// With the dictation of the system, which may have to be fetched: hence not among the usual ones.
+#[test]
+#[ignore = "needs macOS 26"]
+fn a_word_is_found_without_a_model() {
+    assert_eq!(needs("/nowhere".as_ref(), "none"), None);
+    let spotter = Spotter::start("/nowhere".as_ref(), "none", "capture", std::sync::Arc::new(|| {}));
+    let start = Instant::now();
+    while spotter.state() == Spotting::Loading {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(spotter.state(), Spotting::Ready);
+    for (text, said) in [("Capture.", true), ("Let's capture this later.", false), ("Chapter.", false)] {
+        let sound = [vec![0.0; 16_000], say(text), vec![0.0; 8_000]].concat();
+        spotter.hear(&sound);
+        let start = Instant::now();
+        let heard = loop {
+            if let Some(heard) = spotter.heard().pop() {
+                break heard;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{text}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(is_said(&heard.text, "capture"), said, "{heard:?}");
+    }
+    drop(spotter);
+    stopenmotion_speech::wait_for_the_end();
 }

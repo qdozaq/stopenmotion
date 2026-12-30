@@ -1,15 +1,19 @@
 //! Finds the words in a recording, on this computer. No UI and no project knowledge.
 
 mod catalog;
+#[cfg(dictation)]
+mod dictation;
 mod download;
 mod engine;
 mod phrase;
 mod pieces;
+#[cfg(not(target_os = "macos"))]
+mod small;
 mod spotter;
 mod timing;
 mod utterances;
 
-pub use spotter::{Heard, Spotter, Spotting, wait_for_the_end};
+pub use spotter::{Heard, Spotter, Spotting, needs, wait_for_the_end};
 use std::path::{Path, PathBuf};
 
 /// A speech recognition model the user can choose.

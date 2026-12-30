@@ -4,18 +4,18 @@
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use stopenmotion_speech::{RATE, Spotter, Spotting, find, is_said, wait_for_the_end};
+use stopenmotion_speech::{RATE, Spotter, Spotting, is_said, needs, wait_for_the_end};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [dir, model, phrase, files @ ..] = &args[..] else {
         return eprintln!("listen <folder with models> <model id> <phrase> <recording>...");
     };
-    let Some(model) = find(model, dir.as_ref()) else {
-        return eprintln!("That model is not there");
-    };
+    if let Some(model) = needs(dir.as_ref(), model) {
+        return eprintln!("{} is not there", model.name);
+    }
     let start = Instant::now();
-    let spotter = Spotter::start(model, Arc::new(|| {}));
+    let spotter = Spotter::start(dir.as_ref(), model, phrase, Arc::new(|| {}));
     while spotter.state() == Spotting::Loading {
         std::thread::sleep(Duration::from_millis(5));
     }

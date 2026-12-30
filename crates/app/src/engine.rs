@@ -143,7 +143,7 @@ enum Done {
     /// The pictures are in the new folder, which this process has locked.
     Copied(PathBuf, Option<store::Lock>),
     /// The model that finds the word to capture by.
-    VoiceModel(PathBuf),
+    VoiceModel,
 }
 
 enum Message {
@@ -1731,7 +1731,7 @@ impl Engine {
 
     fn finish(&mut self, done: Done, epoch: u64) {
         match done {
-            Done::VoiceModel(path) => self.voice_ready(path),
+            Done::VoiceModel => self.voice_ready(),
             Done::Exported(path) => {
                 let text = format!("Exported {}", path.file_name().unwrap_or_default().to_string_lossy());
                 self.notify(Level::Info, "job", "exported", text, Some(path));

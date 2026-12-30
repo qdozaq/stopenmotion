@@ -7,7 +7,7 @@ What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/
 ### New
 
 - **`⌘D` duplicates the selected layer** with its keyframes, or else the frame.
-- **Voice trigger:** captures when you say "capture", or a word of your own, by itself. Beside the intervalometer, or `H`. Recognized on this computer.
+- **Voice trigger:** captures when you say "capture", or a word of your own, by itself. Beside the intervalometer, or `H`. Recognized on this computer, without a download: by the dictation of macOS, or on other systems by a 5 MB model that is part of the app.
 - **Keyframes for layers.** Position, scale, rotation and opacity of videos and images can be animated, and the first three of motion paths. The diamond beside a property in the Layer panel adds or removes a keyframe at the playhead. After that every change, in the panel or in the viewer, is a keyframe there.
 - **Keyframes in the timeline.** A layer opens to a line for each animated property. Keyframes can be dragged, selected with a marquee, also across layers, and have a menu. Closed, the clip shows a summary that can be dragged too.
 - **Properties of keyframes in the Layer panel:** frame, value, interpolation (linear, ease, smooth, hold) and the curve to the next one, for one or many at once.
