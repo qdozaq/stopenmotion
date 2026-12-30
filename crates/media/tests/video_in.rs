@@ -6,7 +6,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{assert_near, ffmpeg, names, stream};
+use common::{assert_near, ffmpeg, try_ffmpeg, names, stream};
 use stopenmotion_media::{Error, Progress, Trim, extract_frames, probe};
 use tempfile::tempdir;
 
@@ -32,7 +32,10 @@ fn rotated_clip_is_upright() {
     let dir = tempdir().unwrap();
     let (flat, rotated) = (dir.path().join("flat.mp4"), dir.path().join("rotated.mp4"));
     ffmpeg(&format!("-f lavfi -i testsrc2=s=320x180:r=10:d=1 {X264}"), &flat);
-    ffmpeg(&format!("-display_rotation 90 -i {} -c copy", flat.display()), &rotated);
+    if try_ffmpeg(&format!("-display_rotation 90 -i {} -c copy", flat.display()), &rotated).is_err() {
+        // Before version 6.
+        ffmpeg(&format!("-i {} -c copy -metadata:s:v rotate=90", flat.display()), &rotated);
+    }
     let info = probe(&rotated).unwrap();
     assert_eq!((info.width, info.height), (180, 320));
     let out = dir.path().join("out");
@@ -150,7 +153,8 @@ fn trim_is_frame_accurate() {
     for (name, fps, codec) in [
         ("a.mkv", "10", "-c:v ffv1"),
         ("b.mkv", "30000/1001", "-c:v ffv1"),
-        ("c.mov", "24", "-c:v libx264 -crf 1"),
+        // Version 5 does not say by itself that such grey uses the full range.
+        ("c.mov", "24", "-c:v libx264 -crf 1 -color_range pc"),
     ] {
         let clip = dir.path().join(name);
         ffmpeg(&format!("{} {codec}", COUNTER.replace("FPS", fps)), &clip);

@@ -25,7 +25,7 @@ fn layouts_are_those_of_the_headers() {
 fn the_library_that_the_user_chose_comes_first() {
     let places = places(Some(OsStr::new("/x/y.dylib")));
     assert_eq!(places[0], PathBuf::from("/x/y.dylib"));
-    assert!(places[1].starts_with("/opt/homebrew/lib"));
+    assert!(places[1].starts_with(if cfg!(target_os = "macos") { "/opt/homebrew/lib" } else { "/usr/local/lib" }));
     let nowhere = PathBuf::from("/nowhere/libgphoto2.dylib");
     assert!(first_that_loads(vec![nowhere.clone(), fake::library_path()]).is_ok());
 

@@ -8,13 +8,18 @@ use stopenmotion_media::{ExportSpec, Format, Progress, find_tool};
 
 /// Runs ffmpeg with space-separated `args`, then `out`.
 pub fn ffmpeg(args: &str, out: &Path) {
+    let done = try_ffmpeg(args, out);
+    assert!(done.is_ok(), "{}", done.unwrap_err());
+}
+
+pub fn try_ffmpeg(args: &str, out: &Path) -> Result<(), String> {
     let result = Command::new(find_tool("ffmpeg").unwrap())
         .args(["-v", "error", "-y"])
         .args(args.split_whitespace())
         .arg(out)
         .output()
         .unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    if result.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&result.stderr).into_owned()) }
 }
 
 /// One value of the first video stream, as ffprobe prints it.
