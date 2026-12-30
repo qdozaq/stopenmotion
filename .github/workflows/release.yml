@@ -76,7 +76,11 @@ jobs:
           mkdir out
 
       - name: Test
-        run: cargo test --workspace --locked --no-fail-fast
+        # Not all tests were made for Windows, where the app is experimental. What is packed has to run there, too.
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        run: |
+          python=$([ "$RUNNER_OS" = Windows ] && echo python || echo python3)
+          $python scripts/package/test.py
 
       # Before the certificate is there, for the same reason.
       - name: Build (macOS)

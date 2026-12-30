@@ -157,7 +157,8 @@ fn unused_path(out_dir: &Path, file: &Path) -> PathBuf {
         .expect("endless")
 }
 
-#[cfg(test)]
+// With scripts in place of yt-dlp.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
