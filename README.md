@@ -234,6 +234,8 @@ cargo test --release -p stopenmotion-phone chrome_ -- --ignored --test-threads=1
 
 It writes the version down, commits, tags and pushes. The tag makes [GitHub Actions](.github/workflows/release.yml) test and build the app for macOS, Linux and Windows and try out each package. Only if that works is the release published (on Windows, where not every test can run, the packed app has to work), and apps in use find it. Pull requests are built the same way, without being published.
 
+The tools that build it have fixed versions, in the workflow and in `scripts/package`. They get no fixes by themselves, so raise them now and then; Rust above all, whose standard library is part of the app.
+
 Three secrets of the repository sign it. `UPDATE_KEY` is the key whose public half is `crates/update/update.pub`: **without it, no installed app can ever be updated again,** so keep a copy. `MAC_CERTIFICATE` and `MAC_CERTIFICATE_PASSWORD` are a certificate made for this app, by which macOS knows a new version for the same app and does not ask for the camera again.
 
 ## Speech models

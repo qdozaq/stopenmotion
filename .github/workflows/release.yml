@@ -1,5 +1,9 @@
 # Builds the app for macOS, Linux and Windows, tests it and tries out what was packed. For a tag such as v1.2.3 it is
 # then published, with signatures for the updater in the app. scripts/release makes such a tag.
+#
+# The tools have fixed versions, so that nobody can slip a changed one into the app: what is downloaded here, the
+# packages of Debian and Homebrew as of a certain day, and actions by their commit. The images of GitHub, with Xcode,
+# Visual Studio and Inno Setup, are as GitHub has them.
 name: Release
 
 on:
@@ -19,6 +23,7 @@ env:
   # Such a build looks for updates.
   STOPENMOTION_RELEASE: "1"
   CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: "1.100.0"
   # Not only for processors like that of the computer that builds it: any with AVX2, so from about 2013 on. And on
   # Windows with the same runtime as the rest.
   TRANSCRIBE_CMAKE_ARGS: "-DGGML_NATIVE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
@@ -38,7 +43,7 @@ jobs:
         include:
           - { name: macOS, os: macos-26 }
           # As old a system as it is to run on: what is built on a newer one does not start there.
-          - { name: Linux, os: ubuntu-24.04, container: "debian:12" }
+          - { name: Linux, os: ubuntu-24.04, container: "debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6" }
           - { name: Windows, os: windows-2022 }
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
@@ -46,19 +51,41 @@ jobs:
     steps:
       - name: Tools (Linux)
         if: runner.os == 'Linux'
+        env:
+          DAY: 20261228T000000Z
+          RUSTUP: 1.29.4
+          RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
         run: |
+          # Debian signs its lists of packages, so http will do.
+          rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+          for part in "debian bookworm" "debian bookworm-updates" "debian-security bookworm-security"; do
+            echo "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://snapshot.debian.org/archive/${part% *}/$DAY ${part#* } main"
+          done > /etc/apt/sources.list
+          echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/retries
           apt-get update
           apt-get install -y build-essential clang cmake curl ffmpeg file git libasound2-dev mesa-vulkan-drivers pkg-config procps python3
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          curl -fsSL --retry 3 -O "https://static.rust-lang.org/rustup/archive/$RUSTUP/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  rustup-init" | sha256sum -c -
+          chmod +x rustup-init
+          ./rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN"
+          rm rustup-init
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Tools (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install ffmpeg
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          # Homebrew checks what it downloads against its list of packages, so it is the list that is fixed.
+          core="$(brew --repository)/Library/Taps/homebrew/homebrew-core"
+          rm -rf "$core"
+          git init -q "$core"
+          git -C "$core" fetch -q --depth 1 https://github.com/Homebrew/homebrew-core 5e36f5355f515f71c2630fdeead9a6e0be531f29
+          git -C "$core" checkout -q FETCH_HEAD
+          HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install ffmpeg
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --no-self-update --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
       - name: Tools (Windows)
         if: runner.os == 'Windows'
-        run: choco install -y --no-progress ffmpeg
+        run: |
+          choco install -y --no-progress ffmpeg --version 9.1.0
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --no-self-update --profile minimal
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +101,18 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir out
+
+      - name: Speech library (Linux, Windows)
+        if: runner.os != 'macOS'
+        run: |
+          folder="$PWD/target/speech-library"
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./scripts/package/speech-library.sh windows "$folder"
+            folder=$(cygpath -w "$folder")
+          else
+            ./scripts/package/speech-library.sh linux "$folder"
+          fi
+          echo "SHERPA_ONNX_ARCHIVE_DIR=$folder" >> "$GITHUB_ENV"
 
       - name: Test
         # Not all tests were made for Windows, where the app is experimental. What is packed has to run there, too.
@@ -162,7 +201,9 @@ jobs:
           merge-multiple: true
       # Apart from the key: what is compiled here runs code of others.
       - name: Signing tool
-        run: cargo install --locked --quiet --version 0.7.0 rsign2
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --no-self-update --profile minimal
+          cargo install --locked --quiet --version 0.7.0 rsign2
       - name: Sign
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
