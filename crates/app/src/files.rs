@@ -164,6 +164,7 @@ pub fn read_upright(path: &Path) -> Result<(DynamicImage, Orientation), String> 
         .and_then(|r| r.with_guessed_format())
         .map_err(|e| fail(&e))?;
     let mut decoder = reader.into_decoder().map_err(|e| fail(&e))?;
+    stopenmotion_media::check_size(&decoder).map_err(|e| fail(&e))?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).map_err(|e| fail(&e))?;
     image.apply_orientation(orientation);

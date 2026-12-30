@@ -18,6 +18,7 @@ mod now;
 mod simple;
 mod theme;
 mod timeline;
+mod updates;
 mod voice;
 
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
@@ -138,6 +139,9 @@ impl App {
         self.engine.tick();
         if let Some(control) = &mut self.control {
             control.poll(&mut self.engine, !self.images.idle(), ctx);
+        }
+        if self.engine.restarting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if let Some(delay) = self.engine.next_frame_in() {
             ctx.request_repaint_after(delay);
@@ -331,6 +335,7 @@ impl App {
                 if ui.add_enabled(!engine.project.frames.is_empty(), export).accessible_name("Export").clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Export)));
                 }
+                updates::button(ui, engine, out);
             });
         });
     }
@@ -936,6 +941,12 @@ fn reveal(path: &std::path::Path) {
     let mut command = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
         c.arg("-R").arg(path);
+        c
+    } else if cfg!(windows) {
+        let mut c = std::process::Command::new("explorer");
+        let mut select = std::ffi::OsString::from("/select,");
+        select.push(path);
+        c.arg(select);
         c
     } else {
         let mut c = std::process::Command::new("xdg-open");

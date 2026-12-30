@@ -44,8 +44,9 @@ pub fn without_password(address: &str) -> String {
 
 /// Shows the camera until the stream is dropped. Keeps trying when the connection is lost.
 pub fn run(address: &str, shared: &Arc<Shared>, inbox: &Receiver<Event>) -> Result<(), String> {
-    let ffmpeg = stopenmotion_media::find_tool("ffmpeg")
-        .ok_or("Network cameras need ffmpeg. Install it with: brew install ffmpeg")?;
+    // Whoever gave it: ffmpeg can also read files.
+    describe(address)?;
+    let ffmpeg = stopenmotion_media::find_tool("ffmpeg").ok_or("Network cameras need ffmpeg. Install it, and try again.")?;
     loop {
         let mut reader = Reader::start(&mut command(&ffmpeg, address), shared)?;
         let mut limit = FIRST_PICTURE;
@@ -100,7 +101,7 @@ struct Reader {
 
 impl Reader {
     fn start(command: &mut Command, shared: &Arc<Shared>) -> Result<Reader, String> {
-        let mut child = command
+        let mut child = stopenmotion_media::quiet(command)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -12,8 +12,10 @@ use crate::usb::Device;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Holder {
     /// Part of macOS. It was made to let go.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     System,
     /// An app that the user can quit.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     App(String),
     /// Nobody, as far as macOS says.
     Unknown,

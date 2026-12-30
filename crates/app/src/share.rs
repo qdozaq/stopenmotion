@@ -91,7 +91,7 @@ pub fn send(_: Way, _: &Path) {}
 
 /// Opens a file with the program for it.
 pub fn play(path: &Path) {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
     if let Ok(mut child) = std::process::Command::new(opener).arg(path).spawn() {
         std::thread::spawn(move || child.wait());
     }

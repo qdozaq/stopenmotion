@@ -226,12 +226,15 @@ fn places(chosen: Option<&OsStr>) -> Vec<PathBuf> {
     } else {
         &["libgphoto2.so.6", "libgphoto2.6.so"]
     };
-    let folders = [
-        "/opt/homebrew/lib",
-        "/usr/local/lib",
-        "/opt/homebrew/opt/libgphoto2/lib",
-        "",
-    ];
+    // Without a folder the system looks for it, on a Mac also in the folder the app was started from. On Windows there
+    // is none, and other users might be able to put one at such a path.
+    let folders: &[&str] = if cfg!(windows) {
+        &[]
+    } else if cfg!(target_os = "macos") {
+        &["/opt/homebrew/lib", "/usr/local/lib", "/opt/homebrew/opt/libgphoto2/lib"]
+    } else {
+        &["/usr/local/lib", ""]
+    };
     let usual = folders.iter().flat_map(|folder| {
         names
             .iter()
@@ -713,6 +716,6 @@ impl Drop for Connection {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "gphoto_tests.rs"]
 mod tests;

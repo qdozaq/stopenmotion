@@ -12,6 +12,8 @@ mod sound;
 mod process;
 mod tools;
 
+pub use pictures::check_size;
+pub use process::quiet;
 pub use tools::find_tool;
 
 use std::path::{Path, PathBuf};

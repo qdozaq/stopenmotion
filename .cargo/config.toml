@@ -1,3 +1,7 @@
 # The oldest macOS the app runs on; the C++ parts would otherwise need the one they are built on.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "14.0"
+
+# The speech recognition for Windows comes built like this. It also spares people from installing Microsoft's runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

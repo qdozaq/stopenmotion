@@ -1,10 +1,13 @@
+// Windows would open a console window with it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use eframe::egui;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use stopenmotion::control::{self, Control};
-use stopenmotion::engine::Options;
+use stopenmotion::engine::{Options, updating};
 use stopenmotion::headless;
-use stopenmotion::settings::Places;
+use stopenmotion::settings::{Places, Settings};
 use stopenmotion::ui::App;
 
 const HELP: &str = "\
@@ -74,7 +77,17 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, String>
     Ok(out)
 }
 
+/// Lets a program without a console window write to the console it was started from.
+#[cfg(windows)]
+fn speak() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // Fails if there is none, and then nobody reads it.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    speak();
     if let Some(code) = stopenmotion::agent::cli::run(std::env::args_os().skip(1)) {
         return code;
     }
@@ -91,7 +104,14 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
-    match parse(std::env::args_os().skip(1)).and_then(run) {
+    let ended = parse(std::env::args_os().skip(1)).and_then(|args| {
+        let (project, headless) = (args.project.clone(), args.headless);
+        run(args)?;
+        // With the options it had. The project may be another one by now.
+        let options = std::env::args_os().skip(1).filter(|a| project.is_none() || std::path::absolute(a).ok() != project);
+        updating::start_again(options.collect(), headless)
+    });
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -107,10 +127,11 @@ fn run(args: Args) -> Result<(), String> {
     let camera = args.camera.or(args.headless.then(|| "sim".into()));
     // One in a temporary folder is found with the others.
     let folder = control::socket_dir(&if args.data_dir.is_some() { places.data.clone() } else { Places::standard().data });
+    let agents = Settings::load(&places.data).agents;
     let options = Options { places, camera, open: args.project, silent: args.headless };
     let (port, headless) = (args.control, args.headless);
     let start = move |ctx: &egui::Context| -> Result<App, String> {
-        let (control, address) = Control::start(port, Some(&folder), ctx)?;
+        let (control, address) = Control::start(port, Some(&folder), agents, ctx)?;
         if let Some(address) = address {
             println!("control API at http://{address}");
         }
@@ -131,6 +152,7 @@ fn run(args: Args) -> Result<(), String> {
         .with_inner_size(args.config.size)
         .with_min_inner_size([900.0, 560.0])
         .with_title("stopenmotion")
+        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).map_err(|e| e.to_string())?)
         .with_drag_and_drop(true);
     if let Some(at) = args.at {
         viewport = viewport.with_position(at);

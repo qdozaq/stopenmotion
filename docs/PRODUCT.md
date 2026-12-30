@@ -83,6 +83,7 @@ Also read: [what other apps do](research/other-apps.md) and [how animators reall
 - **An export is the whole film.** The play range is for looking at a part. Two of eight people exported a stump by accident.
 - **An export never replaces a file.** It gets a number instead.
 - **Developer tools moved into Settings.**
+- **Updates are offered, never done.** A set is no place for an app that restarts or changes by itself. So there is only a button, it moves nothing, and installing and restarting are two steps. A new version that does not start on this computer is not installed, or one would be left without any.
 - **A title is a picture made of words,** not a special object. What works on pictures works on it.
 - **Few colours and typefaces for text,** chosen to work together, instead of a colour picker and a font list.
 - **The app may notice, never nag.** A false alarm is worse than a missed one, so it needs to be sure for almost a second before it says that the camera moved, and about two before it mentions the light. It says it in one line, without a sound or a window. In 36,000 drawn scenes that should have stayed silent it spoke up in 0.16%. It has not seen a real set yet.

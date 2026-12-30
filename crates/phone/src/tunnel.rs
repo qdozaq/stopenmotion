@@ -25,18 +25,21 @@ pub enum TunnelNews {
 /// its end of the pipe. The shell then ends cloudflared, by force if it takes too long.
 ///
 /// Its own output must not be the one of cloudflared, whose end shows that cloudflared has ended.
-/// `%1` instead of the process number, which may belong to another program later.
+/// `%1` instead of the process number, which may belong to another program later. The shell of many Linux systems,
+/// dash, cannot end `%1` in a script, but keeps the number taken until it has noticed the end itself.
 #[cfg(unix)]
 const WATCHDOG: &str = r#"
 "$@" </dev/null 2>&1 &
 exec >/dev/null 2>&1
 read -r nothing
-kill %1
+it=%1
+[ "${BASH_VERSION:-}" ] || it=$!
+kill "$it"
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    kill -0 %1 || exit 0
+    kill -0 "$it" || exit 0
     sleep 0.1
 done
-kill -9 %1
+kill -9 "$it"
 "#;
 
 impl Tunnel {
@@ -60,10 +63,16 @@ impl Tunnel {
         let mut command = {
             let mut command = Command::new(program);
             command.stdin(Stdio::null()).stderr(Stdio::piped());
+            #[cfg(windows)]
+            {
+                // Without a console window.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+            }
             command
         };
         command
-            .args(["tunnel", "--config", "/dev/null", "--no-autoupdate"])
+            .args(["tunnel", "--config", if cfg!(windows) { "NUL" } else { "/dev/null" }, "--no-autoupdate"])
             .args(["--url", &format!("http://127.0.0.1:{port}")])
             .args(["--metrics", "127.0.0.1:0", "--grace-period", "1s"])
             .args(["--loglevel", "info", "--output", "default"])
@@ -166,6 +175,6 @@ fn find_address(log: &str) -> Option<String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "tunnel_tests.rs"]
 mod tests;

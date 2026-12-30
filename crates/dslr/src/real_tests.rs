@@ -484,6 +484,7 @@ fn nikon_that_comes_with_libgphoto2() {
 }
 
 /// libgphoto2 must find a device where the system says that it is.
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs libgphoto2, and a USB device that is not a keyboard or the like"]
 fn ports_are_numbered_as_in_libgphoto2() {

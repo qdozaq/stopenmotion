@@ -2,13 +2,14 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf, absolute};
 
 use crate::{Error, Result};
 
 /// An app opened from Finder gets a PATH without any of these.
-const SYSTEM_DIRS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+///
+/// On Windows such a path would be one on the current disk, where any user may be able to make folders.
+const SYSTEM_DIRS: &[&str] = if cfg!(windows) { &[] } else { &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] };
 /// Relative to the home directory. The last two are where deno and volta (node) install themselves.
 const HOME_DIRS: [&str; 3] = [".local/bin", ".deno/bin", ".volta/bin"];
 
@@ -27,10 +28,21 @@ pub(crate) fn require_tool(name: &str) -> Result<PathBuf> {
             }
             _ => {
                 let formula = if name == "ffprobe" { "ffmpeg" } else { name };
-                format!("{name} was not found. Install it with: brew install {formula}")
+                format!("{name} was not found. {}", how_to_install(formula))
             }
         })
     })
+}
+
+/// With what most people have.
+fn how_to_install(name: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("Install it with: brew install {name}")
+    } else if cfg!(windows) {
+        format!("Install it with: winget install {name}, then open the app again")
+    } else {
+        format!("Install {name} with your package manager, such as: apt install {name}")
+    }
 }
 
 fn override_variable(name: &str) -> String {
@@ -44,9 +56,9 @@ fn find(name: &str, chosen: Option<OsString>, path: Option<OsString>) -> Option<
             let home = env::home_dir();
             env::split_paths(&path.unwrap_or_default())
                 .filter(|dir| !dir.as_os_str().is_empty())
-                .chain(SYSTEM_DIRS.map(PathBuf::from))
+                .chain(SYSTEM_DIRS.iter().map(PathBuf::from))
                 .chain(HOME_DIRS.iter().filter_map(|dir| Some(home.as_ref()?.join(dir))))
-                .map(|dir| dir.join(name))
+                .map(|dir| dir.join(format!("{name}{}", env::consts::EXE_SUFFIX)))
                 .find(|file| is_executable(file))
         }
     };
@@ -55,10 +67,16 @@ fn find(name: &str, chosen: Option<OsString>, path: Option<OsString>) -> Option<
 }
 
 fn is_executable(file: &Path) -> bool {
-    file.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    file.metadata().is_ok_and(|meta| {
+        #[cfg(unix)]
+        let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let runs = true;
+        meta.is_file() && runs
+    })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -81,9 +99,6 @@ mod tests {
     fn missing_tool_says_how_to_install_it() {
         let error = require_tool("no-such-program").unwrap_err();
         assert!(matches!(error, Error::MissingTool(_)));
-        assert_eq!(
-            error.to_string(),
-            "no-such-program was not found. Install it with: brew install no-such-program"
-        );
+        assert!(error.to_string().starts_with("no-such-program was not found. Install "));
     }
 }

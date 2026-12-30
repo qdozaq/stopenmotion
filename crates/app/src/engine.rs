@@ -4,6 +4,7 @@
 mod animating;
 mod filming;
 pub mod recording;
+pub mod updating;
 pub mod voice;
 mod watching;
 
@@ -144,6 +145,8 @@ enum Done {
     Copied(PathBuf, Option<store::Lock>),
     /// The model that finds the word to capture by.
     VoiceModel,
+    /// This version of the app is in place.
+    Updated(String),
 }
 
 enum Message {
@@ -155,6 +158,7 @@ enum Message {
     Job { id: u64, result: Result<Done, String> },
     Measured { run: u64, file: String, level: Option<Arc<[f32]>> },
     Sound { epoch: u64, dir: String, sound: Result<Sound, String> },
+    Update(updating::Found),
 }
 
 /// What evening out brightness needs to know about the frames.
@@ -270,6 +274,9 @@ pub struct Engine {
     take: Option<recording::Take>,
     /// While it listens for the word that takes a frame.
     voice: Option<voice::Voice>,
+    updates: updating::Updates,
+    /// The app is to close and open again.
+    restarting: bool,
     silent: bool,
     /// Whether the picture before is shown instead.
     flipped: bool,
@@ -298,6 +305,8 @@ impl Engine {
     pub fn new(options: Options, wake: Wake) -> Engine {
         let Options { places, camera, open, silent } = options;
         let settings = Settings::load(&places.data);
+        // The logs are in it, too.
+        let _ = store::create_private_dir(&places.data);
         let (tx, rx) = channel();
         let to_save = start_saver(tx.clone(), wake.clone());
         let mut engine = Engine {
@@ -350,6 +359,8 @@ impl Engine {
             playback: None,
             take: None,
             voice: None,
+            updates: updating::Updates::new(silent),
+            restarting: false,
             silent,
             flipped: false,
             undo: Vec::new(),
@@ -524,8 +535,11 @@ impl Engine {
     pub fn state(&self) -> Value {
         let mut camera = self.camera_state(self.project.view);
         camera["available"] = self.cameras.iter().map(|c| json!({
-            "id": c.id, "name": c.name, "kind": format!("{:?}", c.kind).to_lowercase(),
+            "id": filming::plain_id(&c.id), "name": c.name, "kind": format!("{:?}", c.kind).to_lowercase(),
         })).collect();
+        // Agents hand on what they read to whoever runs them.
+        let mut settings = self.settings.clone();
+        settings.network_cameras.iter_mut().chain(&mut settings.camera).for_each(|id| *id = filming::plain_id(id));
         json!({
             "dir": self.dir,
             "project": self.project,
@@ -575,7 +589,8 @@ impl Engine {
             "can_redo": self.can_redo(),
             "unsaved": self.dirty.is_some(),
             "idle": self.idle(),
-            "settings": self.settings,
+            "settings": settings,
+            "update": self.update_state(),
             "log_file": self.log.path,
         })
     }
@@ -622,7 +637,7 @@ impl Engine {
             "can_redo": self.can_redo(),
             "app": {
                 "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "development": cfg!(debug_assertions),
-                "projects_folder": self.places.projects,
+                "projects_folder": self.places.projects, "update": self.update_state(),
             },
         })
     }
@@ -721,6 +736,7 @@ impl Engine {
                 return self.dispatch(Action::SelectCamera { id: Some(id) });
             }
             Action::RemoveNetworkCamera { address } => {
+                let address = self.whole_id(address);
                 self.settings.network_cameras.retain(|a| *a != address);
                 self.settings_dirty = Some(Instant::now());
                 self.let_go(&[address]);
@@ -862,6 +878,13 @@ impl Engine {
                 }
                 // The panels stay as they are.
                 self.settings.layout = self.settings.layout.take().filter(|l| *l != name);
+                self.settings_dirty = Some(Instant::now());
+            }
+            Action::CheckForUpdates => self.look_for_updates(true)?,
+            Action::InstallUpdate => self.install_update()?,
+            Action::Restart => self.restart()?,
+            Action::SetUpdateChecks { on } => {
+                self.settings.updates = on;
                 self.settings_dirty = Some(Instant::now());
             }
             Action::AllowAgents { on } => {
@@ -1349,6 +1372,7 @@ impl Engine {
                 }
                 // Another window may be working on it.
                 drop(store::lock(&path)?);
+                #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
                 let mut trash = trash::TrashContext::new();
                 #[cfg(target_os = "macos")]
                 {
@@ -1651,6 +1675,7 @@ impl Engine {
         self.follow_recording();
         self.run_timer();
         self.run_voice();
+        self.run_updates();
         self.recall_look();
         self.watch_set();
         self.take_pictures();
@@ -1693,6 +1718,7 @@ impl Engine {
         match message {
             Message::Cameras(list) => self.found_cameras(list),
             Message::Films(films) => self.films = films,
+            Message::Update(found) => self.found_update(found),
             Message::Looked(looked) => self.looked(looked),
             Message::Kept(kept) => self.kept(kept),
             Message::Measured { run, file, level } => {
@@ -1732,6 +1758,7 @@ impl Engine {
     fn finish(&mut self, done: Done, epoch: u64) {
         match done {
             Done::VoiceModel => self.voice_ready(),
+            Done::Updated(version) => self.updated(version),
             Done::Exported(path) => {
                 let text = format!("Exported {}", path.file_name().unwrap_or_default().to_string_lossy());
                 self.notify(Level::Info, "job", "exported", text, Some(path));
@@ -2540,14 +2567,15 @@ impl Engine {
             return Err("The export size must be between 16 and 8192 pixels".into());
         }
         // By all frames, not just the exported ones, so that it looks as it does when played.
-        // Another export may be on its way to the same place.
-        let taken = |out: &PathBuf| self.jobs.iter().any(|j| j.out.as_ref() == Some(out));
+        // Nothing is replaced, and another export may be on its way to the same place.
+        let empty = |out: &PathBuf| !format.is_video() && std::fs::read_dir(out).is_ok_and(|mut files| files.next().is_none());
+        let taken = |out: &PathBuf| self.jobs.iter().any(|j| j.out.as_ref() == Some(out)) || out.symlink_metadata().is_ok() && !empty(out);
         if taken(&out) {
             let ending = out.extension().filter(|_| format.is_video()).map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
             let name = out.file_name().unwrap_or_default().to_string_lossy();
             let stem = name.strip_suffix(ending.as_str()).unwrap_or(&name).to_owned();
             let next = (2..).map(|n| out.with_file_name(format!("{stem} {n}{ending}")));
-            out = next.into_iter().find(|p| !taken(p) && !p.exists()).unwrap_or(out);
+            out = next.into_iter().find(|p| !taken(p)).unwrap_or(out);
         }
         let place = out.clone();
         let times = times.clamp(1, 1000);
@@ -2745,6 +2773,7 @@ impl Drop for Engine {
         let _ = self.settings.save(&self.places.data);
         let _ = std::fs::remove_dir_all(self.simulated_dir());
         self.voice = None;
+        self.leave_word();
         speech::wait_for_the_end();
         self.log.add(Level::Info, "app", "closed", Value::Null);
     }

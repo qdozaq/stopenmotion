@@ -4,9 +4,33 @@ An open source stop motion app, written in Rust. Capture from any camera with on
 
 [CHANGELOG.md](CHANGELOG.md) says what is new. [docs/PRODUCT.md](docs/PRODUCT.md) says where this is going and why.
 
-## Run it
+## Get it
 
-You need [Rust](https://rustup.rs), cmake to build the speech recognition, and ffmpeg for video and sound. yt-dlp is only needed for YouTube links.
+Download the newest version for your system from the [releases](https://github.com/qdozaq/stopenmotion/releases/latest).
+
+- **macOS:** open the `.dmg` and drag stopenmotion to Applications. The app is not notarized by Apple, so macOS stops the first start: go to System Settings › Privacy & Security and choose Open Anyway.
+- **Windows:** run the `-setup.exe`. It needs no administrator. Windows SmartScreen warns, as the app is not signed: choose More info, then Run anyway. The other `.exe` is the app by itself, without an installer.
+- **Linux:** make the `.AppImage` executable and run it.
+
+### Requirements
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| **System** | macOS 14 or newer | Windows 10 or newer, 64-bit | Ubuntu 24.04, Debian 12 or newer, or another with glibc 2.36 |
+| **Processor** | Apple silicon or Intel | Intel or AMD with AVX2 (most since 2013) | Intel or AMD with AVX2 (most since 2013) |
+| **ffmpeg 5.1 or newer** | `brew install ffmpeg` | `winget install ffmpeg` | `apt install ffmpeg` |
+
+The app opens and captures without [ffmpeg](https://ffmpeg.org), but video, sound, network cameras and most exports need it. yt-dlp is only needed for YouTube links, and libgphoto2 for DSLRs.
+
+**On Linux and Windows the app is experimental.** Webcams do not work there yet; phones and network cameras are meant to. Every release is tested there with a simulated camera only. On Windows, agents and scripts reach the app only with `--control`.
+
+### Updates
+
+The app asks GitHub for a newer version at the start and once a day, and shows an Update button at the top when there is one. Nothing is installed until you choose Install, and you restart when it suits you: your project is saved and opens again. Every update is checked against a key in the app. Settings › Updates turns the check off.
+
+## Build it
+
+You need [Rust](https://rustup.rs) and cmake, which builds the speech recognition. On a Mac, the command line tools of Xcode as well; on Linux, `libasound2-dev` and clang; on Windows, Visual Studio's C++ tools, and `TRANSCRIBE_CMAKE_ARGS` set to `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`.
 
 ```sh
 brew install cmake ffmpeg yt-dlp
@@ -19,7 +43,7 @@ On macOS, build an app bundle so that the app can ask for the camera under its o
 ./scripts/bundle-macos.sh && open dist/stopenmotion.app
 ```
 
-The app runs on macOS 14 or newer. On Linux and Windows nothing has been tested, and webcams and DSLRs do not work there yet.
+What you build yourself does not look for updates.
 
 ## Cameras
 
@@ -202,6 +226,15 @@ cargo run -p stopenmotion-dslr --example dslr -- photos 20       # takes 20 phot
 cargo run --release -p stopenmotion-phone --example phone        # tries a phone
 cargo test --release -p stopenmotion-phone chrome_ -- --ignored --test-threads=1   # needs Chrome
 ```
+
+## Release it
+
+1. In `CHANGELOG.md`, collect what is new under `## Next`. That part becomes the text of the release.
+2. On `main`, with everything committed: `scripts/release 0.2.0`
+
+It writes the version down, commits, tags and pushes. The tag makes [GitHub Actions](.github/workflows/release.yml) test and build the app for macOS, Linux and Windows and try out each package. Only if all of that works is the release published, and apps in use find it. Pull requests are built the same way, without being published.
+
+Three secrets of the repository sign it. `UPDATE_KEY` is the key whose public half is `crates/update/update.pub`: **without it, no installed app can ever be updated again,** so keep a copy. `MAC_CERTIFICATE` and `MAC_CERTIFICATE_PASSWORD` are a certificate made for this app, by which macOS knows a new version for the same app and does not ask for the camera again.
 
 ## Speech models
 

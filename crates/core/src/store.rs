@@ -2,11 +2,14 @@
 
 use crate::Project;
 use std::fs::{self, File, TryLockError};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 pub const FILE: &str = "project.json";
 const LOCK: &str = ".lock";
+/// Of a project file. Those of long films have a few megabytes.
+const MOST: u64 = 256 << 20;
 
 /// Held while a project is open, so that a second window cannot overwrite it.
 /// The system releases it when the process ends, however that happens.
@@ -14,6 +17,7 @@ pub struct Lock(#[expect(dead_code)] File);
 
 /// None if the folder cannot be written to; there is nothing to protect then.
 pub fn lock(dir: &Path) -> Result<Option<Lock>, String> {
+    refuse_links(dir)?;
     let Ok(file) = File::options().create(true).truncate(false).write(true).open(dir.join(LOCK)) else {
         return Ok(None);
     };
@@ -52,13 +56,37 @@ pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_with(path, bytes, File::options().write(true))
+}
+
+/// As [`write_atomic`], for what other users of the computer must not read.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    write_with(path, bytes, options.write(true))
+}
+
+/// A folder that other users of the computer cannot look into.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
+fn write_with(path: &Path, bytes: &[u8], options: &mut fs::OpenOptions) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
+    // Nobody can have put a link there before, and a file that is there is not touched.
+    name.push(format!(".{:016x}.tmp", RandomState::new().hash_one(std::process::id())));
     let tmp = path.with_file_name(name);
-    let written = fs::File::create(&tmp).and_then(|mut f| {
+    let mut file = options.create_new(true).open(&tmp)?;
+    let written = Ok(()).and_then(|()| {
+        let f = &mut file;
         f.write_all(bytes)?;
         f.sync_all()
     });
+    drop(file);
     written.and_then(|()| fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
@@ -100,8 +128,32 @@ fn guides_to_layers(json: &mut serde_json::Value) {
     json["overlays"] = below.chain(paths).collect();
 }
 
+/// Projects may come from anyone. A link in one could lead to any file of the user, which would then be shown, copied
+/// or written over. The app never makes any.
+fn refuse_links(dir: &Path) -> Result<(), String> {
+    fn find(path: &Path) -> Option<PathBuf> {
+        let kind = path.symlink_metadata().ok()?.file_type();
+        if kind.is_symlink() {
+            return Some(path.to_owned());
+        }
+        if !kind.is_dir() {
+            return None;
+        }
+        // Most entries are pictures, and looking at each of them again would be slow.
+        fs::read_dir(path).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink())).find_map(|e| find(&e.path()))
+    }
+    match [FILE, LOCK, "frames", "overlays"].iter().find_map(|name| find(&dir.join(name))) {
+        None => Ok(()),
+        Some(link) => Err(format!("{} is a link to another place on this computer, which no project has. It was not opened.", link.display())),
+    }
+}
+
 pub fn load(dir: &Path) -> Result<Loaded, String> {
+    refuse_links(dir)?;
     let path = dir.join(FILE);
+    if path.metadata().is_ok_and(|m| !m.is_file() || m.len() > MOST) {
+        return Err(format!("{} is not a project file, or far too large for one", path.display()));
+    }
     let text = fs::read_to_string(&path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => format!("{} is not a stopenmotion project (no {FILE} in it)", dir.display()),
         _ => format!("Could not read {}: {e}", path.display()),
@@ -169,9 +221,10 @@ pub fn copy_pictures(from: &Path, to: &Path, step: &mut dyn FnMut(usize, usize) 
 fn list(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             list(&entry.path(), files)?;
-        } else if fs::metadata(entry.path())?.is_file() {
+        } else if kind.is_file() {
             files.push(entry.path());
         } else {
             return Err(io::Error::other(format!("{} is not a file or folder", entry.path().display())));
@@ -234,6 +287,39 @@ mod tests {
         assert_eq!(back.project.live_at, 2);
         assert_eq!(back.missing, ["gone.png"]);
         assert!(back.project.overlays.is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn links_lead_nowhere() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let secret = outside.path().join("secret");
+        fs::write(&secret, "mine").unwrap();
+        save(dir.path(), &Project::default()).unwrap();
+        fs::create_dir_all(overlays_dir(dir.path()).join("3")).unwrap();
+        for place in ["frames/000001.png", "overlays/3/sound.wav", "overlays/4", ".lock"] {
+            let link = dir.path().join(place);
+            // Also where there is nothing yet: a new picture would be written there.
+            for to in [&secret, &outside.path().join("new")] {
+                symlink(to, &link).unwrap();
+                assert!(load(dir.path()).err().unwrap().contains("is a link"), "{place}");
+                assert!(lock(dir.path()).err().unwrap().contains("is a link"), "{place}");
+                fs::remove_file(&link).unwrap();
+            }
+        }
+        assert!(load(dir.path()).is_ok());
+        // The project file itself is replaced, not what it leads to.
+        fs::remove_file(dir.path().join(FILE)).unwrap();
+        symlink(&secret, dir.path().join(FILE)).unwrap();
+        assert!(load(dir.path()).is_err());
+        write_private(&dir.path().join(FILE), b"{}").unwrap();
+        assert_eq!(dir.path().join(FILE).symlink_metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "mine");
+        // A folder may itself be reached by a link.
+        let link = outside.path().join("film");
+        symlink(dir.path(), &link).unwrap();
+        assert!(load(&link).is_ok());
     }
 
     #[test]

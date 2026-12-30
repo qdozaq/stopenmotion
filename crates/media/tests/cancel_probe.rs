@@ -1,4 +1,5 @@
 //! Alone in its file: it changes the environment of the whole test process.
+#![cfg(unix)]
 
 mod common;
 

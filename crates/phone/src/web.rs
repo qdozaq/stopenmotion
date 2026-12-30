@@ -3,9 +3,10 @@
 //!
 //! Without the secret in the address there is nothing to see here but "not found".
 
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpStream};
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,8 @@ use crate::wire::{Hello, MAX_HELLO};
 /// one of the places.
 const TIME: Duration = Duration::from_secs(12);
 const PLACES: usize = 48;
+/// For one address, so that a single device cannot keep the others out. A browser takes six.
+const PLACES_EACH: usize = 12;
 const MAX_HEAD: usize = 16 << 10;
 
 const HTML: &str = include_str!("page/index.html");
@@ -52,6 +55,8 @@ pub struct Site {
     token: String,
     connect: Connect,
     busy: AtomicUsize,
+    /// How many of them each address has.
+    from: Mutex<HashMap<IpAddr, usize>>,
 }
 
 /// How the visitors of a listener come.
@@ -68,6 +73,7 @@ impl Site {
             token,
             connect,
             busy: AtomicUsize::new(0),
+            from: Mutex::default(),
         }
     }
 
@@ -78,8 +84,16 @@ impl Site {
 
     /// Serves one visitor on a thread of its own. Too many at once are turned away.
     pub fn welcome(self: &Arc<Site>, stream: TcpStream, door: Door) {
-        let place = Place(self.clone());
-        if self.busy.fetch_add(1, Ordering::Relaxed) >= PLACES {
+        // Through the tunnel, all come from this computer.
+        let from = matches!(door, Door::Lan(_)).then(|| stream.peer_addr().ok()).flatten().map(|a| a.ip());
+        let place = Place(self.clone(), from);
+        let many = from.is_some_and(|ip| {
+            let mut from = self.from.lock().unwrap_or_else(|e| e.into_inner());
+            let count = from.entry(ip).or_default();
+            *count += 1;
+            *count > PLACES_EACH
+        });
+        if self.busy.fetch_add(1, Ordering::Relaxed) >= PLACES || many {
             return;
         }
         // If there is no thread, the visitor finds the connection closed and tries again.
@@ -204,11 +218,20 @@ impl Site {
 }
 
 /// Counts a visitor until it goes.
-struct Place(Arc<Site>);
+struct Place(Arc<Site>, Option<IpAddr>);
 
 impl Drop for Place {
     fn drop(&mut self) {
         self.0.busy.fetch_sub(1, Ordering::Relaxed);
+        if let Some(ip) = self.1 {
+            let mut from = self.0.from.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(count) = from.get_mut(&ip) {
+                *count -= 1;
+                if *count == 0 {
+                    from.remove(&ip);
+                }
+            }
+        }
     }
 }
 

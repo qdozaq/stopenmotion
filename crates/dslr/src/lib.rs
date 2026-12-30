@@ -20,9 +20,10 @@ mod session;
 mod usb;
 mod words;
 
-#[cfg(test)]
+// They build a stand-in for libgphoto2 with cc.
+#[cfg(all(test, unix))]
 mod fake;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod real_tests;
 
 /// A camera that is plugged in.
@@ -137,6 +138,6 @@ fn call_back(world: Arc<dyn World>, id: String, line: Arc<Line>, listener: Liste
     line.serve(listener, || stuck.store(true, Ordering::SeqCst));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "camera_tests.rs"]
 mod tests;

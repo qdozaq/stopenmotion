@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::panels::{Layout, Panels};
 use crate::shortcuts::{Command, Shortcuts};
 use std::path::{Path, PathBuf};
-use stopenmotion_core::store::write_atomic;
+use stopenmotion_core::store::{create_private_dir, write_private};
 use stopenmotion_core::{Onion, Project};
 
 /// What new films begin with.
@@ -78,6 +78,8 @@ pub struct Settings {
     /// How exports are compressed, where that was changed.
     pub encoding: std::collections::BTreeMap<stopenmotion_media::Format, stopenmotion_media::encoding::Encoding>,
     pub timeline_zoom: f32,
+    /// Whether to look for new versions of the app now and then.
+    pub updates: bool,
     /// Whether agents and scripts may use the app, through a socket that only this user can open.
     pub agents: bool,
 }
@@ -102,6 +104,7 @@ impl Default for Settings {
             encoding: Default::default(),
             timeline_zoom: 108.0,
             agents: true,
+            updates: true,
             panels: Default::default(),
             layouts: Vec::new(),
             layout: None,
@@ -140,8 +143,9 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        write_atomic(&dir.join("settings.json"), &serde_json::to_vec_pretty(self)?)
+        // It has addresses of cameras with their passwords.
+        create_private_dir(dir)?;
+        write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(self)?)
     }
 
     pub fn remember(&mut self, project: &Path) {
@@ -167,6 +171,7 @@ impl Places {
             data: match std::env::var_os("XDG_DATA_HOME") {
                 _ if mac => home.join("Library/Application Support/stopenmotion"),
                 Some(dir) => PathBuf::from(dir).join("stopenmotion"),
+                None if cfg!(windows) => std::env::var_os("APPDATA").map_or_else(|| home.join("AppData/Roaming"), PathBuf::from).join("stopenmotion"),
                 None => home.join(".local/share/stopenmotion"),
             },
             projects: home.join(if mac { "Movies" } else { "Videos" }).join("stopenmotion"),

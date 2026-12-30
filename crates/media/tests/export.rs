@@ -3,7 +3,6 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +11,18 @@ use common::{assert_near, decode, names, solid, spec, stream};
 use image::{Rgb, RgbImage};
 use stopenmotion_media::{Error, ExportSpec, Format, Progress, export, probe};
 use tempfile::tempdir;
+
+/// Other users may read what was exported, where files have such rights.
+#[track_caller]
+fn assert_others_can(rights: u32, path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(path).unwrap().permissions());
+        assert_eq!(mode & rights, rights);
+    }
+    #[cfg(not(unix))]
+    let _ = (rights, path);
+}
 
 const RED: [u8; 3] = [255, 0, 0];
 const COLORS: [[u8; 3]; 6] =
@@ -40,7 +51,7 @@ fn videos_keep_count_size_rate_and_colour() {
         for tag in ["color_space", "color_primaries", "color_transfer"] {
             assert_eq!(stream(&out, tag), "bt709", "{format:?} {tag}");
         }
-        assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o044, 0o044);
+        assert_others_can(0o044, &out);
         let info = probe(&out).unwrap();
         assert_eq!((info.width, info.height), (64, 48));
         assert!((info.duration - 0.5).abs() < 0.001, "{info:?}");
@@ -98,7 +109,7 @@ fn image_sequences_in_every_format() {
         let expected: Vec<String> =
             (1..=6).map(|n| format!("film_{n:04}.{}", format.extension())).collect();
         assert_eq!(names(&out), expected);
-        assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o055, 0o055);
+        assert_others_can(0o055, &out);
         let tolerance = if format == Format::Jpg { 3 } else { 0 };
         for (name, color) in expected.iter().zip(COLORS) {
             let picture = image::open(out.join(name)).unwrap().into_rgb8();

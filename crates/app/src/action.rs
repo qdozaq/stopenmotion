@@ -452,6 +452,16 @@ pub enum Action {
     SetScale { scale: f32 },
     /// Whether agents and scripts may reach this app. Turned off, only the user can turn it on again, in Settings.
     AllowAgents { on: bool },
+    /// Looks for a newer release of the app. `update` in the state then says what there is.
+    CheckForUpdates,
+    /// Whether to look for new releases at the start and once a day. Nothing is installed without being asked for.
+    SetUpdateChecks { on: bool },
+    /// Downloads the newer release that was found and puts it in place of this one. It is used from the next start
+    /// on, for example with `restart`.
+    InstallUpdate,
+    /// Saves, closes the app and opens it again with this project. Fails while something is captured, recorded or
+    /// exported.
+    Restart,
     /// Opens or closes dialogs, monitor view, kiosk mode, side panels, developer tools, and sets the timeline zoom.
     /// Fields that are left out stay as they are.
     Ui { ui: UiState },
@@ -722,6 +732,10 @@ pub const EXAMPLES: &str = r#"[
 {"type":"delete_layout","name":"Animating"},
 {"type":"set_scale","scale":1.25},
 {"type":"allow_agents","on":true},
+{"type":"check_for_updates"},
+{"type":"set_update_checks","on":true},
+{"type":"install_update"},
+{"type":"restart"},
 {"type":"ui","ui":{"dialog":"export","dev_tools":true}},
 {"type":"cancel_job","id":1},
 {"type":"dismiss","id":1},

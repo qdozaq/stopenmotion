@@ -88,9 +88,18 @@ pub fn fit(source: (u32, u32), bounds: (u32, u32)) -> (u32, u32) {
     }
 }
 
+/// A small file can claim to be a picture that fills all memory. The largest cameras stay far below this.
+pub fn check_size(decoder: &impl ImageDecoder) -> image::ImageResult<()> {
+    if decoder.total_bytes() <= 1 << 30 {
+        return Ok(());
+    }
+    Err(image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError)))
+}
+
 fn decode(path: &Path) -> std::result::Result<RgbImage, String> {
     let read = || -> image::ImageResult<(DynamicImage, Orientation)> {
         let mut decoder = ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+        check_size(&decoder)?;
         // A damaged tag does not make a picture unusable, and the app shows such pictures too.
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
         Ok((DynamicImage::from_decoder(decoder)?, orientation))

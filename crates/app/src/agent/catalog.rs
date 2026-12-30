@@ -22,12 +22,14 @@ const GROUPS: [(&str, &str); 9] = [
     ("Layers", "import_overlay put_overlay set_keyframe put_keyframes select_keyframes move_keyframes interpolate_keyframes ease_keyframes delete_keyframes clear_keyframes step_keyframe set_parent set_anchor_point expand_layer move_layer set_layer move_overlay trim_overlay cut_overlay duplicate_overlay delete_overlay show_overlays select set_tool start_recording stop_recording find_words set_speech_model"),
     ("Projects", "new_project open_project save_as rename trash_film list_films set_start undo redo"),
     ("Export", "export set_encoding cancel_job"),
-    ("Window and settings", "ui move_panel show_panel collapse_panels stack_panels size_panels place_window close_window save_layout use_layout delete_layout collapse_section set_shortcut reset_shortcuts set_scale allow_agents dismiss"),
+    ("Window and settings", "ui move_panel show_panel collapse_panels stack_panels size_panels place_window close_window save_layout use_layout delete_layout collapse_section set_shortcut reset_shortcuts set_scale allow_agents check_for_updates set_update_checks install_update restart dismiss"),
     ("Testing the app itself", "simulate simulate_trouble simulate_speech simulate_camera_error"),
 ];
 
 /// Other words for them, for the search.
-const ALSO: [(&str, &str); 19] = [
+const ALSO: [(&str, &str); 21] = [
+    ("check_for_updates", "version upgrade release"),
+    ("install_update", "version upgrade release"),
     ("capture", "take a picture photo snapshot shoot shot image"),
     ("put_overlay", "transform resize move rotate transparency faster slower animate curve"),
     ("set_keyframe", "animate tween motion"),

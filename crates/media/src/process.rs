@@ -1,7 +1,6 @@
 //! Running a child process: output drained, cancellable at any moment, always reaped.
 
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
@@ -25,14 +24,46 @@ pub struct Job {
     stderr_tail: Arc<Mutex<Vec<u8>>>,
 }
 
+/// Without the console window that Windows opens for a program such as ffmpeg.
+pub fn quiet(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Its own group, so that helpers it starts (yt-dlp runs several) die with it.
+fn apart(command: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    quiet(command)
+}
+
+/// Ends it and everything it started.
+fn end(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let group = rustix::process::Pid::from_child(child);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    #[cfg(windows)]
+    {
+        let mut all = Command::new("taskkill");
+        all.args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
+        let _ = quiet(&mut all).status();
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
 impl Job {
     pub fn spawn(name: &'static str, command: &mut Command, stdin: Stdio) -> Result<Job> {
-        let mut child = command
+        let mut child = apart(command)
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            // Its own group, so that helpers it starts (yt-dlp runs several) die with it.
-            .process_group(0)
             .spawn()
             .map_err(|error| Error::Failed(format!("Could not start {name}: {error}")))?;
 
@@ -101,6 +132,9 @@ impl Job {
         }
         let tail = self.stderr_tail.lock().unwrap();
         let summary = last_lines(&String::from_utf8_lossy(&tail));
+        if summary.contains("Unrecognized option 'fps_mode'") {
+            return Error::Failed("The ffmpeg on this computer is too old. Install version 5.1 or newer.".into());
+        }
         let reason = if summary.is_empty() { status.to_string() } else { summary };
         Error::Failed(format!("{} failed: {reason}", self.name))
     }
@@ -109,9 +143,7 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {
         if !self.exited {
-            let group = rustix::process::Pid::from_child(&self.child);
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            let _ = self.child.wait();
+            end(&mut self.child);
         }
     }
 }
@@ -129,7 +161,7 @@ fn last_lines(log: &str) -> String {
     lines[lines.len().saturating_sub(STDERR_LINES)..].join("\n")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -676,6 +676,8 @@ impl Dialogs {
             });
         }
         ui.add_space(8.0);
+        super::updates::settings(ui, engine, out);
+        ui.add_space(8.0);
         let mut tools = engine.ui.dev_tools;
         if ui.checkbox(&mut tools, "Developer tools").on_hover_text("Event log, state and simulated projects").changed() {
             out.push(Action::Ui { ui: UiState { dev_tools: tools, ..engine.ui.clone() } });

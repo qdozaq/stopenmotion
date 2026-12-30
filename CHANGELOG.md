@@ -1,6 +1,20 @@
 # Changelog
 
-What changed on the branch `product-lead`, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why.
+What changed, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why. What is new since the last release goes under a heading `Next`.
+
+## 0.1.0, 30 December 2026
+
+The first release, for macOS, Windows and Linux.
+
+- **Capture** with webcams, phones, DSLRs and network cameras, from up to nine angles at once, by key, intervalometer or voice.
+- **Animate against what you know:** onion skinning, motion paths with easing, reference video and audio, and layers with keyframes, parents and a graph editor.
+- **Export** MP4, MOV with ProRes, GIF and image sequences, with sound.
+- **Agents and scripts** can do everything in the app, over MCP and on the command line.
+- **The app updates itself,** when you choose to.
+
+**Requirements:** macOS 14; or 64-bit Windows 10 with a processor that has AVX2 (most since 2013); or Ubuntu 24.04 or Debian 12 with such a processor. All of them or newer, and [ffmpeg](https://ffmpeg.org) 5.1 or newer for video, sound and most exports.
+
+The app is not signed with a certificate of Apple's or Microsoft's, so both systems warn at the first start; [the README](https://github.com/qdozaq/stopenmotion#get-it) says what to do. **On Linux and Windows the app is experimental:** webcams do not work there yet, and it was only tested with a simulated camera.
 
 ## 29 December, ninth round: layers
 

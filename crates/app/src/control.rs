@@ -233,10 +233,11 @@ fn window(ctx: &egui::Context) -> Value {
 }
 
 impl Control {
-    /// Listens on a port, and on a socket in this folder, where they are given. Returns the address of the port.
-    pub fn start(port: Option<u16>, folder: Option<&Path>, ctx: &egui::Context) -> Result<(Control, Option<SocketAddr>), String> {
+    /// Listens on a port, and on a socket in this folder, where they are given. `agents`: whether the socket answers.
+    /// Returns the address of the port.
+    pub fn start(port: Option<u16>, folder: Option<&Path>, agents: bool, ctx: &egui::Context) -> Result<(Control, Option<SocketAddr>), String> {
         let (tx, commands) = channel();
-        let allowed = Arc::new(AtomicBool::new(true));
+        let allowed = Arc::new(AtomicBool::new(agents));
         let answer = |server: Server, port: Option<u16>| {
             let (tx, ctx, allowed) = (tx.clone(), ctx.clone(), allowed.clone());
             std::thread::spawn(move || {

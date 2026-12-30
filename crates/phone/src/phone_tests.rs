@@ -44,7 +44,7 @@ fn a_phone_connects_is_watched_and_takes_pictures() {
     let mut phone = FakePhone::join(&url, 'a', "Pixel 9");
     let there = connected(&phones, 1, 5);
     assert_eq!(there, [Phone { id: id('a'), name: "Pixel 9".into() }]);
-    assert!(wakes.load(Ordering::Relaxed) > before);
+    until("a wake for the phone", 5, || (wakes.load(Ordering::Relaxed) > before).then_some(()));
     assert_eq!(phone.hear("watch")["on"], false);
 
     let heard = Heard::default();

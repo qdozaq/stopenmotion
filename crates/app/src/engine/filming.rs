@@ -80,7 +80,7 @@ pub(super) enum Picture {
 pub(super) type Saved = Result<(String, Option<(u32, u32)>), String>;
 
 /// A camera's id as a project may keep it: without any password in its address.
-fn plain_id(id: &str) -> String {
+pub(super) fn plain_id(id: &str) -> String {
     match id.split_once("://") {
         Some((scheme, _)) => format!("{scheme}://{}", camera::without_password(id)),
         None => id.to_owned(),
@@ -149,7 +149,7 @@ impl Engine {
             Some(Status::Failed(e)) => json!({ "failed": e }),
         };
         json!({
-            "id": self.eyes.get(&angle).and_then(|e| e.camera.as_ref()),
+            "id": self.eyes.get(&angle).and_then(|e| e.camera.as_deref()).map(plain_id),
             "name": self.camera_name_of(angle),
             "status": status,
             "size": self.live_frame_of(angle).map(|f| [f.width, f.height]),
@@ -286,16 +286,13 @@ impl Engine {
         if id.as_ref() == Some(&simulated.id) && !self.cameras.contains(&simulated) {
             self.cameras.push(simulated);
         }
-        // What a project kept may lack a password.
-        let known = |id: String| {
-            let same = self.cameras.iter().find(|c| plain_id(&c.id) == plain_id(&id));
-            same.map_or(id, |c| c.id.clone())
-        };
-        let id = id.map(known);
+        let id = id.map(|id| self.whole_id(id));
         let user = id.as_deref().and_then(|id| self.angle_with(id));
         let error = user.map(|user| {
             format!("{} uses this camera already. Choose another one for this angle.", self.project.angle_name(user))
         });
+        // A project from someone else must not make this computer call an address.
+        let error = error.or_else(|| self.check_added(id.as_deref()).err());
         let stream = id.as_deref().map(|id| {
             // An id that no camera has: the stream only says that it is not there.
             self.opener.open(if error.is_some() { "" } else { id }, self.wake.clone())
@@ -305,8 +302,9 @@ impl Engine {
 
     /// The user's choice of a camera for an angle.
     pub(super) fn choose_camera(&mut self, angle: u64, id: Option<String>) -> Outcome {
-        let id = id.filter(|id| id != "none");
+        let id = id.filter(|id| id != "none").map(|id| self.whole_id(id));
         self.check_unused(angle, id.as_deref())?;
+        self.check_added(id.as_deref())?;
         if let Some(a) = self.project.angles.iter_mut().find(|a| a.id == angle) {
             a.camera = id.as_deref().map(plain_id);
             self.changed();
@@ -317,6 +315,23 @@ impl Engine {
         }
         self.open_camera(angle, id);
         Ok(())
+    }
+
+    /// The camera's own id. Projects, agents and scripts have it without a password.
+    pub(super) fn whole_id(&self, id: String) -> String {
+        if self.cameras.iter().any(|c| c.id == id) {
+            return id;
+        }
+        let same = self.cameras.iter().find(|c| plain_id(&c.id) == plain_id(&id));
+        same.map_or(id, |c| c.id.clone())
+    }
+
+    /// Only the user's own network cameras are called.
+    fn check_added(&self, id: Option<&str>) -> Outcome {
+        match id.filter(|id| id.contains("://") && !self.settings.network_cameras.iter().any(|a| a == id)) {
+            Some(id) => Err(format!("The network camera {} is not one of yours. Add it in the camera menu to use it.", camera::without_password(id))),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn check_unused(&self, angle: u64, id: Option<&str>) -> Outcome {
@@ -617,8 +632,9 @@ impl Engine {
     // ---- Angles ----
 
     pub(super) fn add_angle(&mut self, camera: Option<String>, name: Option<String>) -> Outcome {
-        let camera = camera.filter(|id| id != "none");
+        let camera = camera.filter(|id| id != "none").map(|id| self.whole_id(id));
         self.check_unused(u64::MAX, camera.as_deref())?;
+        self.check_added(camera.as_deref())?;
         if self.project.angles.len() + 1 >= stopenmotion_core::angles::MAX_ANGLES {
             return Err(format!("A project can have at most {} angles", stopenmotion_core::angles::MAX_ANGLES));
         }

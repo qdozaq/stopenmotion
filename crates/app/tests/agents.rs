@@ -1,5 +1,6 @@
 //! The command line and the MCP server, as agents and scripts use them: against an app without a window that is
 //! found by its data folder, not by a port.
+#![cfg(unix)]
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -131,7 +132,6 @@ fn what_an_action_leaves_out_stays_as_it_is() {
 }
 
 #[test]
-#[cfg(unix)]
 fn only_the_user_can_reach_it_and_can_turn_it_off() {
     use std::os::unix::fs::PermissionsExt;
     let app = App::start();
@@ -148,7 +148,6 @@ fn only_the_user_can_reach_it_and_can_turn_it_off() {
 }
 
 #[test]
-#[cfg(unix)]
 fn an_app_can_be_started_and_quit() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
