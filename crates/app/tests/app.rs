@@ -3005,7 +3005,11 @@ fn a_word_takes_a_picture() {
     let shows = |text: &str| app.get("/ui").to_string().contains(text);
     assert!(app.fail(json!({ "type": "simulate_speech", "text": "Capture." })).contains("off"));
     app.input(json!([{ "click": "Voice trigger" }, { "click": "Start voice trigger" }]));
-    assert!(shows("Listening. Say “capture” to capture."));
+    assert!(shows("Listening…"));
+    // One button of two halves. While that is in sight there is no other light for it.
+    let (left, right) = (rect_of(&app, "Capture"), rect_of(&app, "Voice trigger"));
+    assert_eq!((left[2], left[1], left[3]), (right[0], right[1], right[3]));
+    assert!(!shows("Listening. Say “capture” to capture."));
     // By itself, and not in a sentence.
     say("We should capture this one later.");
     assert!(shows("Heard “We should capture this one later.”"));
@@ -3016,8 +3020,14 @@ fn a_word_takes_a_picture() {
     say("Capture!");
     std::thread::sleep(std::time::Duration::from_millis(1000));
     assert_eq!(frames(&app.state()), 1);
-    // Another word, as it is heard.
+    // A microphone that listens is seen wherever one is.
     app.input(json!({ "key": "Escape" }));
+    app.act(json!({ "type": "collapse_panels", "panel": "timeline", "on": true }));
+    assert!(shows("Listening. Say “capture” to capture."));
+    app.act(json!([{ "type": "collapse_panels", "panel": "timeline", "on": false }, { "type": "ui", "ui": { "big": true } }]));
+    assert!(shows("Listening. Say “capture” to capture."));
+    app.act(json!({ "type": "ui", "ui": { "big": false } }));
+    // Another word, as it is heard.
     app.input(json!({ "click": "Voice trigger" }));
     say("Cheese.");
     let state = app.input(json!({ "click": "Use this" }));

@@ -18,6 +18,7 @@ mod now;
 mod simple;
 mod theme;
 mod timeline;
+mod voice;
 
 use crate::action::{Action, Dialog, Selected, Tool, UiState};
 use crate::control::Control;

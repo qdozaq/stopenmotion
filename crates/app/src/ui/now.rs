@@ -2,11 +2,11 @@
 //! what can be done there. Always the same height, so that the picture above never moves.
 
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK};
-use super::{Actions, delete_near};
+use super::{Actions, delete_near, voice};
 use crate::action::{Action, Selected};
 use crate::engine::recording::Listening;
-use crate::engine::voice::Hearing;
 use crate::engine::{Deed, Engine};
+use crate::panels::Pane;
 use crate::shortcuts::Command;
 use eframe::egui::{self, Align, Button, Layout, Rect, RichText, Sense, TextEdit, Ui, UiBuilder, vec2};
 use egui_phosphor::regular as icon;
@@ -47,8 +47,6 @@ pub struct Now {
     pub still: bool,
     /// Seconds typed for the timer.
     every: Option<f64>,
-    /// The word that takes a picture, while it is typed.
-    word: Option<String>,
     /// The first frame of the pinned picture whose note is typed while the film plays, and whether
     /// that is still to begin.
     pub note: Option<(u64, bool)>,
@@ -113,7 +111,6 @@ impl Now {
             }
             return;
         }
-        self.voice(ui, bar, engine, out);
         self.timer(ui, bar, engine, out);
         if engine.retaking() {
             let tip = "Keeps the original frame";
@@ -246,27 +243,6 @@ impl Now {
         }
     }
 
-    /// Takes pictures at a word: for hands that hold the puppet.
-    fn voice(&mut self, ui: &mut Ui, bar: &Bar, engine: &Engine, out: &mut Actions) {
-        let on = engine.hearing().is_some();
-        let text = match bar.look {
-            Look::Stacked => stacked(ui, icon::MICROPHONE, "Voice"),
-            _ => RichText::new(icon::MICROPHONE).size(17.0).into(),
-        };
-        let r = ui.add(Button::selectable(on, text).min_size(vec2(36.0, 30.0)).fill(if on { theme::CHOSEN } else { theme::RAISED }));
-        // The light that says that it listens comes before it, and must not make it another one.
-        let menu = egui::Popup::menu(&r).id(egui::Id::unique("voice trigger")).align(egui::RectAlign::TOP_END);
-        let open = menu.is_open();
-        menu.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_width(270.0);
-            ui.with_layout(Layout::top_down(Align::LEFT), |ui| voice_fields(ui, engine, &mut self.word, out));
-        });
-        if !open {
-            self.word = None;
-        }
-        r.on_hover_text(engine.hint("Voice trigger", Command::VoiceTrigger) + "\nCaptures when you say a word").accessible_name("Voice trigger");
-    }
-
     /// Takes pictures by itself: for hands that are full, and for flowers that open.
     fn timer(&mut self, ui: &mut Ui, bar: &Bar, engine: &Engine, out: &mut Actions) {
         let text = match bar.look {
@@ -300,77 +276,6 @@ impl Now {
         });
         r.on_hover_text("Intervalometer\nCaptures automatically at a fixed interval").accessible_name("Intervalometer");
     }
-}
-
-/// Turns it on, sets the word, and says what it hears.
-fn voice_fields(ui: &mut Ui, engine: &Engine, typed: &mut Option<String>, out: &mut Actions) {
-    ui.strong("Voice trigger");
-    ui.weak("Captures when you say this on its own. Runs locally; nothing is recorded.");
-    let hearing = engine.hearing();
-    ui.horizontal(|ui| {
-        ui.label("Say");
-        let mut text = typed.clone().unwrap_or_else(|| engine.settings.voice_word.clone());
-        let r = ui.add(TextEdit::singleline(&mut text).desired_width(120.0).char_limit(40).align(egui::Align2::LEFT_CENTER)).accessible_name("Trigger word");
-        if r.changed() {
-            *typed = Some(text.clone());
-        }
-        if r.lost_focus() && let Some(word) = typed.take().filter(|w| !w.trim().is_empty()) {
-            out.push(Action::SetVoiceTrigger { on: hearing.is_some(), word: Some(word) });
-        }
-        let word = typed.take_if(|w| !w.trim().is_empty() && !r.has_focus());
-        let text = RichText::new(if hearing.is_some() { "Stop" } else { "Start" });
-        let button = if hearing.is_some() { Button::new(text).fill(theme::RAISED) } else { Button::new(text.color(theme::ON_ACCENT).strong()).fill(ACCENT) };
-        let name = if hearing.is_some() { "Stop voice trigger" } else { "Start voice trigger" };
-        if ui.add(button.min_size(vec2(64.0, 26.0))).accessible_name(name).clicked() {
-            out.push(Action::SetVoiceTrigger { on: hearing.is_none(), word });
-        }
-    });
-    match hearing {
-        None => {
-            if let Some(bytes) = engine.voice_download() {
-                ui.weak(format!("Downloads a speech model once: {}.", super::inspector::megabytes(bytes)));
-            }
-        }
-        Some(Hearing::Starting(what)) => _ = ui.weak(format!("{what}…")),
-        Some(Hearing::Failed(why)) => _ = ui.colored_label(ACCENT, why),
-        Some(Hearing::Listening(level)) => {
-            ui.ctx().request_repaint_after(Duration::from_millis(60));
-            ui.add(egui::ProgressBar::new(level).desired_width(ui.available_width()).desired_height(8.0).fill(ACCENT)).on_hover_text("Input level");
-            match engine.last_heard() {
-                None => _ = ui.weak("Listening…"),
-                Some((text, true)) => _ = ui.label(RichText::new(format!("{}  “{text}”", icon::CHECK)).color(ACCENT)),
-                Some((text, false)) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("Heard “{text}”"));
-                        // How a word is understood is what counts, not how it is spelled.
-                        if text.chars().count() <= 40 && ui.add(Button::new("Use this").fill(theme::RAISED)).on_hover_text("Makes this the word that captures").clicked() {
-                            out.push(Action::SetVoiceTrigger { on: true, word: Some(text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()) });
-                        }
-                    });
-                }
-            }
-        }
-    }
-}
-
-/// A microphone that listens has to be seen, wherever one is, and what for.
-fn listening(ui: &mut Ui, engine: &Engine, scale: f32) {
-    let Some(hearing) = engine.hearing() else { return };
-    let (color, tip) = match &hearing {
-        Hearing::Listening(_) if engine.playing() => (WEAK, "The voice trigger pauses during playback".to_owned()),
-        Hearing::Listening(_) => (ACCENT, format!("Listening. Say “{}” to capture.", engine.settings.voice_word)),
-        Hearing::Starting(what) => (WEAK, format!("{what}…")),
-        Hearing::Failed(why) => (LIVE, why.clone()),
-    };
-    let level = if let Hearing::Listening(level) = hearing { level } else { 0.0 };
-    let side = 24.0 * scale.min(2.0);
-    let (rect, r) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-    ui.painter().circle_filled(rect.center(), side * 0.5 * (0.5 + level * 0.5), color.gamma_multiply(0.25));
-    let symbol = if matches!(hearing, Hearing::Failed(_)) { icon::MICROPHONE_SLASH } else { icon::MICROPHONE };
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, symbol, egui::FontId::proportional(side * 0.62), color);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &tip));
-    r.on_hover_text(&tip);
-    ui.ctx().request_repaint_after(Duration::from_millis(100));
 }
 
 /// Where one is, for someone who stands at the set, and nothing else.
@@ -526,7 +431,10 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             ui.label(RichText::new(text).size(size).color(TEXT).strong());
         }
     }
-    listening(ui, engine, scale);
+    // The button for pictures shows it too, where that can be seen.
+    if scale != 1.0 || !super::dock::is_open(engine, Pane::Timeline) {
+        voice::light(ui, engine, scale);
+    }
     // A note needs the room more.
     let noted = matches!(slot, Slot::Frame(i) if scale == 1.0 && project.frames[project.held(i).0].pin.is_some());
     if let Some((now, next)) = said(engine).filter(|_| !warning && deed.is_none() && engine.timer_at.is_none() && !noted) {

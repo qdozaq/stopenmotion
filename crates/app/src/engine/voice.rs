@@ -39,7 +39,7 @@ impl Engine {
     /// How the voice trigger is doing; None if it is off.
     pub fn hearing(&self) -> Option<Hearing> {
         let voice = self.voice.as_ref()?;
-        let Some(parts) = &voice.parts else { return Some(Hearing::Listening(0.0)) };
+        let Some(parts) = &voice.parts else { return Some(Hearing::Listening(0.6)) };
         Some(match (parts.ear.state(), parts.spotter.as_ref().map(Spotter::state)) {
             (Ear::Failed(why), _) | (_, Some(Spotting::Failed(why))) => Hearing::Failed(why),
             (_, None) => Hearing::Starting("Downloading the speech model"),

@@ -5,6 +5,7 @@ use super::canvas::paint_fitted;
 use super::dock;
 use super::layers::{self, Layers, head_width};
 use super::theme::{self, ACCENT, LIVE, TEXT, WEAK, icon_button};
+use super::voice;
 use crate::action::{Action, UiState};
 use crate::engine::{Engine, count};
 use crate::images::{Images, Size};
@@ -25,7 +26,7 @@ pub const GAP: f32 = 2.0;
 
 /// The buttons go in two rows where there is no room for one.
 fn bar_height(width: f32) -> f32 {
-    if width < 860.0 { 2.0 * BAR - 12.0 } else { BAR }
+    if width < 940.0 { 2.0 * BAR - 12.0 } else { BAR }
 }
 
 #[derive(Default)]
@@ -36,6 +37,8 @@ pub struct Timeline {
     /// Frame a context menu was opened on.
     menu: usize,
     layers: Layers,
+    /// The word that takes a picture, while it is typed.
+    word: Option<String>,
     /// The whole film is to be made to fit.
     fit: bool,
 }
@@ -67,7 +70,7 @@ impl Timeline {
         }
         let bar = Rect::from_min_size(area.min, vec2(area.width(), bar_height(area.width())));
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 0.0))), |ui| {
-            if transport(ui, engine, out) {
+            if transport(ui, engine, &mut self.word, out) {
                 self.fit = true;
             }
         });
@@ -592,7 +595,7 @@ fn paint_live(ui: &Ui, rect: Rect, radius: CornerRadius, engine: &Engine) {
 }
 
 /// Returns true when the whole film is to fit in the timeline.
-fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
+fn transport(ui: &mut Ui, engine: &Engine, word: &mut Option<String>, out: &mut Actions) -> bool {
     let mut fit = false;
     let project = &engine.project;
     let n = project.frames.len();
@@ -624,10 +627,10 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
         }
     });
 
-    let wide = area.width() > 960.0;
+    let wide = area.width() > 1010.0;
     let choice = !project.overlays.is_empty();
     // The button is in its place even when there is no choice, or Take picture would move.
-    let middle = Rect::from_center_size(upper.center(), vec2(if wide { 424.0 } else if tiny { 264.0 } else { 336.0 }, upper.height()));
+    let middle = Rect::from_center_size(upper.center(), vec2(if wide { 456.0 } else if tiny { 296.0 } else { 368.0 }, upper.height()));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = if tiny { 4.0 } else { 6.0 };
         if choice {
@@ -652,20 +655,7 @@ fn transport(ui: &mut Ui, engine: &Engine, out: &mut Actions) -> bool {
             out.push(Action::Step { by: 1 });
         }
         ui.add_space(4.0);
-        let text = if tiny { icon::CAMERA.to_owned() } else { format!("{}  Capture", icon::CAMERA) };
-        let text = RichText::new(text).color(Color32::WHITE).strong();
-        let button = egui::Button::new(text).fill(Color32::from_rgb(196, 48, 40)).min_size(vec2(if tiny { 52.0 } else { 112.0 }, 34.0));
-        if ui
-            .add_enabled(engine.can_capture(), button)
-            .on_hover_text(match project.angles.len() {
-                0 => engine.hint("Capture a frame", Command::Capture),
-                _ => engine.hint("Capture a frame from every angle", Command::Capture),
-            })
-            .accessible_name("Capture")
-            .clicked()
-        {
-            out.push(Action::Capture);
-        }
+        voice::capture(ui, engine, word, if tiny { 84.0 } else { 144.0 }, out);
     });
 
     ui.scope_builder(UiBuilder::new().max_rect(lower).layout(Layout::right_to_left(Align::Center)), |ui| {
