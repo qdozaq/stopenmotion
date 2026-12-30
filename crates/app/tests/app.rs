@@ -627,6 +627,9 @@ fn films_never_share_a_name() {
     app.input(json!({ "key": "Space" }));
     let state = app.act(json!({ "type": "rename", "name": "Lions" }));
     assert_eq!(state["project"]["name"], "Lions 2");
+    // It is still kept from other windows.
+    let dir = PathBuf::from(state["dir"].as_str().unwrap());
+    assert!(stopenmotion_core::store::lock(&dir).is_err());
 }
 
 #[test]

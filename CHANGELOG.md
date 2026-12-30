@@ -2,6 +2,10 @@
 
 What changed, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why. What is new since the last release goes under a heading `Next`.
 
+## Next
+
+- **Windows:** projects can be renamed.
+
 ## 0.1.0, 30 December 2026
 
 The first release, for macOS, Windows and Linux.

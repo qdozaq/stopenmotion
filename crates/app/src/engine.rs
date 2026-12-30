@@ -2476,7 +2476,13 @@ impl Engine {
         let parent = self.dir.parent().unwrap_or(&self.places.projects).to_owned();
         let to = files::free_path(&parent, name);
         if self.on_disk {
-            std::fs::rename(&self.dir, &to).map_err(|e| format!("Could not rename the project folder: {e}"))?;
+            // Windows moves no folder with an open file in it, and the lock is one.
+            let locked = self.lock.take().is_some();
+            let moved = std::fs::rename(&self.dir, &to);
+            if locked {
+                self.lock = store::lock(if moved.is_ok() { &to } else { &self.dir }).ok().flatten();
+            }
+            moved.map_err(|e| format!("Could not rename the project folder: {e}"))?;
             self.settings.recent.retain(|p| *p != self.dir);
         }
         self.dir = to;
