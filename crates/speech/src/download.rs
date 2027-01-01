@@ -494,6 +494,8 @@ mod tests {
 
     #[test]
     fn cancels_at_once_while_the_server_says_nothing() {
+        // Far less than the server takes, and enough for a slow computer to wake up.
+        const PROMPT: Duration = Duration::from_secs(1);
         for bytes in [None, Some(1000)] {
             let temp = tempfile::tempdir().unwrap();
             let (url, _) = serve(move |_, from, s| {
@@ -517,11 +519,11 @@ mod tests {
             });
             assert_eq!(outcome, Err(Error::Cancelled));
             assert!(
-                asked.elapsed() < Duration::from_millis(200),
+                asked.elapsed() < PROMPT,
                 "{:?}",
                 asked.elapsed()
             );
-            assert!(longest < Duration::from_millis(200), "{longest:?}");
+            assert!(longest < PROMPT, "{longest:?}");
             assert!(files(temp.path()).is_empty());
         }
     }

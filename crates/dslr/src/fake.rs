@@ -24,7 +24,8 @@ pub const PACE: Pace = Pace {
     picture: Duration::from_millis(1),
     patience: Duration::from_millis(100),
     reopen: Duration::from_secs(60),
-    busy: Duration::from_millis(200),
+    // Long enough for a few tries on a slow computer.
+    busy: Duration::from_secs(1),
     second_file: Duration::from_millis(300),
     quiet: Duration::from_millis(10),
     look: Duration::from_millis(20),

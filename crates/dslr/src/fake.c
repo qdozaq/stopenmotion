@@ -318,6 +318,9 @@ EXPORT int gp_camera_capture_preview(Camera *camera, Buffer *file, Context *cont
 	/* As a Fujifilm camera does. */
 	if (camera->abilities.usb_vendor == 0x04cb && files_in_memory(port))
 		return fail(context, -1, "PTP Device Busy");
+	/* So many connections are no good, each for as long as it lasts. */
+	if (get(port, "opened") <= get(port, "bad connections"))
+		return fail(context, -7, "PTP I/O Error");
 	if (get(port, "preview errors") && once_more(port, "preview errors")) {
 		if (get(port, "battery empty"))
 			return fail(context, -1, "Liveview cannot start: Battery exhausted");

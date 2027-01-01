@@ -322,7 +322,8 @@ fn longer_trouble_makes_it_open_the_camera_again() {
     let fake = Fake::canon(&[]);
     let opened = fake.open();
     opened.picture();
-    fake.set("preview errors", 14);
+    // Not a number of errors: on a slow computer some would be left for the next one.
+    fake.set("bad connections", 1);
     fake.wait_for("opened", 2);
     while opened.news.try_recv().is_ok() {}
     opened.picture();

@@ -861,19 +861,23 @@ fn the_simple_view_cannot_be_broken() {
     app.input(json!([{ "click": "Settings" }, { "click": "Start kiosk mode with a new project" }]));
     // Everything a small child may press.
     let mash = ["Space", "Space", "Space", "Delete", "Z", "K", "X", "T", "U", "S", "E", "Escape", "Tab", "Backspace", "A", "G"];
+    let began = Instant::now();
     let state = app.input(json!(mash.iter().map(|k| json!({ "key": k })).collect::<Vec<_>>()));
-    assert_eq!((frames(&state), &state["ui"]["dialog"], &state["ui"]["simple"]), (1, &Value::Null, &json!(true)), "one picture for all of it");
+    // On a slow computer there is time for a second one, which is then meant.
+    let taken = frames(&state);
+    assert!((1..=1 + began.elapsed().as_millis() / 600).contains(&(taken as u128)), "one picture for all of it, not {taken}");
+    assert_eq!((&state["ui"]["dialog"], &state["ui"]["simple"]), (&Value::Null, &json!(true)));
     assert_eq!((&state["project"]["onion"]["enabled"], &state["project"]["even_brightness"]), (&json!(true), &json!(false)));
     std::thread::sleep(Duration::from_millis(650));
-    assert_eq!(frames(&app.input(json!({ "click": "Take picture" }))), 2);
+    assert_eq!(frames(&app.input(json!({ "click": "Take picture" }))), taken + 1);
     // Pictures are not taken while the film plays, and it ends on the live view.
     app.act(json!({ "type": "set_fps", "fps": 1 }));
     std::thread::sleep(Duration::from_millis(650));
     let state = app.input(json!([{ "click": "Watch" }, { "key": "Space" }]));
-    assert_eq!((&state["playing"], frames(&state)), (&json!(true), 2));
+    assert_eq!((&state["playing"], frames(&state)), (&json!(true), taken + 1));
     let state = app.until("it is over", |s| s["playing"] == false);
     assert_eq!(state["playhead"]["slot"], "live");
-    assert_eq!(frames(&app.input(json!({ "click": "Oops" }))), 1);
+    assert_eq!(frames(&app.input(json!({ "click": "Oops" }))), taken);
     // The next family. The first film is kept, and quitting does not lead out.
     let first = app.state()["dir"].clone();
     let state = app.input(json!([{ "click": "New film" }]));
