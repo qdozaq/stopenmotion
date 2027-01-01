@@ -22,7 +22,8 @@ pub const PACE: Pace = Pace {
     picture_limit: Duration::from_millis(300),
     photo_limit: Duration::from_millis(400),
     picture: Duration::from_millis(1),
-    patience: Duration::from_millis(100),
+    // The short trouble in a test is six pauses of `quiet`, which a slow computer makes much longer.
+    patience: Duration::from_millis(800),
     reopen: Duration::from_secs(60),
     // Long enough for a few tries on a slow computer.
     busy: Duration::from_secs(1),

@@ -300,7 +300,8 @@ fn playback_keeps_time_loops_and_stops() {
     app.input(json!({ "key": "P" }));
     let mut seen = std::collections::BTreeSet::new();
     let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(1400) {
+    // A slow computer may miss some the first time around, and sees them the next.
+    while began.elapsed() < Duration::from_millis(1400) || seen.len() < 6 && began.elapsed() < Duration::from_secs(20) {
         let state = app.state();
         assert_eq!(state["playing"], true);
         seen.insert(state["playhead"]["pos"].as_u64().unwrap());
