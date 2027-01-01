@@ -2,7 +2,7 @@
 
 use super::theme::{self, ACCENT, LIVE, WEAK};
 use super::Actions;
-use crate::action::{Action, BrushShape, Selected, Tool};
+use crate::action::{Action, Brush, BrushShape, Selected, Tool};
 use crate::shortcuts::Command;
 use crate::engine::Engine;
 use crate::images::{Images, Size};
@@ -46,10 +46,23 @@ pub struct Canvas {
 /// A stroke while the button is down: on which layer and frame, and where the pointer was, as that layer counts.
 struct Sketching {
     layer: Option<u64>,
+    /// The frame it was begun on, where it belongs also if a capture moves the playhead meanwhile.
     time: i64,
+    on: View,
+    brush: Brush,
+    width: f32,
+    /// How large a point of the screen is there.
+    pixel: f32,
     points: Vec<Pt>,
     /// How many of them the eraser has been along.
     done: usize,
+}
+
+impl Sketching {
+    fn line(&self, shift: bool) -> Line {
+        let Brush { shape, color, .. } = self.brush;
+        Line { color, width: self.width, arrow: shape == BrushShape::Arrow, points: shaped(shape, &self.points, self.pixel, shift) }
+    }
 }
 
 /// What is being dragged, with how it was when the drag began.
@@ -138,14 +151,17 @@ impl Canvas {
         }
         if self.view != engine.project.view {
             self.view = engine.project.view;
-            (self.drag, self.held, self.stroke) = (None, None, None);
+            (self.drag, self.held) = (None, None);
+            // Without a layer it would make one for the other angle.
+            self.stroke = self.stroke.take().filter(|s| s.layer.is_some());
+            self.finish_stroke(engine, false, out);
             self.draft.clear();
         }
         if engine.tool != Tool::Pen {
             self.draft.clear();
         }
         if engine.tool != Tool::Draw || engine.playing() {
-            self.stroke = None;
+            self.finish_stroke(engine, false, out);
         }
         if engine.playing() {
             self.drag = None;
@@ -422,6 +438,7 @@ impl Canvas {
         let problem = layer.and_then(|o| match () {
             _ if o.locked => Some(format!("{} is locked", o.name)),
             _ if !laid_over(engine, o) || !engine.project.show_overlays => Some(format!("{} is hidden", o.name)),
+            _ if !engine.project.can_draw_on(o.id, time) => Some(format!("{} cannot reach frame {}: another clip is there", o.name, time + 1)),
             _ => None,
         });
         response.clone().on_hover_cursor(if problem.is_some() { CursorIcon::NotAllowed } else { CursorIcon::Crosshair });
@@ -432,40 +449,35 @@ impl Canvas {
 
         // Every place where the pointer was, not only where it is now: a fast curve would have corners.
         let ours = response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped();
-        let (events, shift) = ui.input(|i| (i.events.clone(), i.modifiers.shift));
+        let (events, shift, down) = ui.input(|i| (i.events.clone(), i.modifiers.shift, i.pointer.primary_down()));
         let mut ended = false;
         for event in events {
             match event {
                 Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } if ours && problem.is_none() && !ended => {
-                    self.stroke = Some(Sketching { layer: layer.map(|o| o.id), time, points: vec![on.to_canvas(pos)], done: 0 });
+                    self.stroke = Some(Sketching { layer: layer.map(|o| o.id), time, on, brush, width, pixel, points: vec![on.to_canvas(pos)], done: 0 });
                 }
                 Event::PointerMoved(pos) if !ended => {
-                    self.stroke.iter_mut().for_each(|s| s.points.push(on.to_canvas(pos)));
+                    self.stroke.iter_mut().for_each(|s| s.points.push(s.on.to_canvas(pos)));
                 }
                 Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } | Event::PointerGone => ended = self.stroke.is_some(),
                 _ => {}
             }
         }
-        // It was let go where nobody saw it.
-        ended |= !ui.input(|i| i.pointer.primary_down());
-        if self.stroke.as_ref().is_some_and(|s| s.time != time || s.layer != layer.map(|o| o.id)) {
-            self.stroke = None;
-        }
         if let Some(stroke) = &mut self.stroke {
-            if !erasing {
-                let line = Line { color: brush.color, width, arrow: brush.shape == BrushShape::Arrow, points: shaped(brush.shape, &stroke.points, pixel, shift) };
-                paint_stroke(painter, on, &line);
-                if ended && !line.points.is_empty() {
-                    out.push(Action::Draw { id: stroke.layer, frame: Some(time), strokes: vec![line], replace: false });
-                }
+            if stroke.brush.shape != BrushShape::Eraser {
+                paint_stroke(painter, stroke.on, &stroke.line(shift));
+            } else if stroke.time != time {
+                // What it was to take away is out of sight.
+                self.stroke = None;
             } else if stroke.points.len() > stroke.done && layer.is_some_and(|o| o.drawing_on(time)) {
                 let points = stroke.points[stroke.done.saturating_sub(1)..].to_vec();
                 stroke.done = stroke.points.len();
-                out.push(Action::Erase { id: stroke.layer, frame: Some(time), points, width });
+                out.push(Action::Erase { id: stroke.layer, frame: Some(time), points, width: stroke.width });
             }
         }
-        if ended {
-            self.stroke = None;
+        // Or it was let go where nobody saw it.
+        if ended || !down {
+            self.finish_stroke(engine, shift, out);
         }
 
         let pointer = response.hover_pos();
@@ -490,6 +502,15 @@ impl Canvas {
         let at = view.rect.center_bottom() - vec2(0.0, 22.0);
         if self.stroke.is_none() && pointer.is_none_or(|p| !Rect::from_center_size(at, vec2(420.0, 90.0)).contains(p)) {
             caption(painter, at, &text);
+        }
+    }
+
+    /// Keeps what has been drawn so far.
+    fn finish_stroke(&mut self, engine: &Engine, shift: bool, out: &mut Actions) {
+        let Some(stroke) = self.stroke.take() else { return };
+        let line = stroke.line(shift);
+        if !line.points.is_empty() && stroke.layer.is_none_or(|id| engine.project.overlay(id).is_some()) {
+            out.push(Action::Draw { id: stroke.layer, frame: Some(stroke.time), strokes: vec![line], replace: false });
         }
     }
 
@@ -1085,22 +1106,24 @@ fn paint_drawing(painter: &Painter, view: View, engine: &Engine, images: &mut Im
     let on = view.on(engine, layer);
     let opacity = layer.value(Property::Opacity, time as f64).get(0);
     let Some(sketch) = &layer.sketch else { return };
-    let mut paint = |strokes: &Arc<Vec<Line>>, tint: Option<Color32>, opacity: f32| {
+    let mut paint = |place: i64, strokes: &Arc<Vec<Line>>, tint: Option<Color32>, opacity: f32| {
         let size = painter.ctx().pixels_per_point() / on.point(on.rect.center());
-        let Some((texture, from, to)) = images.sheet(strokes, size, tint.map(|c| [c.r(), c.g(), c.b()])) else { return };
+        let Some((texture, from, to)) = images.sheet((layer.id, place), strokes, size, tint.map(|c| [c.r(), c.g(), c.b()])) else { return };
         let corners = [from, pt(to.x, from.y), to, pt(from.x, to.y)].map(|c| on.to_screen(c));
         paint_mesh(painter, &texture, corners, Color32::WHITE.gamma_multiply(opacity));
     };
-    if engine.tool != Tool::Draw || engine.playing() || engine.selected != Selected::Overlay(layer.id) {
-        return layer.strokes_at(time).into_iter().for_each(|strokes| paint(strokes, None, opacity));
+    let away = engine.playing() || engine.ui.big || engine.ui.simple;
+    if engine.tool != Tool::Draw || away || engine.selected != Selected::Overlay(layer.id) {
+        let shown = sketch.shown(time - layer.start).map(|i| sketch.drawings[i].at);
+        return layer.strokes_at(time).into_iter().for_each(|strokes| paint(shown.unwrap_or(0), strokes, None, opacity));
     }
     let at = time - layer.start;
     for (i, away) in sketch.skins(at) {
         let tint = if away < 0 { theme::EARLIER } else { theme::LATER };
-        paint(&sketch.drawings[i].strokes, Some(tint), opacity * 0.6 * 0.65f32.powi(away.abs() - 1));
+        paint(sketch.drawings[i].at, &sketch.drawings[i].strokes, Some(tint), opacity * 0.6 * 0.65f32.powi(away.abs() - 1));
     }
     if let Some(i) = sketch.own(at) {
-        paint(&sketch.drawings[i].strokes, None, opacity);
+        paint(at, &sketch.drawings[i].strokes, None, opacity);
     }
 }
 

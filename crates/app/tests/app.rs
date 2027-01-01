@@ -3372,3 +3372,77 @@ fn a_drawing_layer_keeps_out_of_the_way_and_out_of_the_film() {
         assert_eq!(red(&file.unwrap().path()), 0);
     }
 }
+
+#[test]
+fn while_one_draws_nothing_else_is_deleted_and_no_stroke_is_lost() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6 }));
+    let line = |y: f64| [[0.4, y], [0.7, y], [1.0, y]];
+    app.input(json!({ "key": "Q" }));
+    by_hand(&app, &line(0.3));
+    // Going to the live view forgets what was chosen, but not what one draws on.
+    let state = app.input(json!([{ "key": "ArrowRight" }, { "key": "ArrowRight" }, { "key": "L" }]));
+    assert_eq!(state["selected"], json!({ "overlay": state["project"]["overlays"][0]["id"] }));
+    assert_eq!(drawings(&by_hand(&app, &line(0.4))), [(6, 2)]);
+    let state = app.input(json!([{ "key": "Delete" }, { "key": "Delete" }, { "key": "ArrowLeft" }, { "key": "Delete" }]));
+    assert_eq!((frames(&state), drawings(&state)), (6, vec![]), "no frame of the film");
+    assert_eq!(drawings(&app.input(json!([{ "key": "U" }, { "key": "L" }]))), [(6, 2)]);
+
+    // A picture is taken in the middle of a stroke, which belongs to the frame it was begun on.
+    let at = app.canvas();
+    app.input(json!([{ "press": at(0.4, 0.6) }, { "move": at(0.6, 0.6) }]));
+    let state = app.act(json!({ "type": "capture" }));
+    assert_eq!(frames(&state), 7);
+    let state = app.input(json!([{ "move": at(1.0, 0.6) }, { "release": at(1.0, 0.6) }]));
+    assert_eq!(drawings(&state), [(6, 3)]);
+    // Put away while one draws: what was drawn so far stays.
+    app.input(json!([{ "press": at(0.4, 0.7) }, { "move": at(0.6, 0.7) }]));
+    app.act(json!({ "type": "set_tool", "tool": "select" }));
+    assert_eq!(drawings(&app.input(json!({ "release": at(0.6, 0.7) }))), [(6, 3), (7, 1)]);
+}
+
+#[test]
+fn a_split_drawing_layer_is_drawn_on_where_one_is() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 30, "pos": 2 }));
+    let line = |y: f64| [[0.4, y], [0.7, y], [1.0, y]];
+    app.input(json!({ "key": "Q" }));
+    by_hand(&app, &line(0.3));
+    let state = app.act(json!([{ "type": "goto_frame", "frame": 20 }, { "type": "cut_overlay" }]));
+    let parts = |state: &Value| -> Vec<(i64, Vec<usize>)> {
+        state["project"]["overlays"].as_array().unwrap().iter()
+            .map(|o| (o["start"].as_i64().unwrap(), o["sketch"]["drawings"].as_array().unwrap().iter().map(|d| d["strokes"].as_array().unwrap().len()).collect())).collect()
+    };
+    assert_eq!(parts(&state), [(2, vec![1]), (20, vec![1])]);
+    app.act(json!({ "type": "goto_frame", "frame": 6 }));
+    assert_eq!(parts(&by_hand(&app, &line(0.4))), [(2, vec![1, 1]), (20, vec![1])]);
+    app.act(json!({ "type": "goto_frame", "frame": 25 }));
+    assert_eq!(parts(&by_hand(&app, &line(0.5))), [(2, vec![1, 1]), (20, vec![1, 1])]);
+    // Also with the tool taken up anew, and by an agent that leaves out the layer.
+    app.input(json!({ "key": "Escape" }));
+    app.act(json!([{ "type": "select", "item": "none" }, { "type": "set_tool", "tool": "draw" }]));
+    assert_eq!(parts(&by_hand(&app, &line(0.6))), [(2, vec![1, 1]), (20, vec![1, 2])]);
+    let state = app.act(json!({ "type": "draw", "frame": 6, "strokes": [{ "points": [[0.5, 0.5]] }] }));
+    assert_eq!(parts(&state), [(2, vec![1, 2]), (20, vec![1, 2])]);
+    for from in [i64::MIN, i64::MAX] {
+        assert!(app.fail(json!({ "type": "move_drawing", "from": from, "to": 3 })).contains("no such frame"));
+    }
+}
+
+#[test]
+fn a_drawing_that_takes_long_to_paint_does_not_hold_up_the_window() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 2, "pos": 0 }));
+    // Back and forth over the whole picture.
+    let points: Vec<[f64; 2]> = (0..6000).map(|i| [f64::from(i % 2) * 1.7, f64::from(i) / 6000.0]).collect();
+    let began = Instant::now();
+    let strokes = json!([{ "points": points, "width": 0.002 }]);
+    let (status, _) = app.http("POST", "/action?wait=0", &json!({ "type": "draw", "strokes": strokes }).to_string(), "");
+    assert_eq!(status, 200);
+    app.http("GET", "/summary", "", "");
+    assert!(began.elapsed() < Duration::from_millis(1500), "{:?}", began.elapsed());
+    let [x, y] = app.canvas()(0.9, 0.5);
+    app.until("it is painted", |s| s["idle"] == true);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(app.screenshot()[(x as u32, y as u32)].0[0] > 200);
+}

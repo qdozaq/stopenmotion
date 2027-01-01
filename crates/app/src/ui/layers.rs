@@ -1009,7 +1009,7 @@ fn paint_drawings(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay
         let picture = Rect::from_min_size(pos2(cell.left() + 12.0, cell.center().y - small / 2.0), vec2(small * aspect, small));
         if small > 9.0
             && picture.right() <= cell.right()
-            && let Some((texture, from, to)) = images.sheet(&drawing.strokes, small * painter.ctx().pixels_per_point(), None)
+            && let Some((texture, from, to)) = images.sheet((clip.id, drawing.at), &drawing.strokes, small * painter.ctx().pixels_per_point(), None)
         {
             let at = |p: stopenmotion_core::Pt| picture.min + vec2(p.x, p.y) * small;
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));

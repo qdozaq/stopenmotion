@@ -18,25 +18,38 @@ impl Engine {
     /// Whether Delete means the drawing on this frame: always while one draws, and else when the layer is what
     /// was chosen last and there is one here.
     pub fn drawing_comes_first(&self) -> bool {
-        let Some(layer) = self.chosen().filter(|o| o.is_drawing()) else { return false };
-        self.tool == Tool::Draw || self.picked.is_none() && layer.drawing_on(self.time())
+        self.tool == Tool::Draw || self.picked.is_none() && self.chosen().is_some_and(|o| o.drawing_on(self.time()))
     }
 
     fn that_layer(&self, id: Option<u64>) -> Result<u64, String> {
         self.drawing_layer(id)?.ok_or("No drawing layer is selected. Give its id".into())
     }
 
-    /// Chooses a layer to draw on: the one that is, or else the one in front. Without one the first stroke
-    /// makes it.
+    /// The part to draw on at a frame, where a layer was split: the one that is there, or that can grow up to
+    /// there without getting in the way of another.
+    fn part_at(&self, id: u64, frame: i64) -> u64 {
+        let Some(layer) = self.project.overlay(id) else { return id };
+        let parts = || self.project.overlays.iter().filter(|o| o.is_drawing() && (o.row, o.angle) == (layer.row, layer.angle));
+        let before = parts().filter(|o| o.start <= frame).max_by_key(|o| o.start);
+        before.or_else(|| parts().min_by_key(|o| o.start)).map_or(id, |o| o.id)
+    }
+
+    /// While one draws, there is a layer to draw on: the one that is chosen, or else the one in front. Without
+    /// any the first stroke makes it. One that is locked or hidden stays chosen, and the viewer says why it takes
+    /// no strokes.
     pub(super) fn take_drawing_layer(&mut self) {
-        let usable = |o: &&Overlay| o.is_drawing() && !o.locked && o.visible && self.project.shows(o);
-        if self.chosen().filter(usable).is_none() {
-            let front = self.project.front_first().into_iter().find(usable);
-            self.selected = front.map_or(Selected::None, |o| Selected::Overlay(o.id));
-            self.keyed.clear();
+        if self.tool != Tool::Draw || self.playing() {
+            return;
         }
-        if self.selected != Selected::None {
-            self.picked = None;
+        let here = |o: &&Overlay| o.is_drawing() && self.project.shows(o);
+        let layer = self.chosen().filter(here).map(|o| o.id).or_else(|| {
+            let front = self.project.front_first().into_iter().filter(here).find(|o| !o.locked && o.visible);
+            front.map(|o| o.id)
+        });
+        let wanted = layer.map_or(Selected::None, |id| Selected::Overlay(self.part_at(id, self.time())));
+        if wanted != self.selected {
+            self.selected = wanted;
+            self.keyed.clear();
         }
     }
 
@@ -74,7 +87,7 @@ impl Engine {
         let sketch = layer.sketch.as_ref().ok_or("It is not a drawing layer")?;
         // Also where the layer has ended, or in its gaps: the last one before.
         let i = sketch.drawings.partition_point(|d| d.at <= frame - layer.start).checked_sub(1);
-        i.map(|i| layer.start + sketch.drawings[i].at).ok_or(format!("{} has no drawing on or before frame {}", layer.name, frame + 1))
+        i.map(|i| layer.start + sketch.drawings[i].at).ok_or_else(|| format!("{} has no drawing on or before frame {}", layer.name, frame + 1))
     }
 
     fn own_drawing(&self, id: u64, frame: i64) -> Outcome {
@@ -101,7 +114,9 @@ impl Engine {
         };
         match action {
             Action::Draw { id, frame, mut strokes, replace } => {
-                let (frame, id) = (on(frame)?, self.drawing_layer(id)?);
+                let frame = on(frame)?;
+                // Of the chosen one, the part that is there.
+                let id = self.drawing_layer(id)?.map(|found| if id.is_some() { found } else { self.part_at(found, frame) });
                 sketch::tidy(&mut strokes);
                 strokes.iter_mut().flat_map(|s| &mut s.points).for_each(|p| *p = sketch::rounded(*p));
                 if strokes.is_empty() && !replace {
@@ -124,15 +139,20 @@ impl Engine {
                     return Ok(());
                 };
                 self.change_drawings(id, frame, "draw on overlay", put)?;
-                (self.selected, self.picked) = (Selected::Overlay(id), None);
+                if self.project.overlay(id).is_some_and(|o| self.project.shows(o)) {
+                    (self.selected, self.picked) = (Selected::Overlay(id), None);
+                }
             }
             Action::Erase { id, frame, points, width } => {
                 let (frame, id) = (on(frame)?, self.that_layer(id)?);
                 self.own_drawing(id, frame)?;
+                if points.len() > 10_000 {
+                    return Err("That is too long a line to erase along at once".into());
+                }
                 if points.is_empty() || !width.is_finite() || points.iter().any(|p| !(p.x.abs() < 100.0 && p.y.abs() < 100.0)) {
                     return Err("An eraser needs points and a width".into());
                 }
-                let radius = width.clamp(*sketch::WIDTHS.start(), 2.0) / 2.0;
+                let radius = width.clamp(*sketch::STORED.start(), *sketch::STORED.end()) / 2.0;
                 let erase = |sketch: &mut Sketch, at: i64| {
                     sketch.change(at, |strokes| {
                         if sketch::erase(strokes, &points, radius) {
@@ -144,6 +164,9 @@ impl Engine {
             }
             Action::MoveDrawing { id, from, to, copy } => {
                 let (to, id) = (on(Some(to))?, self.that_layer(id)?);
+                if !(-i64::from(sketch::MAX_FRAMES)..i64::from(sketch::MAX_FRAMES)).contains(&from) {
+                    return Err("There is no such frame. They count from 0".into());
+                }
                 let from = self.drawing_at(id, from)?;
                 // The layer may have to begin earlier, which its drawings are counted from.
                 self.change_drawings(id, to, "move overlay drawing", |sketch, at| {

@@ -27,6 +27,8 @@ pub struct Stroke {
 pub const COLOR: [u8; 3] = [255, 82, 72];
 pub const WIDTH: f32 = 0.006;
 pub const WIDTHS: std::ops::RangeInclusive<f32> = 0.001..=0.2;
+/// Of strokes: a layer that is drawn much larger or smaller needs others to look as wide as the brush.
+pub const STORED: std::ops::RangeInclusive<f32> = 0.00001..=10.0;
 
 impl Default for Stroke {
     fn default() -> Self {
@@ -136,16 +138,28 @@ impl Sketch {
         true
     }
 
+    /// Those that are seen on some frame of the layer. What was trimmed off is not.
+    pub fn visible(&self) -> std::ops::Range<usize> {
+        let to = self.drawings.partition_point(|d| d.at < i64::from(self.frames));
+        let from = self.drawings.partition_point(|d| d.at < 0);
+        // The one that is held into the layer, unless another begins with it.
+        let held = self.hold && self.own(0).is_none();
+        from.saturating_sub(held.into()).min(to)..to
+    }
+
     /// Puts the drawings on ones, twos, threes..., from where the first one is. The layer gets longer if
-    /// they need it.
+    /// they need it. What was trimmed off stays so.
     pub fn expose(&mut self, every: u32) {
-        let every = i64::from(every.max(1));
-        let first = self.drawings.first().map_or(0, |d| d.at);
-        for (i, drawing) in self.drawings.iter_mut().enumerate() {
+        let (every, visible, before) = (i64::from(every.max(1)), self.visible(), i64::from(self.frames));
+        let Some(first) = self.drawings[visible.clone()].first().map(|d| d.at.max(0)) else { return };
+        let end = (first + visible.len() as i64 * every).clamp(before, MAX_FRAMES.into());
+        for (i, drawing) in self.drawings[visible.clone()].iter_mut().enumerate() {
             drawing.at = first + i as i64 * every;
         }
-        let end = first + self.drawings.len() as i64 * every;
-        self.frames = self.frames.max(end.clamp(1, MAX_FRAMES.into()) as u32);
+        // As far past the end as they were, and past all others.
+        let past = (first + visible.len() as i64 * every).max(end) - before;
+        self.drawings[visible.end..].iter_mut().for_each(|d| d.at += past);
+        self.frames = end as u32;
     }
 
     pub(crate) fn shift(&mut self, by: i64) {
@@ -184,7 +198,7 @@ impl Sketch {
 /// Makes strokes from a file or a script safe to use.
 pub fn tidy(strokes: &mut Vec<Stroke>) {
     for stroke in strokes.iter_mut() {
-        stroke.width = if stroke.width.is_finite() { stroke.width.clamp(*WIDTHS.start(), *WIDTHS.end()) } else { WIDTH };
+        stroke.width = if stroke.width.is_finite() { stroke.width.clamp(*STORED.start(), *STORED.end()) } else { WIDTH };
         stroke.points.retain(near);
     }
     strokes.retain(|s| !s.points.is_empty());
@@ -214,7 +228,7 @@ fn off(p: Pt, line: &[Pt]) -> f32 {
 
 impl Stroke {
     fn is_sane(&self) -> bool {
-        WIDTHS.contains(&self.width) && !self.points.is_empty() && self.points.iter().all(near)
+        STORED.contains(&self.width) && !self.points.is_empty() && self.points.iter().all(near)
     }
 
     /// The two lines of the arrowhead, if it has one and there is a direction for it.
@@ -381,6 +395,21 @@ pub struct Sheet {
     pub rgba: Vec<u8>,
 }
 
+/// About how many pixels have to be looked at to paint these.
+pub fn effort(strokes: &[Stroke], scale: f32) -> f32 {
+    let of = |s: &Stroke| {
+        let thick = s.width * scale + 30.0;
+        let (mut low, mut high) = (pt(f32::MAX, f32::MAX), pt(f32::MIN, f32::MIN));
+        let mut all = 0.0;
+        for (a, b) in s.lines() {
+            all += ((b - a).len() * scale + thick) * thick;
+            (low, high) = (pt(low.x.min(a.x).min(b.x), low.y.min(a.y).min(b.y)), pt(high.x.max(a.x).max(b.x), high.y.max(a.y).max(b.y)));
+        }
+        all + ((high.x - low.x) * scale + thick) * ((high.y - low.y) * scale + thick)
+    };
+    strokes.iter().map(of).sum()
+}
+
 /// Paints strokes with so many pixels for each unit, all in one color if there is a `tint`. None if there is
 /// nothing to see. What is over each other within a stroke is not darker there, so the whole can be faint.
 pub fn paint(strokes: &[Stroke], scale: f32, tint: Option<[u8; 3]>) -> Option<Sheet> {
@@ -470,6 +499,14 @@ impl Overlay {
 }
 
 impl Project {
+    /// Whether a drawing layer is at this frame of the film or can grow up to there.
+    pub fn can_draw_on(&self, id: u64, time: i64) -> bool {
+        let Some(layer) = self.overlay(id) else { return false };
+        let end = layer.end(self.fps).unwrap_or(layer.start);
+        let between = |o: &Overlay| o.id != id && o.row == layer.row && if time < layer.start { o.start < layer.start && o.end(self.fps).is_none_or(|end| end > time) } else { o.start >= end && o.start <= time };
+        (layer.start..end).contains(&time) || !self.overlays.iter().any(between)
+    }
+
     /// Changes what is on a drawing layer at a frame of the film. Outside the layer, that grows up to there.
     /// Fails if another part of it is in the way.
     pub fn sketch_on(&mut self, id: u64, time: i64, change: impl FnOnce(&mut Sketch, i64)) -> Result<(), String> {
@@ -548,6 +585,36 @@ mod tests {
     }
 
     #[test]
+    fn what_was_trimmed_off_stays_off_when_the_rest_is_retimed() {
+        let mut o = layer(1, 0, sketch(&[0, 4, 8, 12, 20]));
+        o.trim(Some(6), Some(16), 12.0);
+        let s = o.sketch.as_mut().unwrap();
+        assert_eq!(frames(s), [(-6, 1), (-2, 2), (2, 3), (6, 4), (14, 5)]);
+        assert_eq!(s.visible(), 1..4, "the second is held into it");
+        s.expose(2);
+        assert_eq!((frames(s), s.frames), (vec![(-6, 1), (0, 2), (2, 3), (4, 4), (14, 5)], 10));
+        s.expose(5);
+        assert_eq!((frames(s), s.frames), (vec![(-6, 1), (0, 2), (5, 3), (10, 4), (19, 5)], 15));
+        s.hold = false;
+        s.change(-1, |_| {});
+        assert_eq!(s.visible(), 2..5);
+        let mut nothing = sketch(&[30]);
+        nothing.expose(2);
+        assert_eq!(frames(&nothing), [(30, 1)]);
+    }
+
+    #[test]
+    fn a_layer_is_never_trimmed_to_somewhere_else() {
+        for far in [i64::MIN, -1_500_000, -200_000] {
+            let mut o = layer(1, 10, sketch(&[0, 4]));
+            o.trim(Some(far), None, 12.0);
+            assert_eq!((o.end(12.0), o.strokes_at(12).map(|s| s.len())), (Some(34), Some(1)), "{far}");
+            o.trim(None, Some(i64::MAX), 12.0);
+            assert!(o.end(12.0).unwrap() - o.start <= i64::from(MAX_FRAMES));
+        }
+    }
+
+    #[test]
     fn a_layer_is_trimmed_and_split_without_a_change_to_what_is_seen() {
         let whole = layer(1, 10, sketch(&[0, 4, 8]));
         let seen = |o: &Overlay, times: std::ops::Range<i64>| times.map(|t| o.strokes_at(t).map(|s| s.len())).collect::<Vec<_>>();
@@ -580,6 +647,11 @@ mod tests {
         assert_eq!(p.overlay(1).unwrap().end(12.0), Some(40), "up to the other one");
         assert!(p.sketch_on(1, 45, |_, _| {}).unwrap_err().contains("frame 46"));
         assert!(p.sketch_on(9, 1, |_, _| {}).is_err());
+        for time in 0..80 {
+            for id in [1, 2] {
+                assert_eq!(p.can_draw_on(id, time), p.clone().sketch_on(id, time, |_, _| {}).is_ok(), "{id} {time}");
+            }
+        }
     }
 
     #[test]

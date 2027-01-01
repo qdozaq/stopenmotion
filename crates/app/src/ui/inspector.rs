@@ -579,10 +579,11 @@ fn drawing_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut O
             out.push(Action::StepKeyframe { forward: false });
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let count = old.drawings.len();
+            let visible = old.visible();
+            let count = visible.len();
             let text = match old.own(at).filter(|_| own) {
-                Some(i) if old.drawings[i].strokes.is_empty() => format!("Blank, {} of {count}", i + 1),
-                Some(i) => format!("Drawing {} of {count}", i + 1),
+                Some(i) if old.drawings[i].strokes.is_empty() => format!("Blank, {} of {count}", i + 1 - visible.start),
+                Some(i) => format!("Drawing {} of {count}", i + 1 - visible.start),
                 None => match before.filter(|_| layer.strokes_at(time).is_some()) {
                     Some(from) => format!("Held from {}", from + 1),
                     None => "No drawing here".to_owned(),
@@ -596,13 +597,14 @@ fn drawing_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut O
             .on_hover_text("For poses and timing. Off: each drawing shows on its own frame only, like a note.")
     });
     let tip = "Re-times all drawings of this layer, from the first one: each is shown for this many frames.";
+    let visible = &old.drawings[old.visible()];
     tipped_row(f, "Expose on", tip, |ui, tip| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.spacing_mut().button_padding.x = 5.0;
         for frames in 1..=4u32 {
-            let even = old.drawings.len() > 1 && old.drawings.windows(2).all(|d| d[1].at - d[0].at == i64::from(frames));
+            let even = visible.len() > 1 && visible.windows(2).all(|d| d[1].at - d[0].at == i64::from(frames));
             let button = egui::Button::selectable(even, format!("{frames}s")).min_size(vec2(24.0, 24.0));
-            if ui.add_enabled(old.drawings.len() > 1, button).on_hover_text(tip).accessible_name(format!("Expose drawings on {frames}s")).clicked() {
+            if ui.add_enabled(visible.len() > 1, button).on_hover_text(tip).accessible_name(format!("Expose drawings on {frames}s")).clicked() {
                 out.push(Action::ExposeDrawings { id, frames });
             }
         }

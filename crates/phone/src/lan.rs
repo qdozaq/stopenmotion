@@ -42,10 +42,15 @@ fn usable(interface: &Interface) -> Option<IpAddr> {
 
 /// Whether who comes from the network is cut off before they reach the app that listens at this address. Found
 /// out by trying it: the app says nothing until it is spoken to, and a firewall hangs up at once. macOS does not
-/// tell otherwise; its own tool calls a program allowed that is not.
+/// tell otherwise; its own tool calls a program allowed that is not. Without a connection nothing is known: the
+/// network may just have gone. And once may be an accident.
 pub fn is_cut_off(door: SocketAddr) -> bool {
+    hangs_up(door) && hangs_up(door)
+}
+
+fn hangs_up(door: SocketAddr) -> bool {
     const PATIENCE: Duration = Duration::from_millis(700);
-    let Ok(mut stream) = TcpStream::connect_timeout(&door, PATIENCE) else { return true };
+    let Ok(mut stream) = TcpStream::connect_timeout(&door, PATIENCE) else { return false };
     if stream.set_read_timeout(Some(PATIENCE)).is_err() {
         return false;
     }
@@ -97,15 +102,17 @@ mod tests {
     }
 
     #[test]
-    fn a_door_that_hangs_up_or_is_not_there_is_cut_off() {
+    fn a_door_that_hangs_up_is_cut_off() {
         let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let at = door.local_addr().unwrap();
         // Nobody answers yet, which is how the app waits for a phone to speak first.
         assert!(!is_cut_off(at));
-        let firewall = std::thread::spawn(move || door.incoming().take(2).for_each(drop));
+        let firewall = std::thread::spawn(move || door.incoming().take(3).for_each(drop));
         assert!(is_cut_off(at));
+        // Once is not enough.
+        assert!(!is_cut_off(at));
         firewall.join().unwrap();
-        assert!(is_cut_off(at), "nobody listens");
+        assert!(!is_cut_off(at), "nobody listens, which says nothing");
     }
 
     #[test]

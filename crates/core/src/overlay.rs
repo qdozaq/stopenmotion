@@ -314,8 +314,9 @@ impl Overlay {
         if self.is_drawing() {
             // What is beyond its ends stays, for when it is made longer again.
             let last = self.start + self.pass(project_fps);
-            let start = start.unwrap_or(self.start).min(last - 1);
-            let end = end.unwrap_or(last).max(start + 1);
+            let most = i64::from(MAX_FRAMES);
+            let start = start.unwrap_or(self.start).clamp(last - most, last - 1);
+            let end = end.unwrap_or(last).clamp(start + 1, start + most);
             self.fit_pass(end - start, project_fps);
             self.keyframes.shift(self.start - start);
             self.sketch.iter_mut().for_each(|s| s.shift(self.start - start));

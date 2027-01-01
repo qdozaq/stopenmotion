@@ -78,14 +78,26 @@ pub struct Images {
     /// By angle: the number of the picture, where it is in memory, and the texture.
     live: HashMap<u64, (u64, usize, TextureHandle)>,
     /// Drawings, by where their strokes are in memory, pixels for each unit, and tint.
-    sheets: HashMap<(usize, u32, Option<[u8; 3]>), Sheet>,
+    sheets: HashMap<SheetKey, Sheet>,
+    /// What was last shown of a drawing, by layer and frame, size and tint.
+    last: HashMap<PlaceKey, Option<Painted>>,
+    /// Whether one is painted in the background.
+    painting: bool,
+    to_sheets: Sender<DoneSheet>,
+    sheets_done: Receiver<DoneSheet>,
 }
+
+/// With where its corners belong.
+pub type Painted = (TextureHandle, Pt, Pt);
+type SheetKey = (usize, u32, Option<[u8; 3]>);
+type PlaceKey = ((u64, i64), u32, Option<[u8; 3]>);
+type DoneSheet = (SheetKey, Arc<Vec<Stroke>>, Option<sketch::Sheet>);
 
 struct Sheet {
     /// Kept, so that no others can be at the same place in memory.
     _strokes: Arc<Vec<Stroke>>,
-    /// With where its corners belong. None if there is nothing to see.
-    texture: Option<(TextureHandle, Pt, Pt)>,
+    /// None if there is nothing to see.
+    texture: Option<Painted>,
     used: u64,
 }
 
@@ -96,12 +108,13 @@ impl Images {
     pub fn new(ctx: &Context) -> Images {
         let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let (tx, done) = channel();
+        let (to_sheets, sheets_done) = channel();
         let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 6));
         for _ in 0..workers {
             let (queue, tx, ctx) = (queue.clone(), tx.clone(), ctx.clone());
             std::thread::spawn(move || work(&queue, &tx, &ctx));
         }
-        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, live: HashMap::new(), sheets: HashMap::new() }
+        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, live: HashMap::new(), sheets: HashMap::new(), last: HashMap::new(), painting: false, to_sheets, sheets_done }
     }
 
     /// Call once per UI frame, before asking for pictures.
@@ -112,6 +125,7 @@ impl Images {
             self.entries.clear();
             self.live.clear();
             self.sheets.clear();
+            self.last.clear();
             self.queue.0.lock().unwrap().requests.clear();
         }
         // Forget what nobody asked for lately, such as thumbnails scrolled past.
@@ -136,24 +150,53 @@ impl Images {
                 };
             }
         }
+        while let Ok((key, strokes, sheet)) = self.sheets_done.try_recv() {
+            self.painting = false;
+            let texture = self.upload(sheet);
+            self.sheets.insert(key, Sheet { _strokes: strokes, texture, used: self.now });
+        }
         self.evict();
     }
 
     /// A drawing in pixels, with where its corners belong, in the units of its strokes. `height`: how many
-    /// pixels one of those is on screen.
-    pub fn sheet(&mut self, strokes: &Arc<Vec<Stroke>>, height: f32, tint: Option<[u8; 3]>) -> Option<(TextureHandle, Pt, Pt)> {
+    /// pixels one of those is on screen. One that takes long is painted in the background; until then, what was
+    /// last at this `place` is shown.
+    pub fn sheet(&mut self, place: (u64, i64), strokes: &Arc<Vec<Stroke>>, height: f32, tint: Option<[u8; 3]>) -> Option<Painted> {
         // A few sizes, or it would be painted anew for every point that the window grows.
         const SIZES: [u32; 9] = [48, 96, 180, 360, 540, 810, 1080, 1620, 2160];
+        /// Pixels to look at, for about ten milliseconds.
+        const SOON: f32 = 3e6;
         let size = SIZES.into_iter().find(|s| *s as f32 >= height * 0.95).unwrap_or(2160);
-        let sheet = self.sheets.entry((Arc::as_ptr(strokes) as usize, size, tint)).or_insert_with(|| {
-            let texture = sketch::paint(strokes, size as f32, tint).map(|sheet| {
-                let image = ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &sheet.rgba);
-                (self.ctx.load_texture("drawing", image, TextureOptions::LINEAR), sheet.from, sheet.to)
-            });
-            Sheet { _strokes: strokes.clone(), texture, used: 0 }
-        });
+        let key = (Arc::as_ptr(strokes) as usize, size, tint);
+        let place = (place, size, tint);
+        if !self.sheets.contains_key(&key) {
+            if sketch::effort(strokes, size as f32) < SOON {
+                let texture = self.upload(sketch::paint(strokes, size as f32, tint));
+                self.sheets.insert(key, Sheet { _strokes: strokes.clone(), texture, used: self.now });
+            } else {
+                // One at a time. The next one is asked for again when that is done.
+                if !std::mem::replace(&mut self.painting, true) {
+                    let (strokes, done, ctx) = (strokes.clone(), self.to_sheets.clone(), self.ctx.clone());
+                    std::thread::spawn(move || {
+                        let sheet = sketch::paint(&strokes, size as f32, tint);
+                        let _ = done.send((key, strokes, sheet));
+                        ctx.request_repaint();
+                    });
+                }
+                return self.last.get(&place)?.clone();
+            }
+        }
+        let sheet = self.sheets.get_mut(&key)?;
         sheet.used = self.now;
-        sheet.texture.clone()
+        let texture = sheet.texture.clone();
+        self.last.insert(place, texture.clone());
+        texture
+    }
+
+    fn upload(&self, sheet: Option<sketch::Sheet>) -> Option<Painted> {
+        let sheet = sheet?;
+        let image = ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &sheet.rgba);
+        Some((self.ctx.load_texture("drawing", image, TextureOptions::LINEAR), sheet.from, sheet.to))
     }
 
     fn evict(&mut self) {
@@ -167,6 +210,8 @@ impl Images {
                     total -= self.sheets.remove(&key).map_or(0, |s| bytes(&s));
                 }
             }
+            // They hold on to the same textures.
+            self.last.clear();
         }
         for size in Size::ALL {
             let mut ready: Vec<(u64, usize, &Key)> = self
@@ -273,7 +318,7 @@ impl Images {
     }
 
     pub fn idle(&self) -> bool {
-        !self.entries.values().any(|e| matches!(e, Entry::Loading))
+        !self.painting && !self.entries.values().any(|e| matches!(e, Entry::Loading))
     }
 }
 

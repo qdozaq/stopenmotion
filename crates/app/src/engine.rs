@@ -1362,7 +1362,7 @@ impl Engine {
                 }
                 if tool == Tool::Draw {
                     self.project.show_overlays = true;
-                    self.take_drawing_layer();
+                    self.picked = None;
                 }
             }
 
@@ -1682,6 +1682,7 @@ impl Engine {
         if !exists {
             self.selected = Selected::None;
         }
+        self.take_drawing_layer();
         self.tidy_keyed();
     }
 
@@ -1690,6 +1691,8 @@ impl Engine {
         while let Ok(message) = self.rx.try_recv() {
             self.receive(message);
         }
+        // A capture may have moved the playhead to another part.
+        self.take_drawing_layer();
         self.watch_cameras();
         self.watch_eyes();
         self.follow_recording();
