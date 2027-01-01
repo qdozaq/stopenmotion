@@ -148,12 +148,15 @@ fn show(invitation: &Invitation) {
     match invitation {
         Invitation::Starting => println!("Getting an address…"),
         Invitation::Failed(why) => println!("Failed: {why}"),
-        Invitation::Ready { url, warns, note } => {
+        Invitation::Ready { url, warns, note, blocked } => {
             let code = qrcode::QrCode::new(url).expect("a short address");
             let picture = code.render::<qrcode::render::unicode::Dense1x2>().build();
             println!("{picture}\n{url}");
             if *warns {
                 println!("The browser will warn about the address. Go on anyway.");
+            }
+            if *blocked {
+                println!("A firewall on this computer keeps phones away.");
             }
             if let Some(note) = note {
                 println!("{note}");

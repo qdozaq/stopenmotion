@@ -14,6 +14,15 @@ use stopenmotion_camera::{CameraInfo, Invitation, Kind, dslr_missing, network_ca
 const HEIGHT: f32 = 272.0;
 const QR: f32 = 190.0;
 
+const UNBLOCK: &str = if cfg!(target_os = "macos") {
+    "In System Settings › Network › Firewall › Options, set stopenmotion to “Allow incoming connections”, or add it \
+     with +. If a company manages this Mac, it may have to do that.\n\n\
+     An iPhone with the same Apple Account as this Mac needs none of this: lock it and keep it nearby, and it is in \
+     the camera menu by itself (Continuity Camera)."
+} else {
+    "Allow incoming connections for stopenmotion in the settings of the firewall."
+};
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Page {
     #[default]
@@ -93,12 +102,18 @@ impl Connect {
                     out.extend([Action::InvitePhones { on: false }, Action::InvitePhones { on: true }]);
                 }
             }
-            Invitation::Ready { url, warns, note } => {
+            Invitation::Ready { url, warns, note, blocked } => {
                 let connected: Vec<_> = engine.cameras.iter().filter(|c| c.kind == Kind::Phone).collect();
                 ui.horizontal_top(|ui| {
                     self.paint_qr(ui, &url);
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
+                        if blocked {
+                            // The steps lead nowhere.
+                            ui.colored_label(LIVE, format!("{}  Phones cannot load the page: the firewall of this computer, or another security program, cuts them off.", icon::WARNING));
+                            ui.label(UNBLOCK);
+                            return;
+                        }
                         ui.label("1.  Scan this with the phone's camera app, and open the link.");
                         if warns {
                             ui.label("2.  The phone warns about the page, because it comes from this computer and not from the internet. Go on:");
@@ -113,7 +128,9 @@ impl Connect {
                         }
                     });
                 });
-                if let Some(note) = note {
+                if blocked {
+                    ui.weak("This message goes away once phones can connect.");
+                } else if let Some(note) = note {
                     ui.weak(note);
                 } else if warns {
                     ui.weak("The warning is expected, and only about this page.")

@@ -1,6 +1,8 @@
 //! Which addresses this computer has in the local network.
 
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::io::{ErrorKind, Read};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::time::Duration;
 
 use if_addrs::{IfAddr, Interface};
 
@@ -38,6 +40,21 @@ fn usable(interface: &Interface) -> Option<IpAddr> {
     }
 }
 
+/// Whether who comes from the network is cut off before they reach the app that listens at this address. Found
+/// out by trying it: the app says nothing until it is spoken to, and a firewall hangs up at once. macOS does not
+/// tell otherwise; its own tool calls a program allowed that is not.
+pub fn is_cut_off(door: SocketAddr) -> bool {
+    const PATIENCE: Duration = Duration::from_millis(700);
+    let Ok(mut stream) = TcpStream::connect_timeout(&door, PATIENCE) else { return true };
+    if stream.set_read_timeout(Some(PATIENCE)).is_err() {
+        return false;
+    }
+    match stream.read(&mut [0]) {
+        Ok(count) => count == 0,
+        Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted),
+    }
+}
+
 /// The one to be opened in the browser of the phone.
 pub fn page_address(addresses: &[IpAddr]) -> Option<Ipv4Addr> {
     let v4 = addresses.iter().filter_map(|ip| match ip {
@@ -72,10 +89,23 @@ fn way_out() -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     fn choose(addresses: &[&str]) -> Option<String> {
         let addresses: Vec<IpAddr> = addresses.iter().map(|a| a.parse().unwrap()).collect();
         page_address(&addresses).map(|ip| ip.to_string())
+    }
+
+    #[test]
+    fn a_door_that_hangs_up_or_is_not_there_is_cut_off() {
+        let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let at = door.local_addr().unwrap();
+        // Nobody answers yet, which is how the app waits for a phone to speak first.
+        assert!(!is_cut_off(at));
+        let firewall = std::thread::spawn(move || door.incoming().take(2).for_each(drop));
+        assert!(is_cut_off(at));
+        firewall.join().unwrap();
+        assert!(is_cut_off(at), "nobody listens");
     }
 
     #[test]

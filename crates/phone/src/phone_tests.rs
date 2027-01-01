@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -22,6 +22,17 @@ const HASTY: Setup = Setup {
     look: Duration::from_millis(100),
     ..LOOPBACK
 };
+
+#[test]
+fn a_firewall_in_the_way_is_noticed_and_also_when_it_is_gone() {
+    static BLOCKED: AtomicBool = AtomicBool::new(true);
+    let setup = Setup { cut_off: |_| BLOCKED.load(Ordering::Relaxed), ..HASTY };
+    let phones = Phones::start_with(Options::default(), no_wake(), setup);
+    let is = |wanted: bool| matches!(phones.invitation(), Invitation::Ready { blocked, .. } if blocked == wanted).then_some(());
+    until("the warning", 5, || is(true));
+    BLOCKED.store(false, Ordering::Relaxed);
+    until("no warning", 5, || is(false));
+}
 
 #[track_caller]
 fn failure(heard: &Heard, text: &str) {
@@ -427,7 +438,7 @@ mod with_a_tunnel {
     #[track_caller]
     fn invited(phones: &Phones, check: impl Fn(&str, bool, Option<&str>) -> bool) -> String {
         until("another invitation", 10, || match phones.invitation() {
-            Invitation::Ready { url, warns, note } if check(&url, warns, note.as_deref()) => Some(url),
+            Invitation::Ready { url, warns, note, .. } if check(&url, warns, note.as_deref()) => Some(url),
             _ => None,
         })
     }

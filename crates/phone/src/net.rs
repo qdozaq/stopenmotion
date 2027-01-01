@@ -30,7 +30,9 @@ const MAX_TAKES: usize = 32;
 pub struct Setup {
     /// Of this computer, where phones may reach it.
     pub addresses: fn() -> Vec<IpAddr>,
-    /// Between looks at the addresses of this computer.
+    /// Whether phones are kept away from this address. May take a second.
+    pub cut_off: fn(SocketAddr) -> bool,
+    /// Between looks at the addresses of this computer, and tries whether it can be reached.
     pub look: Duration,
     /// For the trusted address, before doing without it.
     pub tunnel: Duration,
@@ -48,6 +50,7 @@ pub struct Setup {
 
 pub const SETUP: Setup = Setup {
     addresses: lan::addresses,
+    cut_off: lan::is_cut_off,
     look: Duration::from_secs(3),
     tunnel: Duration::from_secs(25),
     // Cloudflare turns away those who ask too often.
@@ -71,6 +74,8 @@ pub enum Order {
     Take(u64, Promise),
     /// From the tunnel that was started as the given number.
     Tunnel(u64, TunnelNews),
+    /// Whether phones are kept away from this address.
+    Tried(SocketAddr, bool),
     Quit,
     /// As if the network was unplugged.
     #[cfg(test)]
@@ -235,6 +240,9 @@ struct Lan {
     port: u16,
     ip: Option<Ipv4Addr>,
     certificate: Option<Arc<rustls::ServerConfig>>,
+    /// Whether phones are kept away from it, as far as is known.
+    blocked: bool,
+    trying: bool,
 }
 
 impl<'a> Net<'a> {
@@ -321,6 +329,7 @@ impl<'a> Net<'a> {
             if now >= next_look {
                 next_look = now + self.setup.look;
                 self.look_at_addresses();
+                self.try_the_door();
                 // An earlier visitor may have been left standing if there were no free files.
                 self.open_to_visitors(TUNNEL_DOOR);
                 self.open_to_visitors(LAN_DOOR);
@@ -397,6 +406,17 @@ impl<'a> Net<'a> {
     }
 
     // The network of this computer
+
+    /// Finds out whether phones get to the page at all, as long as none has. What is in their way may be
+    /// put out of it at any time.
+    fn try_the_door(&mut self) {
+        let there = self.known.iter().any(|k| k.there);
+        let Some(lan) = self.lan.as_mut().filter(|lan| !lan.trying && !there && lan.certificate.is_some()) else { return };
+        let Some(ip) = lan.ip else { return };
+        let (door, cut_off, orders) = (SocketAddr::from((ip, lan.port)), self.setup.cut_off, self.orders.clone());
+        let knock = move || orders.send(Order::Tried(door, cut_off(door)));
+        lan.trying = std::thread::Builder::new().name("phone door".into()).spawn(knock).is_ok();
+    }
 
     fn look_at_addresses(&mut self) {
         let addresses = (self.setup.addresses)();
@@ -780,6 +800,14 @@ impl<'a> Net<'a> {
                 // Fails only if the visitor has left.
                 let _ = reply.send(self.connect(hello));
             }
+            Order::Tried(door, blocked) => {
+                if let Some(lan) = &mut self.lan {
+                    lan.trying = false;
+                    if lan.ip.is_some_and(|ip| door == SocketAddr::from((ip, lan.port))) {
+                        lan.blocked = blocked;
+                    }
+                }
+            }
             Order::Watch(number, id, ear) => {
                 let news = match self.session_of(&id) {
                     None => Some(words::NOT_THERE),
@@ -940,6 +968,7 @@ impl<'a> Net<'a> {
                 url: address.clone() + &self.site.path(),
                 warns: false,
                 note: None,
+                blocked: false,
             },
             Some(Trusted { note: None, .. }) => Invitation::Starting,
             Some(Trusted { note, .. }) => {
@@ -983,6 +1012,8 @@ impl<'a> Net<'a> {
                         port,
                         ip: None,
                         certificate: None,
+                        blocked: false,
+                        trying: false,
                     });
                 }
                 Err(error) => return Invitation::Failed(words::broken(&error.to_string())),
@@ -997,12 +1028,17 @@ impl<'a> Net<'a> {
                 Ok(certificate) => lan.certificate = Some(certificate),
                 Err(error) => return Invitation::Failed(words::broken(&error)),
             }
-            lan.ip = Some(ip);
+            (lan.ip, lan.blocked) = (Some(ip), false);
+            self.try_the_door();
         }
+        let Some(lan) = &self.lan else { return Invitation::Starting };
+        // One that is here has found the way.
+        let blocked = lan.blocked && !self.known.iter().any(|k| k.there);
         Invitation::Ready {
             url: format!("https://{ip}:{}{}", lan.port, self.site.path()),
             warns: true,
             note,
+            blocked,
         }
     }
 }

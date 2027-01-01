@@ -12,6 +12,7 @@ use crate::{Invitation, Listener, News, Phone, Phones, Photo, Wake, Watch};
 /// and even this computer, if it takes the address in the network.
 pub const LOOPBACK: Setup = Setup {
     addresses: || vec![Ipv4Addr::LOCALHOST.into()],
+    cut_off: |_| false,
     ..SETUP
 };
 

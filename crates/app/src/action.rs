@@ -19,7 +19,7 @@ pub enum Action {
     /// Looks for cameras again: webcams, phones, DSLRs. `camera.available` in the state lists them.
     RefreshCameras,
     /// Lets phones connect as cameras over Wi-Fi, or disconnects them all. `phones` in the state then has the
-    /// address to open on the phone.
+    /// address to open on the phone, and says if a firewall on this computer keeps phones away from it.
     InvitePhones { on: bool },
     /// Adds a network camera by the address of its video stream (RTSP, HTTP), and uses it.
     AddNetworkCamera { address: String },

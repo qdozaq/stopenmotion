@@ -569,7 +569,7 @@ impl Engine {
                 None => json!("not invited"),
                 Some(Invitation::Starting) => json!("starting"),
                 Some(Invitation::Failed(why)) => json!({ "failed": why }),
-                Some(Invitation::Ready { url, warns, note }) => json!({ "url": url, "warns": warns, "note": note }),
+                Some(Invitation::Ready { url, warns, note, blocked }) => json!({ "url": url, "warns": warns, "note": note, "blocked_by_firewall": blocked }),
             },
             "brightness_gains": self.project.even_brightness.then(|| {
                 (0..self.project.frames.len()).map(|i| self.frame_gain(i)).collect::<Vec<_>>()

@@ -52,6 +52,9 @@ pub enum Invitation {
         warns: bool,
         /// Why there is no trusted address although cloudflared is there. For the user.
         note: Option<String>,
+        /// No phone can get there: something on this computer, such as a firewall, cuts off who comes from the
+        /// network before they reach the app.
+        blocked: bool,
     },
     /// For the user: says what went wrong and what to do.
     Failed(String),
