@@ -19,7 +19,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Playhead and playback", "goto goto_frame goto_live step play stop toggle_play play_end watch flip set_fps set_loop set_play_all set_range"),
     ("Frames", "select_frames delete_frames duplicate_frames hold hold_all set_per_picture move_frames retake_frame keep_old list_taken_out put_back pin next_pin set_live_position import_frames"),
     ("Look of the film", "set_shape move_shape set_part set_even_brightness set_onion show_grid set_grid"),
-    ("Layers", "import_overlay put_overlay set_keyframe put_keyframes select_keyframes move_keyframes interpolate_keyframes ease_keyframes delete_keyframes clear_keyframes step_keyframe set_parent set_anchor_point expand_layer move_layer set_layer move_overlay trim_overlay cut_overlay duplicate_overlay delete_overlay show_overlays select set_tool start_recording stop_recording find_words set_speech_model"),
+    ("Layers", "import_overlay put_overlay set_keyframe put_keyframes select_keyframes move_keyframes interpolate_keyframes ease_keyframes delete_keyframes clear_keyframes step_keyframe set_parent set_anchor_point draw erase move_drawing delete_drawing expose_drawings set_brush expand_layer move_layer set_layer move_overlay trim_overlay cut_overlay duplicate_overlay delete_overlay show_overlays select set_tool start_recording stop_recording find_words set_speech_model"),
     ("Projects", "new_project open_project save_as rename trash_film list_films set_start undo redo"),
     ("Export", "export set_encoding cancel_job"),
     ("Window and settings", "ui move_panel show_panel collapse_panels stack_panels size_panels place_window close_window save_layout use_layout delete_layout collapse_section set_shortcut reset_shortcuts set_scale allow_agents check_for_updates set_update_checks install_update restart dismiss"),
@@ -27,7 +27,7 @@ const GROUPS: [(&str, &str); 9] = [
 ];
 
 /// Other words for them, for the search.
-const ALSO: [(&str, &str); 21] = [
+const ALSO: [(&str, &str); 24] = [
     ("check_for_updates", "version upgrade release"),
     ("install_update", "version upgrade release"),
     ("capture", "take a picture photo snapshot shoot shot image"),
@@ -49,6 +49,9 @@ const ALSO: [(&str, &str); 21] = [
     ("set_shortcut", "hotkey keybinding key keyboard remap rebind"),
     ("collapse_panels", "minimize fold hide room space"),
     ("move_frames", "reorder"),
+    ("draw", "sketch annotate annotation comment note markup pencil arrow hand-drawn storyboard animatic"),
+    ("expose_drawings", "timing retime twos"),
+    ("set_brush", "pencil pen size color"),
 ];
 
 pub fn all() -> &'static [Entry] {
@@ -254,7 +257,7 @@ mod tests {
             ("export prores", "set_encoding"), ("export the film as mp4", "export"), ("undo", "undo"), ("onion skin", "set_onion"), ("opacity of a layer", "put_overlay"),
             ("motion path easing", "put_overlay"), ("delete frames", "delete_frames"), ("shoot on twos", "set_per_picture"), ("flicker", "set_even_brightness"),
             ("record voice", "start_recording"), ("lip sync words", "find_words"), ("time lapse", "set_timer"), ("save workspace", "save_layout"), ("pop out panel window", "move_panel"),
-            ("restore deleted frame", "put_back"), ("change keyboard shortcut", "set_shortcut"), ("marker note", "pin"), ("in and out points", "set_range"), ("mute audio layer", "set_layer"), ("open project", "open_project"),
+            ("restore deleted frame", "put_back"), ("change keyboard shortcut", "set_shortcut"), ("marker note", "pin"), ("in and out points", "set_range"), ("mute audio layer", "set_layer"), ("open project", "open_project"), ("annotate a frame", "draw"), ("sketch a pose", "draw"), ("bring layer to front", "move_layer"),
         ] {
             let found: Vec<_> = search(query).iter().map(|e| e.name.as_str()).take(4).collect();
             assert!(found.contains(&wanted), "{query}: {found:?}");

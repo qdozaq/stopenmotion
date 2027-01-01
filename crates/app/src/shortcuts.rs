@@ -192,6 +192,14 @@ commands! {
         LayerForward "Bring layer forward" ["Cmd+CloseBracket"],
         LayerBackward "Send layer backward" ["Cmd+OpenBracket"],
     }
+    "Drawing" {
+        Draw "Draw on a layer" ["Q"],
+        Eraser "Eraser" ["J"],
+        BrushSmaller "Smaller brush" ["Shift+OpenBracket"],
+        BrushLarger "Larger brush" ["Shift+CloseBracket"],
+        RepeatDrawing "Copy previous drawing to this frame" [],
+        BlankDrawing "Blank drawing" [],
+    }
     "Animation" {
         AddKeyframe "Add keyframe" ["Y"],
         EasyEase "Easy ease" ["F9"],
@@ -262,7 +270,7 @@ impl Command {
     /// Whether it goes on for as long as the key is held down.
     pub fn repeats(self) -> bool {
         use Command::*;
-        matches!(self, PreviousKeyframe | NextKeyframe | StepBack | StepForward | JumpBack | JumpForward | MoveEarlier | MoveLater | HoldLonger | HoldShorter | Undo | Redo)
+        matches!(self, PreviousKeyframe | NextKeyframe | StepBack | StepForward | JumpBack | JumpForward | MoveEarlier | MoveLater | HoldLonger | HoldShorter | BrushSmaller | BrushLarger | Undo | Redo)
     }
     pub fn angle(self) -> Option<usize> {
         (self as usize).checked_sub(Command::Angle1 as usize).filter(|n| *n < 9)

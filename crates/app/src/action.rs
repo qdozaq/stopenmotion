@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use crate::panels::{Pane, Place};
 use crate::shortcuts::{Command, Keys};
-use stopenmotion_core::{Easing, Interpolation, KeyRef, LayerKeyframes, Onion, Overlay, Property, Pt, Value};
+use stopenmotion_core::{Easing, Interpolation, KeyRef, LayerKeyframes, Onion, Overlay, Property, Pt, Stroke, Value, sketch};
 use stopenmotion_media::{Format, encoding::Encoding};
 
 /// One thing the app can do. Agents and scripts read these descriptions, so they say what someone needs who
@@ -204,7 +204,7 @@ pub enum Action {
     SetOnion { onion: Onion },
     /// Deflicker: evens out exposure in playback and export. Source files stay as they are.
     SetEvenBrightness { on: bool },
-    /// Shows or hides all visual layers: videos, images and motion paths.
+    /// Shows or hides all visual layers: videos, images, motion paths and drawings.
     ShowOverlays { on: bool },
     /// Adds a layer to animate against, from a video, audio or image file, a folder of images, or an http(s)
     /// address such as a YouTube link. Layers are references; only audio can be in the film.
@@ -229,7 +229,8 @@ pub enum Action {
         at: Option<usize>,
     },
     /// Changes the layer with this id: opacity, position, scale, rotation, speed, volume, easing and so on.
-    /// Fields that are left out stay as they are. With id 0 (or none) and kind `path` it adds a motion path.
+    /// Fields that are left out stay as they are. With id 0 (or none) and kind `path` it adds a motion path, with
+    /// kind `drawing` a drawing layer, which is easier to fill with `draw`.
     PutOverlay { overlay: Overlay },
     /// Keyframe: gives the position, scale, rotation or opacity of a visual layer a value at a frame. The first one
     /// makes the property animated; it is interpolated between keyframes. `project.overlays` in the state has them.
@@ -293,7 +294,7 @@ pub enum Action {
         #[serde(default)]
         property: Option<Property>,
     },
-    /// Moves the playhead to the next or previous keyframe of the selected layer, or of all.
+    /// Moves the playhead to the next or previous keyframe or drawing of the selected layer, or of all.
     StepKeyframe { forward: bool },
     /// Parents a visual layer to another: it then moves, scales and turns along with it, and its own position,
     /// scale and rotation are relative to it. What follows a motion path goes along the path. Nothing jumps.
@@ -308,6 +309,67 @@ pub enum Action {
         /// From the middle of the layer, in units of the frame's height at scale 1.
         anchor: Pt,
     },
+    /// Draws on a layer of its own, frame by frame, as markup or to plan moves and their timing, also on frames that
+    /// are not captured yet. It is a reference and never in the film. Each drawing is shown until the next one. On a
+    /// frame that has no drawing of its own yet this begins a new one, and the one before ends there.
+    Draw {
+        /// A drawing layer. Null = the selected one, or else a new one.
+        #[serde(default)]
+        id: Option<u64>,
+        /// Frame of the film. Null = the playhead. Outside the layer, that grows up to there.
+        #[serde(default)]
+        frame: Option<i64>,
+        /// Added in front of those that are there.
+        strokes: Vec<Stroke>,
+        /// In place of those that are there. Without strokes this makes a blank drawing, to show nothing from here on.
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Erases what is under a line from the drawing on a frame. Strokes are cut where it crosses them.
+    Erase {
+        /// A drawing layer. Null = the selected one.
+        #[serde(default)]
+        id: Option<u64>,
+        /// Frame of the film, which has a drawing of its own. Null = the playhead.
+        #[serde(default)]
+        frame: Option<i64>,
+        /// [x, y] in units of the frame's height, as in strokes.
+        points: Vec<Pt>,
+        /// Of the eraser, in units of the frame's height.
+        width: f32,
+    },
+    /// Moves a drawing to another frame, to time it, or copies it there. It replaces a drawing that is there.
+    MoveDrawing {
+        /// A drawing layer. Null = the selected one.
+        #[serde(default)]
+        id: Option<u64>,
+        /// Frame of the film on which the drawing is, or is still shown.
+        from: i64,
+        to: i64,
+        /// Leaves it where it is, too.
+        #[serde(default)]
+        copy: bool,
+    },
+    /// Deletes the drawing on a frame. The one before it is then shown there.
+    DeleteDrawing {
+        /// A drawing layer. Null = the selected one.
+        #[serde(default)]
+        id: Option<u64>,
+        /// Frame of the film, which has a drawing of its own. Null = the playhead.
+        #[serde(default)]
+        frame: Option<i64>,
+    },
+    /// Re-times all drawings of a layer: on 1s, 2s, 3s…, from the first one on.
+    ExposeDrawings {
+        /// A drawing layer. Null = the selected one.
+        #[serde(default)]
+        id: Option<u64>,
+        /// For how many frames each is shown.
+        frames: u32,
+    },
+    /// What the user draws with in the viewer: shape, color and size of the brush, and size of the eraser. Fields
+    /// that are left out stay as they are. `draw` does not go by this.
+    SetBrush { brush: Brush },
     /// Shows the animated properties of a layer in the timeline, a line for each, or only a summary.
     ExpandLayer { id: u64, on: bool },
     /// Reorders layers: moves the one in `row` to where row `to` is. Row 0 is the top layer, in front.
@@ -363,11 +425,12 @@ pub enum Action {
     SetSpeechModel { id: String },
     /// Duplicates a layer, with its keyframes and its parent, in front of it.
     DuplicateOverlay { id: u64 },
-    /// Deletes a clip or motion path. Undo brings it back.
+    /// Deletes a clip, motion path or drawing layer. Undo brings it back.
     DeleteOverlay { id: u64 },
     /// Selects a layer, whose properties are then in the Layer panel: {"overlay": id} or "none".
     Select { item: Selected },
-    /// Chooses the tool of the viewer: select, or pen to draw a motion path by hand.
+    /// Chooses the tool of the viewer: select, pen to draw a motion path by hand, or draw to draw on a drawing layer
+    /// with the brush.
     SetTool { tool: Tool },
 
     // Project
@@ -505,6 +568,49 @@ pub enum Tool {
     #[default]
     Select,
     Pen,
+    Draw,
+}
+
+/// What a stroke in the viewer becomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushShape {
+    #[default]
+    Pencil,
+    Line,
+    Arrow,
+    Rectangle,
+    Ellipse,
+    Eraser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Brush {
+    pub shape: BrushShape,
+    /// Red, green, blue: 0 to 255.
+    pub color: [u8; 3],
+    /// In units of the frame's height, 0.001 to 0.2.
+    pub width: f32,
+    /// Size of the eraser, in the same units.
+    pub eraser: f32,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Brush { shape: BrushShape::Pencil, color: sketch::COLOR, width: sketch::WIDTH, eraser: 0.04 }
+    }
+}
+
+impl Brush {
+    pub fn sanitize(&mut self) {
+        let fit = |v: f32, or: f32| if v.is_finite() { v.clamp(*sketch::WIDTHS.start(), *sketch::WIDTHS.end()) } else { or };
+        (self.width, self.eraser) = (fit(self.width, sketch::WIDTH), fit(self.eraser, 0.04));
+    }
+    /// The size of what is chosen: eraser or brush.
+    pub fn size(&mut self) -> &mut f32 {
+        if self.shape == BrushShape::Eraser { &mut self.eraser } else { &mut self.width }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -604,6 +710,25 @@ impl Action {
         )
     }
 
+    /// For the log: without all the points of drawings, which there can be very many of.
+    pub fn in_short(&self) -> serde_json::Value {
+        let mut action = self.clone();
+        let (mut strokes, mut points) = (None, None);
+        match &mut action {
+            Action::Draw { strokes: s, .. } => strokes = Some(std::mem::take(s).len()),
+            Action::Erase { points: p, .. } => points = Some(std::mem::take(p).len()),
+            Action::PutOverlay { overlay } => strokes = overlay.sketch.take().map(|s| s.drawings.iter().map(|d| d.strokes.len()).sum()),
+            _ => {}
+        }
+        let mut value = serde_json::to_value(&action).unwrap_or_default();
+        for (name, count) in [("strokes", strokes), ("points", points)] {
+            if let Some(count) = count {
+                value[name] = count.into();
+            }
+        }
+        value
+    }
+
     /// Its name as in JSON.
     pub fn name(&self) -> String {
         let value = serde_json::to_value(self).unwrap_or_default();
@@ -679,6 +804,14 @@ pub const EXAMPLES: &str = r#"[
 {"type":"set_parent","id":6,"parent":7},
 {"type":"set_parent","id":6,"parent":null},
 {"type":"set_anchor_point","id":6,"anchor":[0.0,0.4]},
+{"type":"draw","frame":12,"strokes":[{"points":[[0.4,0.7],[0.6,0.45],[0.9,0.4]],"color":[255,82,72],"width":0.006,"arrow":true},{"points":[[1.2,0.5]],"width":0.03}]},
+{"type":"draw","id":8,"frame":20,"strokes":[],"replace":true},
+{"type":"erase","id":8,"frame":12,"points":[[0.5,0.5],[0.7,0.5]],"width":0.05},
+{"type":"move_drawing","id":8,"from":12,"to":15},
+{"type":"move_drawing","from":15,"to":18,"copy":true},
+{"type":"delete_drawing","id":8,"frame":18},
+{"type":"expose_drawings","id":8,"frames":2},
+{"type":"set_brush","brush":{"shape":"pencil","color":[90,170,255],"width":0.008}},
 {"type":"expand_layer","id":6,"on":true},
 {"type":"move_layer","row":2,"to":0},
 {"type":"set_layer","row":0,"visible":false},

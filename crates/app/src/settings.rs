@@ -1,6 +1,7 @@
 //! What is remembered between runs, and where files live.
 
 use serde::{Deserialize, Serialize};
+use crate::action::Brush;
 use crate::panels::{Layout, Panels};
 use crate::shortcuts::{Command, Shortcuts};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,9 @@ pub struct Settings {
     /// How exports are compressed, where that was changed.
     pub encoding: std::collections::BTreeMap<stopenmotion_media::Format, stopenmotion_media::encoding::Encoding>,
     pub timeline_zoom: f32,
+    /// What drawings are made with.
+    #[serde(deserialize_with = "crate::panels::lenient")]
+    pub brush: Brush,
     /// Whether to look for new versions of the app now and then.
     pub updates: bool,
     /// Whether agents and scripts may use the app, through a socket that only this user can open.
@@ -103,6 +107,7 @@ impl Default for Settings {
             collapsed: Default::default(),
             encoding: Default::default(),
             timeline_zoom: 108.0,
+            brush: Brush::default(),
             agents: true,
             updates: true,
             panels: Default::default(),
@@ -137,6 +142,7 @@ impl Settings {
         settings.scale = if settings.scale.is_finite() { settings.scale.clamp(0.8, 2.0) } else { 1.0 };
         settings.timer = if settings.timer.is_finite() { settings.timer.clamp(1.0, 86_400.0) } else { 10.0 };
         settings.timeline_zoom = settings.timeline_zoom.clamp(6.0, 240.0);
+        settings.brush.sanitize();
         settings.panels.sanitize();
         settings.layouts.iter_mut().for_each(|l| l.panels.sanitize());
         settings

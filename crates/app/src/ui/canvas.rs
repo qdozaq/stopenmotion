@@ -2,19 +2,21 @@
 
 use super::theme::{self, ACCENT, LIVE, WEAK};
 use super::Actions;
-use crate::action::{Action, Selected, Tool};
+use crate::action::{Action, BrushShape, Selected, Tool};
 use crate::shortcuts::Command;
 use crate::engine::Engine;
 use crate::images::{Images, Size};
 use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
-    Align2, Color32, CursorIcon, FontId, Id, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Shape,
+    Align2, Color32, CursorIcon, Event, FontId, Id, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response, RichText, Sense, Shape,
     Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
 };
+use std::sync::Arc;
 use std::time::Duration;
 use stopenmotion_camera::Status;
 use stopenmotion_core::animate::{HOME, Matrix, Moving};
 use stopenmotion_core::pt::pt;
+use stopenmotion_core::sketch::{self, Stroke as Line};
 use stopenmotion_core::{Anchor, KeyRef, Keyframe, Kind, LayerKeyframes, MotionPath, Overlay, Property, Pt, Slot, Value};
 
 /// How near the pointer must be to grab something, in points.
@@ -28,6 +30,8 @@ pub struct Canvas {
     moving: Option<Moving>,
     /// The path being drawn with the pen.
     draft: Vec<Anchor>,
+    /// What is being drawn with the brush, or erased.
+    stroke: Option<Sketching>,
     /// Anchor last clicked: (id of the path, index).
     anchor: Option<(u64, usize)>,
     /// The last picture shown, to hold on to while the next one loads.
@@ -37,6 +41,15 @@ pub struct Canvas {
     pub id: Option<Id>,
     /// The angle that is shown.
     view: u64,
+}
+
+/// A stroke while the button is down: on which layer and frame, and where the pointer was, as that layer counts.
+struct Sketching {
+    layer: Option<u64>,
+    time: i64,
+    points: Vec<Pt>,
+    /// How many of them the eraser has been along.
+    done: usize,
 }
 
 /// What is being dragged, with how it was when the drag began.
@@ -108,6 +121,11 @@ impl View {
     fn around(self, engine: &Engine, layer: &Overlay) -> View {
         self.within(engine.project.parent_matrix(layer, engine.time() as f64))
     }
+    /// How large a point of the screen is here.
+    fn point(self, at: Pos2) -> f32 {
+        let side = |by: Vec2| (self.to_canvas(at + by) - self.to_canvas(at)).len();
+        ((side(vec2(1.0, 0.0)) + side(vec2(0.0, 1.0))) / 2.0).max(1e-7)
+    }
     fn near(self, a: Pt, b: Pos2) -> bool {
         self.to_screen(a).distance(b) <= GRAB
     }
@@ -120,11 +138,14 @@ impl Canvas {
         }
         if self.view != engine.project.view {
             self.view = engine.project.view;
-            (self.drag, self.held) = (None, None);
+            (self.drag, self.held, self.stroke) = (None, None, None);
             self.draft.clear();
         }
         if engine.tool != Tool::Pen {
             self.draft.clear();
+        }
+        if engine.tool != Tool::Draw || engine.playing() {
+            self.stroke = None;
         }
         if engine.playing() {
             self.drag = None;
@@ -163,6 +184,7 @@ impl Canvas {
                         painter.multiply_opacity(if faint { 0.4 } else { 1.0 });
                         paint_ticks(&painter, view.on(engine, layer), path, now, engine.project.per_picture);
                     }
+                    None if layer.is_drawing() => paint_drawing(&picture, view, engine, images, layer),
                     None => paint_overlay(&picture, view, engine, images, layer),
                 }
             }
@@ -188,6 +210,7 @@ impl Canvas {
             match engine.tool {
                 Tool::Pen => self.pen(ui, &painter, view, &response, engine, out),
                 Tool::Select => self.select(ui, view, &response, engine, out),
+                Tool::Draw => self.sketch(ui, &painter, view, &response, engine, out),
             }
         }
         if empty {
@@ -215,7 +238,20 @@ impl Canvas {
         let texture = match engine.seen() {
             Slot::Empty(time) => {
                 self.held = None;
-                let shows = |o: &Overlay| laid_over(engine, o) && o.source_index(time, project.fps).is_some();
+                // What is planned there is about the set as it was last. Darker, as it is not this frame.
+                let planned = |o: &Overlay| laid_over(engine, o) && o.strokes_at(time as i64).is_some();
+                if engine.tool == Tool::Draw && !engine.playing() || project.show_overlays && project.overlays.iter().any(planned) {
+                    let last = project.frames.len().checked_sub(1).and_then(|i| Some((engine.frame_path(i)?, engine.frame_gain(i))));
+                    let texture = match last {
+                        Some((path, gain)) => images.get(&path, Size::View, gain).or_else(|| images.any(&path, gain)),
+                        None => engine.live_frame().filter(|_| !engine.playing()).map(|f| images.live(project.view, &f)),
+                    };
+                    if let Some(texture) = texture {
+                        paint_fitted(painter, &texture, rect, Color32::from_gray(140));
+                        return true;
+                    }
+                }
+                let shows = |o: &Overlay| laid_over(engine, o) && o.is_seen(time, project.fps);
                 if !project.show_overlays || !project.overlays.iter().any(shows) {
                     let font = FontId::proportional(15.0);
                     painter.text(rect.center(), Align2::CENTER_CENTER, "No frame", font, WEAK);
@@ -279,7 +315,7 @@ impl Canvas {
 
     fn paint_selection(&self, painter: &Painter, view: View, engine: &Engine) {
         match engine.selected {
-            Selected::Overlay(id) if engine.project.show_overlays => {
+            Selected::Overlay(id) if engine.project.show_overlays && engine.tool != Tool::Draw => {
                 if let Some(layer) = moving(engine) {
                     paint_trail(painter, view.around(engine, layer), engine, layer);
                 }
@@ -290,7 +326,7 @@ impl Canvas {
                 }
                 // Around nothing they would only be in the way.
                 let time = engine.project.time_of(engine.slot());
-                let shown = |o: &&Overlay| o.is_picture() && laid_over(engine, o) && o.source_index(time, engine.project.fps).is_some();
+                let shown = |o: &&Overlay| laid_over(engine, o) && o.is_seen(time, engine.project.fps);
                 let Some(overlay) = engine.project.overlay(id).filter(shown) else { return };
                 let view = view.on(engine, overlay);
                 let corners = overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c));
@@ -376,16 +412,103 @@ impl Canvas {
         out.push(Action::SetTool { tool: Tool::Select });
     }
 
-    /// Whether a path has been begun with the pen.
+    // ---- Brush ----
+
+    fn sketch(&mut self, ui: &mut Ui, painter: &Painter, view: View, response: &Response, engine: &Engine, out: &mut Actions) {
+        let brush = engine.settings.brush;
+        let layer = engine.chosen().filter(|o| o.is_drawing());
+        let time = engine.time();
+        let on = layer.map_or(view, |o| view.on(engine, o));
+        let problem = layer.and_then(|o| match () {
+            _ if o.locked => Some(format!("{} is locked", o.name)),
+            _ if !laid_over(engine, o) || !engine.project.show_overlays => Some(format!("{} is hidden", o.name)),
+            _ => None,
+        });
+        response.clone().on_hover_cursor(if problem.is_some() { CursorIcon::NotAllowed } else { CursorIcon::Crosshair });
+        let erasing = brush.shape == BrushShape::Eraser;
+        // In the units of the layer, which may be drawn larger or smaller than the picture.
+        let pixel = on.point(view.rect.center());
+        let width = if erasing { brush.eraser } else { brush.width } * view.rect.height() * pixel;
+
+        // Every place where the pointer was, not only where it is now: a fast curve would have corners.
+        let ours = response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped();
+        let (events, shift) = ui.input(|i| (i.events.clone(), i.modifiers.shift));
+        let mut ended = false;
+        for event in events {
+            match event {
+                Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } if ours && problem.is_none() && !ended => {
+                    self.stroke = Some(Sketching { layer: layer.map(|o| o.id), time, points: vec![on.to_canvas(pos)], done: 0 });
+                }
+                Event::PointerMoved(pos) if !ended => {
+                    self.stroke.iter_mut().for_each(|s| s.points.push(on.to_canvas(pos)));
+                }
+                Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } | Event::PointerGone => ended = self.stroke.is_some(),
+                _ => {}
+            }
+        }
+        // It was let go where nobody saw it.
+        ended |= !ui.input(|i| i.pointer.primary_down());
+        if self.stroke.as_ref().is_some_and(|s| s.time != time || s.layer != layer.map(|o| o.id)) {
+            self.stroke = None;
+        }
+        if let Some(stroke) = &mut self.stroke {
+            if !erasing {
+                let line = Line { color: brush.color, width, arrow: brush.shape == BrushShape::Arrow, points: shaped(brush.shape, &stroke.points, pixel, shift) };
+                paint_stroke(painter, on, &line);
+                if ended && !line.points.is_empty() {
+                    out.push(Action::Draw { id: stroke.layer, frame: Some(time), strokes: vec![line], replace: false });
+                }
+            } else if stroke.points.len() > stroke.done && layer.is_some_and(|o| o.drawing_on(time)) {
+                let points = stroke.points[stroke.done.saturating_sub(1)..].to_vec();
+                stroke.done = stroke.points.len();
+                out.push(Action::Erase { id: stroke.layer, frame: Some(time), points, width });
+            }
+        }
+        if ended {
+            self.stroke = None;
+        }
+
+        let pointer = response.hover_pos();
+        if let Some(at) = pointer.filter(|_| problem.is_none()) {
+            let radius = width / pixel / 2.0;
+            // As large as what it leaves, or takes away.
+            if erasing || radius > 3.0 {
+                for (width, color) in [(3.0, Color32::from_black_alpha(120)), (1.0, Color32::WHITE)] {
+                    painter.circle_stroke(at, radius, Stroke::new(width, color));
+                }
+            }
+        }
+        let text = match (problem, layer) {
+            (Some(problem), _) => problem,
+            (_, None) if erasing => "No drawing layer".to_owned(),
+            (_, None) => format!("Frame {}: starts a new drawing layer", time + 1),
+            (_, Some(o)) if o.drawing_on(time) => format!("{}, frame {}", o.name, time + 1),
+            (_, Some(o)) if erasing => format!("{}: no drawing on frame {}", o.name, time + 1),
+            (_, Some(o)) => format!("{}, frame {}: new drawing", o.name, time + 1),
+        };
+        // Out of the way of the hand.
+        let at = view.rect.center_bottom() - vec2(0.0, 22.0);
+        if self.stroke.is_none() && pointer.is_none_or(|p| !Rect::from_center_size(at, vec2(420.0, 90.0)).contains(p)) {
+            caption(painter, at, &text);
+        }
+    }
+
+    /// Whether a path has been begun with the pen, or a stroke with the brush.
     pub fn drawing(&self) -> bool {
-        !self.draft.is_empty()
+        !self.draft.is_empty() || self.stroke.is_some()
     }
 
     /// Keys that mean something here. True when used.
     pub fn key(&mut self, key: Key, command: Option<Command>, engine: &Engine, out: &mut Actions) -> bool {
         // Undo takes back the last point, not something from before the path was begun.
         if command == Some(Command::Undo) {
-            return self.draft.pop().is_some();
+            return self.draft.pop().is_some() || self.stroke.take().is_some();
+        }
+        if engine.tool == Tool::Draw && key == Key::Escape {
+            if self.stroke.take().is_none() {
+                out.push(Action::SetTool { tool: Tool::Select });
+            }
+            return true;
         }
         if engine.tool == Tool::Pen {
             match key {
@@ -474,16 +597,16 @@ impl Canvas {
                 let keys = if modifiers.shift { toggled(&engine.keyed, key) } else { key.collect() };
                 out.push(Action::SelectKeyframes { keys });
             }
+            Some(Drag::Move { pose, .. }) if response.double_clicked() && pose.layer.is_drawing() => {
+                out.push(Action::SetTool { tool: Tool::Draw });
+            }
             // Alt-click switches a point between a corner and a curve.
             Some(Drag::Anchor { layer, index }) if modifiers.alt => {
                 out.push(changed(&layer, |path| toggle_corner(path, index)));
             }
             Some(Drag::Part { .. }) => {
                 let time = engine.project.time_of(engine.slot());
-                let on = |o: &&Overlay| {
-                    o.is_picture() && laid_over(engine, o) && !o.locked && o.source_index(time, engine.project.fps).is_some()
-                        && o.contains(view.on(engine, o).to_canvas(pointer), engine.project.aspect())
-                };
+                let on = |o: &&Overlay| laid_over(engine, o) && !o.locked && o.is_seen(time, engine.project.fps) && hits(view, engine, o, pointer);
                 let item = engine.project.front_first().into_iter().find(on).map_or(Selected::None, |o| Selected::Overlay(o.id));
                 self.anchor = None;
                 out.push(Action::Select { item });
@@ -510,9 +633,43 @@ fn laid_over(engine: &Engine, overlay: &Overlay) -> bool {
     overlay.visible && !overlay.in_film() && engine.project.shows(overlay)
 }
 
+/// Whether a point of the screen is on a layer: in its picture, or near one of its strokes.
+fn hits(view: View, engine: &Engine, layer: &Overlay, at: Pos2) -> bool {
+    let on = view.on(engine, layer);
+    let p = on.to_canvas(at);
+    if !layer.is_drawing() {
+        return layer.contains(p, engine.project.aspect());
+    }
+    let near = GRAB * 0.8 * on.point(at);
+    layer.strokes_at(engine.time()).is_some_and(|strokes| strokes.iter().any(|s| s.is_near(p, near)))
+}
+
 /// The chosen layer, if its position has keyframes that can be seen and changed.
 fn moving(engine: &Engine) -> Option<&Overlay> {
     engine.chosen().filter(|o| engine.project.show_overlays && !o.locked && laid_over(engine, o) && !o.keyframes.position.is_empty())
+}
+
+/// What the brush makes of where the pointer was. Shift keeps lines at steps of 15°, and boxes square.
+fn shaped(shape: BrushShape, points: &[Pt], pixel: f32, shift: bool) -> Vec<Pt> {
+    let (Some(&from), Some(&to)) = (points.first(), points.last()) else { return Vec::new() };
+    let by = to - from;
+    let straight = || {
+        let turn = (by.y.atan2(by.x).to_degrees() / 15.0).round() * 15.0;
+        from + if shift { pt(by.len(), 0.0).rotated(turn.to_radians()) } else { by }
+    };
+    let corner = || {
+        let side = by.x.abs().max(by.y.abs());
+        from + if shift { pt(side.copysign(by.x), side.copysign(by.y)) } else { by }
+    };
+    match shape {
+        BrushShape::Pencil => sketch::smooth(points, pixel),
+        // A click makes none of the others.
+        _ if by.len() < 3.0 * pixel => Vec::new(),
+        BrushShape::Line | BrushShape::Arrow => vec![from, straight()],
+        BrushShape::Rectangle => sketch::rectangle(from, corner()),
+        BrushShape::Ellipse => sketch::ellipse(from, corner()),
+        BrushShape::Eraser => Vec::new(),
+    }
 }
 
 /// The selection with these added, or without them if they are in it.
@@ -576,7 +733,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     }
     let usable = |o: &&Overlay| p.show_overlays && !o.locked && laid_over(engine, o);
     let time = engine.time();
-    let shown = |o: &Overlay| o.is_picture() && o.source_index(time as usize, p.fps).is_some();
+    let shown = |o: &Overlay| o.is_seen(time as usize, p.fps);
     let pose = |o: &Overlay| (Pose::of(o, time), view.around(engine, o).to_canvas(at));
     if let Some(o) = engine.chosen().filter(usable).filter(|o| shown(o)) {
         let on = view.on(engine, o);
@@ -609,7 +766,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
     if let Some(layer) = layers.iter().find(|o| near_path(view, at, engine, o).is_some()) {
         return Some(Drag::Path { layer: (*layer).clone(), from: view.on(engine, layer).to_canvas(at) });
     }
-    let overlay = layers.into_iter().find(|o| shown(o) && o.contains(view.on(engine, o).to_canvas(at), p.aspect()));
+    let overlay = layers.into_iter().find(|o| shown(o) && hits(view, engine, o, at));
     // The bright part is what one takes hold of, unless a reference was chosen before.
     let chosen = |o: &Overlay| engine.selected == Selected::Overlay(o.id);
     if let Some(overlay) = overlay.filter(|o| p.shape.is_none() || chosen(o)) {
@@ -918,13 +1075,57 @@ fn paint_overlay(painter: &Painter, view: View, engine: &Engine, images: &mut Im
     let Some(texture) = images.get(&path, Size::View, 1.0) else { return };
     let view = view.on(engine, overlay);
     let color = Color32::WHITE.gamma_multiply(overlay.value(Property::Opacity, time as f64).get(0));
-    let corners = overlay.corners(engine.project.aspect());
+    paint_mesh(painter, &texture, overlay.corners(engine.project.aspect()).map(|c| view.to_screen(c)), color);
+}
+
+/// The strokes on this frame. While one draws on the layer: only its own, with those before and after it
+/// shining through, as on a light table.
+fn paint_drawing(painter: &Painter, view: View, engine: &Engine, images: &mut Images, layer: &Overlay) {
+    let time = engine.time();
+    let on = view.on(engine, layer);
+    let opacity = layer.value(Property::Opacity, time as f64).get(0);
+    let Some(sketch) = &layer.sketch else { return };
+    let mut paint = |strokes: &Arc<Vec<Line>>, tint: Option<Color32>, opacity: f32| {
+        let size = painter.ctx().pixels_per_point() / on.point(on.rect.center());
+        let Some((texture, from, to)) = images.sheet(strokes, size, tint.map(|c| [c.r(), c.g(), c.b()])) else { return };
+        let corners = [from, pt(to.x, from.y), to, pt(from.x, to.y)].map(|c| on.to_screen(c));
+        paint_mesh(painter, &texture, corners, Color32::WHITE.gamma_multiply(opacity));
+    };
+    if engine.tool != Tool::Draw || engine.playing() || engine.selected != Selected::Overlay(layer.id) {
+        return layer.strokes_at(time).into_iter().for_each(|strokes| paint(strokes, None, opacity));
+    }
+    let at = time - layer.start;
+    for (i, away) in sketch.skins(at) {
+        let tint = if away < 0 { theme::EARLIER } else { theme::LATER };
+        paint(&sketch.drawings[i].strokes, Some(tint), opacity * 0.6 * 0.65f32.powi(away.abs() - 1));
+    }
+    if let Some(i) = sketch.own(at) {
+        paint(&sketch.drawings[i].strokes, None, opacity);
+    }
+}
+
+/// A picture with its corners at these places, clockwise from top left.
+fn paint_mesh(painter: &Painter, texture: &TextureHandle, corners: [Pos2; 4], color: Color32) {
     let mut mesh = Mesh::with_texture(texture.id());
-    for (corner, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
-        mesh.vertices.push(Vertex { pos: view.to_screen(corner), uv, color });
+    for (pos, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
+        mesh.vertices.push(Vertex { pos, uv, color });
     }
     mesh.indices = vec![0, 1, 2, 0, 2, 3];
     painter.add(mesh);
+}
+
+/// A stroke that is still being drawn.
+fn paint_stroke(painter: &Painter, on: View, stroke: &Line) {
+    let [r, g, b] = stroke.color;
+    let color = Color32::from_rgb(r, g, b);
+    let width = (stroke.width / on.point(on.rect.center())).max(1.0);
+    for line in stroke.outline() {
+        let points: Vec<Pos2> = line.into_iter().map(|p| on.to_screen(p)).collect();
+        for end in [points.first(), points.last()].into_iter().flatten() {
+            painter.circle_filled(*end, width / 2.0, color);
+        }
+        painter.line(points, Stroke::new(width, color));
+    }
 }
 
 /// A line that shows on light and dark pictures alike.

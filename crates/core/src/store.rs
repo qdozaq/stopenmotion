@@ -1,6 +1,7 @@
 //! A project on disk is a folder: `project.json`, `frames/` and `overlays/`.
 
 use crate::Project;
+use serde::Serialize;
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
@@ -39,10 +40,81 @@ pub fn overlays_dir(dir: &Path) -> PathBuf {
     dir.join("overlays")
 }
 
+/// JSON that people can read and compare, but with what is deep inside on one line: the points of a stroke
+/// would otherwise take four lines each.
+#[derive(Default)]
+struct Lines {
+    depth: usize,
+    filled: bool,
+}
+
+impl Lines {
+    const DEEP: usize = 7;
+
+    fn begin<W: ?Sized + Write>(&mut self, to: &mut W, bracket: &[u8]) -> io::Result<()> {
+        self.depth += 1;
+        self.filled = false;
+        to.write_all(bracket)
+    }
+    fn item<W: ?Sized + Write>(&mut self, to: &mut W, first: bool) -> io::Result<()> {
+        to.write_all(if first { b"" } else { b"," })?;
+        self.line(to, self.depth)
+    }
+    fn end<W: ?Sized + Write>(&mut self, to: &mut W, bracket: &[u8]) -> io::Result<()> {
+        if self.filled {
+            // Not as far in as what is inside.
+            self.line(to, self.depth - 1)?;
+        }
+        self.depth -= 1;
+        to.write_all(bracket)
+    }
+    fn line<W: ?Sized + Write>(&self, to: &mut W, depth: usize) -> io::Result<()> {
+        if self.depth >= Lines::DEEP {
+            return Ok(());
+        }
+        to.write_all(b"\n")?;
+        (0..depth).try_for_each(|_| to.write_all(b"  "))
+    }
+}
+
+impl serde_json::ser::Formatter for Lines {
+    fn begin_array<W: ?Sized + Write>(&mut self, to: &mut W) -> io::Result<()> {
+        self.begin(to, b"[")
+    }
+    fn begin_array_value<W: ?Sized + Write>(&mut self, to: &mut W, first: bool) -> io::Result<()> {
+        self.item(to, first)
+    }
+    fn end_array_value<W: ?Sized + Write>(&mut self, _: &mut W) -> io::Result<()> {
+        self.filled = true;
+        Ok(())
+    }
+    fn end_array<W: ?Sized + Write>(&mut self, to: &mut W) -> io::Result<()> {
+        self.end(to, b"]")
+    }
+    fn begin_object<W: ?Sized + Write>(&mut self, to: &mut W) -> io::Result<()> {
+        self.begin(to, b"{")
+    }
+    fn begin_object_key<W: ?Sized + Write>(&mut self, to: &mut W, first: bool) -> io::Result<()> {
+        self.item(to, first)
+    }
+    fn begin_object_value<W: ?Sized + Write>(&mut self, to: &mut W) -> io::Result<()> {
+        to.write_all(if self.depth < Lines::DEEP { b": " } else { b":" })
+    }
+    fn end_object_value<W: ?Sized + Write>(&mut self, _: &mut W) -> io::Result<()> {
+        self.filled = true;
+        Ok(())
+    }
+    fn end_object<W: ?Sized + Write>(&mut self, to: &mut W) -> io::Result<()> {
+        self.end(to, b"}")
+    }
+}
+
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let version = if project.overlays.iter().any(|o| o.is_animated() || o.path.as_ref().is_some_and(|p| p.easing == crate::Easing::Hold)) {
+    let version = if project.overlays.iter().any(|o| o.is_drawing()) {
+        6
+    } else if project.overlays.iter().any(|o| o.is_animated() || o.path.as_ref().is_some_and(|p| p.easing == crate::Easing::Hold)) {
         5
     } else if project.overlays.iter().any(|o| o.is_path()) {
         4
@@ -51,7 +123,9 @@ pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     } else {
         2
     };
-    let json = serde_json::to_vec_pretty(&Project { version, ..project.clone() }).map_err(io::Error::other)?;
+    let mut json = Vec::new();
+    let mut to = serde_json::Serializer::with_formatter(&mut json, Lines::default());
+    Project { version, ..project.clone() }.serialize(&mut to).map_err(io::Error::other)?;
     write_atomic(&dir.join(FILE), &json)
 }
 
@@ -166,7 +240,7 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     }
     guides_to_layers(&mut json);
     let mut project: Project = serde_json::from_value(json).map_err(damaged)?;
-    project.overlays.retain(|o| o.is_path() || is_plain(&o.dir) && is_plain(&o.ext));
+    project.overlays.retain(|o| o.is_path() || o.is_drawing() || is_plain(&o.dir) && is_plain(&o.ext));
     project.sanitize();
     for i in (0..project.frames.len()).rev() {
         let frame = &mut project.frames[i];
@@ -252,6 +326,30 @@ mod tests {
         assert_eq!(back.project, Project { version: 4, ..p });
         assert!(back.missing.is_empty());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary files left");
+    }
+
+    #[test]
+    fn drawings_are_saved_short_and_only_newer_apps_open_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Project { name: "Plan".into(), ..Default::default() };
+        let stroke = crate::Stroke { points: (0..500).map(|i| crate::pt::pt(i as f32 / 1000.0, 0.1234)).collect(), arrow: true, ..Default::default() };
+        let mut sketch = crate::Sketch::default();
+        sketch.change(3, |strokes| strokes.extend([stroke.clone(), stroke]));
+        sketch.change(9, |_| {});
+        p.overlays.push(Overlay { id: 7, kind: Kind::Drawing, sketch: Some(sketch), ..Default::default() });
+        p.sanitize();
+        save(dir.path(), &p).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        // Each stroke on a line, and the rest as before.
+        assert!(text.len() < 20_000 && text.lines().count() < 120, "{} {}", text.len(), text.lines().count());
+        assert!(text.starts_with("{\n  \"version\": 6,\n  \"name\": \"Plan\","), "{text:.60}");
+        assert!(text.contains("[0.499,0.1234]") && text.ends_with("\n}"));
+        assert_eq!(load(dir.path()).unwrap().project, Project { version: 6, ..p.clone() });
+        // All others look as they always did.
+        p.overlays.clear();
+        save(dir.path(), &p).unwrap();
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(text, serde_json::to_string_pretty(&Project { version: 1, ..p }).unwrap());
     }
 
     #[test]

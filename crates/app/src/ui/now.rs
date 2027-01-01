@@ -130,7 +130,7 @@ impl Now {
             } else {
                 "Deletes the selection. Press Esc first to delete the last captured frame instead."
             };
-            if bar.button(ui, icon::TRASH, name, &engine.key(Command::Delete), tip, last.is_some() || engine.selected != Selected::None) {
+            if bar.button(ui, icon::TRASH, name, &engine.key(Command::Delete), tip, delete_near(engine).is_some()) {
                 out.extend(delete_near(engine));
             }
         }
@@ -492,7 +492,7 @@ fn frame(
         }
         ui.add_space(4.0);
     }
-    if bar.button(ui, icon::TRASH, delete_name(engine), &engine.key(Command::Delete), "Deletes it from the timeline. The file stays in the project.", true) {
+    if bar.button(ui, icon::TRASH, delete_name(engine), &engine.key(Command::Delete), "Deletes it from the timeline. The file stays in the project.", delete_near(engine).is_some()) {
         out.extend(delete_near(engine));
     }
     let tip = "The next capture replaces this frame. The original is onion skinned over the live view until then.";
@@ -506,6 +506,9 @@ fn delete_name(engine: &Engine) -> &'static str {
     let project = &engine.project;
     if engine.keys_come_first() {
         return if engine.keyed.len() > 1 { "Delete keyframes" } else { "Delete keyframe" };
+    }
+    if engine.drawing_comes_first() {
+        return "Delete drawing";
     }
     if let (None, Selected::Overlay(_)) = (engine.picked, engine.selected) {
         return "Delete layer";

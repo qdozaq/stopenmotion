@@ -21,7 +21,7 @@ mod timeline;
 mod updates;
 mod voice;
 
-use crate::action::{Action, Dialog, Selected, Tool, UiState};
+use crate::action::{Action, BrushShape, Dialog, Selected, Tool, UiState};
 use crate::control::Control;
 use crate::engine::{Engine, Options};
 use crate::files;
@@ -710,6 +710,35 @@ impl App {
             Command::NextMarker => out.push(Action::NextPin),
             Command::SelectTool => out.push(Action::SetTool { tool: Tool::Select }),
             Command::Pen => out.push(Action::SetTool { tool: Tool::Pen }),
+            Command::Draw | Command::Eraser => {
+                let (mut brush, drawing) = (engine.settings.brush, engine.tool == Tool::Draw);
+                let erasing = brush.shape == BrushShape::Eraser;
+                let wanted = command == Command::Eraser && !(drawing && erasing);
+                if command == Command::Draw && drawing && !erasing {
+                    return out.push(Action::SetTool { tool: Tool::Select });
+                }
+                if wanted != erasing {
+                    brush.shape = if wanted { BrushShape::Eraser } else { BrushShape::Pencil };
+                    out.push(Action::SetBrush { brush });
+                }
+                out.extend((!drawing).then_some(Action::SetTool { tool: Tool::Draw }));
+            }
+            Command::BrushSmaller | Command::BrushLarger => {
+                let mut brush = engine.settings.brush;
+                *brush.size() *= if command == Command::BrushLarger { 1.25 } else { 0.8 };
+                brush.sanitize();
+                out.push(Action::SetBrush { brush });
+            }
+            Command::RepeatDrawing => {
+                if let Some(o) = engine.chosen().filter(|o| o.is_drawing() && !o.drawing_on(engine.time())) {
+                    out.push(Action::MoveDrawing { id: Some(o.id), from: engine.time() - 1, to: engine.time(), copy: true });
+                }
+            }
+            Command::BlankDrawing => {
+                if let Some(o) = engine.chosen().filter(|o| o.is_drawing()) {
+                    out.push(Action::Draw { id: Some(o.id), frame: None, strokes: Vec::new(), replace: true });
+                }
+            }
             Command::Split => out.push(Action::CutOverlay { id: None, at: None }),
             Command::LayerForward | Command::LayerBackward => {
                 if let Selected::Overlay(id) = engine.selected
@@ -774,6 +803,11 @@ fn switched(action: &Action, keys: &Shortcuts) -> Option<String> {
         Action::ShowOverlays { on } => onoff("Layers", *on, Command::Layers),
         Action::SetPlayAll { on } => Some(keys.hint(if *on { "Playing all layers" } else { "Playing film only" }, Command::PlayAll)),
         Action::SetFps { fps } => Some(format!("{fps} fps")),
+        Action::SetBrush { brush } => {
+            let mut brush = *brush;
+            let what = if brush.shape == BrushShape::Eraser { "Eraser" } else { "Brush" };
+            Some(format!("{what} {:.1}%", *brush.size() * 100.0))
+        }
         Action::SetRange { range: Some([a, b]) } => Some(format!("In {}, out {}", a + 1, b + 1)),
         _ => None,
     }
@@ -803,6 +837,11 @@ fn delete_near(engine: &Engine) -> Option<Action> {
     }
     if engine.keys_come_first() {
         return Some(Action::DeleteKeyframes { keys: None });
+    }
+    if engine.drawing_comes_first() {
+        // While one draws, never the whole layer.
+        let here = engine.chosen().is_some_and(|o| o.drawing_on(engine.time()));
+        return here.then_some(Action::DeleteDrawing { id: None, frame: None });
     }
     if let (None, Selected::Overlay(id)) = (engine.picked, engine.selected) {
         return Some(Action::DeleteOverlay { id });

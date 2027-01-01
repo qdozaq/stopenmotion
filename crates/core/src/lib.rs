@@ -10,6 +10,7 @@ pub mod overlay;
 pub mod pt;
 pub mod project;
 pub mod rows;
+pub mod sketch;
 pub mod store;
 
 pub use angles::{Angle, Pictures};
@@ -19,3 +20,4 @@ pub use onion::Onion;
 pub use overlay::{Kind, Overlay, Timing};
 pub use project::{Frame, Project, Slot, TakenOut};
 pub use pt::Pt;
+pub use sketch::{Sketch, Stroke};

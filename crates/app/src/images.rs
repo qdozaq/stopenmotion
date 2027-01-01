@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use stopenmotion_camera::Frame;
+use stopenmotion_core::sketch::{self, Stroke};
+use stopenmotion_core::Pt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Size {
@@ -75,7 +77,20 @@ pub struct Images {
     epoch: u64,
     /// By angle: the number of the picture, where it is in memory, and the texture.
     live: HashMap<u64, (u64, usize, TextureHandle)>,
+    /// Drawings, by where their strokes are in memory, pixels for each unit, and tint.
+    sheets: HashMap<(usize, u32, Option<[u8; 3]>), Sheet>,
 }
+
+struct Sheet {
+    /// Kept, so that no others can be at the same place in memory.
+    _strokes: Arc<Vec<Stroke>>,
+    /// With where its corners belong. None if there is nothing to see.
+    texture: Option<(TextureHandle, Pt, Pt)>,
+    used: u64,
+}
+
+/// Bytes of drawings to keep.
+const SHEETS: usize = 256 << 20;
 
 impl Images {
     pub fn new(ctx: &Context) -> Images {
@@ -86,7 +101,7 @@ impl Images {
             let (queue, tx, ctx) = (queue.clone(), tx.clone(), ctx.clone());
             std::thread::spawn(move || work(&queue, &tx, &ctx));
         }
-        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, live: HashMap::new() }
+        Images { ctx: ctx.clone(), entries: HashMap::new(), queue, done, now: 0, epoch: 0, live: HashMap::new(), sheets: HashMap::new() }
     }
 
     /// Call once per UI frame, before asking for pictures.
@@ -96,6 +111,7 @@ impl Images {
             self.epoch = epoch;
             self.entries.clear();
             self.live.clear();
+            self.sheets.clear();
             self.queue.0.lock().unwrap().requests.clear();
         }
         // Forget what nobody asked for lately, such as thumbnails scrolled past.
@@ -123,7 +139,35 @@ impl Images {
         self.evict();
     }
 
+    /// A drawing in pixels, with where its corners belong, in the units of its strokes. `height`: how many
+    /// pixels one of those is on screen.
+    pub fn sheet(&mut self, strokes: &Arc<Vec<Stroke>>, height: f32, tint: Option<[u8; 3]>) -> Option<(TextureHandle, Pt, Pt)> {
+        // A few sizes, or it would be painted anew for every point that the window grows.
+        const SIZES: [u32; 9] = [48, 96, 180, 360, 540, 810, 1080, 1620, 2160];
+        let size = SIZES.into_iter().find(|s| *s as f32 >= height * 0.95).unwrap_or(2160);
+        let sheet = self.sheets.entry((Arc::as_ptr(strokes) as usize, size, tint)).or_insert_with(|| {
+            let texture = sketch::paint(strokes, size as f32, tint).map(|sheet| {
+                let image = ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &sheet.rgba);
+                (self.ctx.load_texture("drawing", image, TextureOptions::LINEAR), sheet.from, sheet.to)
+            });
+            Sheet { _strokes: strokes.clone(), texture, used: 0 }
+        });
+        sheet.used = self.now;
+        sheet.texture.clone()
+    }
+
     fn evict(&mut self) {
+        let bytes = |s: &Sheet| s.texture.as_ref().map_or(64, |t| t.0.byte_size());
+        let mut total: usize = self.sheets.values().map(bytes).sum();
+        if total > SHEETS {
+            let mut old: Vec<_> = self.sheets.iter().filter(|(_, s)| s.used + 1 < self.now).map(|(key, s)| (s.used, *key)).collect();
+            old.sort_unstable();
+            for (_, key) in old {
+                if total > SHEETS / 2 {
+                    total -= self.sheets.remove(&key).map_or(0, |s| bytes(&s));
+                }
+            }
+        }
         for size in Size::ALL {
             let mut ready: Vec<(u64, usize, &Key)> = self
                 .entries

@@ -596,10 +596,17 @@ fn answer(engine: &Engine, errors: Vec<String>, done: Option<usize>, settled: bo
 fn complete(engine: &Engine, action: &mut Value) {
     let (field, now) = match action["type"].as_str() {
         Some("ui") => ("ui", json!(engine.ui)),
+        Some("set_brush") => ("brush", json!(engine.settings.brush)),
         Some("set_onion") => ("onion", json!(engine.project.onion)),
         Some("put_overlay") => {
             let known = action["overlay"]["id"].as_u64().and_then(|id| engine.project.overlay(id));
-            let Some(overlay) = known else { return };
+            let Some(overlay) = known else {
+                // Others let the picture through. Lines do not hide it.
+                if action["overlay"]["kind"] == "drawing" && action["overlay"]["opacity"].is_null() {
+                    action["overlay"]["opacity"] = json!(1.0);
+                }
+                return;
+            };
             ("overlay", json!(overlay))
         }
         _ => return,

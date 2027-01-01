@@ -5,7 +5,7 @@ use super::Actions;
 use super::flow::Flow;
 use super::graph::interpolations;
 use super::motion::{self, key_button};
-use crate::action::{Action, Selected};
+use crate::action::{Action, BrushShape, Selected, Tool};
 use crate::engine::{Engine, count};
 use crate::panels::Pane;
 use crate::shortcuts::Command;
@@ -20,6 +20,7 @@ use super::dialogs::{has_own_shape, own_shape, shape_box};
 use stopenmotion_core::pt::pt;
 use stopenmotion_speech as speech;
 use stopenmotion_core::animate::{HOME, Moving};
+use stopenmotion_core::sketch;
 use stopenmotion_core::{Easing, KeyRef, Kind, Onion, Overlay, Property, Slot, Timing, Value};
 
 const LABEL: f32 = 78.0;
@@ -381,6 +382,11 @@ fn brightness(f: &mut Flow, engine: &Engine, out: &mut Actions) {
 /// The chosen layer: what there is to set depends on what kind it is.
 fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let Some(overlay) = chosen(engine) else {
+        if engine.tool == Tool::Draw {
+            f.add(|ui| ui.weak("Draw in the viewer to add a drawing layer."));
+            brush_fields(f, engine, out);
+            return;
+        }
         f.add(|ui| ui.weak("No layer selected"));
         return;
     };
@@ -390,6 +396,11 @@ fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
         ui.push_id(overlay.id, |ui| name_field(ui, &mut edited.name, width));
     });
     f.enabled = !overlay.locked;
+    if overlay.is_drawing() {
+        // First, as it is what one comes here for.
+        brush_fields(f, engine, out);
+        drawing_fields(f, engine, overlay, &mut edited, out);
+    }
     // What moves is shown as it is now, and a change to it is a keyframe here.
     let time = engine.time();
     let posed = overlay.posed(time);
@@ -401,6 +412,7 @@ fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     }
     match overlay.kind {
         Kind::Path => path_fields(f, engine, &mut edited),
+        Kind::Drawing => split(f, engine, overlay, out),
         Kind::Sound => {
             timing_fields(f, engine, &mut edited, out);
             sound_fields(f, engine, &mut edited, out);
@@ -464,6 +476,154 @@ fn start_field(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
             o.start = engine.project.time_of(engine.slot()) as i64;
         }
     });
+}
+
+/// Colors that show on most pictures and can be told apart.
+const COLORS: [(&str, [u8; 3]); 6] = [
+    ("Red", sketch::COLOR),
+    ("Yellow", [255, 214, 51]),
+    ("Green", [72, 214, 120]),
+    ("Blue", [90, 170, 255]),
+    ("White", [255, 255, 255]),
+    ("Black", [20, 20, 20]),
+];
+
+/// What one draws with.
+fn brush_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
+    let mut brush = engine.settings.brush;
+    let drawing = engine.tool == Tool::Draw;
+    row(f, "Draw", |ui| {
+        ui.spacing_mut().item_spacing.x = 1.0;
+        ui.spacing_mut().button_padding.x = 4.0;
+        for (shape, symbol, name) in [
+            (BrushShape::Pencil, icon::PENCIL_SIMPLE, "Pencil"),
+            (BrushShape::Line, icon::LINE_SEGMENT, "Line. Shift snaps to 15°."),
+            (BrushShape::Arrow, icon::ARROW_UP_RIGHT, "Arrow. Shift snaps to 15°."),
+            (BrushShape::Rectangle, icon::RECTANGLE, "Rectangle. Shift makes a square."),
+            (BrushShape::Ellipse, icon::CIRCLE, "Ellipse. Shift makes a circle."),
+            (BrushShape::Eraser, icon::ERASER, "Eraser"),
+        ] {
+            let on = drawing && brush.shape == shape;
+            let tip = match shape {
+                BrushShape::Pencil => engine.hint(name, Command::Draw),
+                BrushShape::Eraser => engine.hint(name, Command::Eraser),
+                _ => name.to_owned(),
+            };
+            let button = egui::Button::selectable(on, RichText::new(symbol).size(16.0)).min_size(vec2(25.0, 26.0));
+            let name = name.split('.').next().unwrap_or(name);
+            if ui.add(button).on_hover_text(tip).accessible_name(name).clicked() {
+                // Once more puts it away.
+                out.push(Action::SetTool { tool: if on { Tool::Select } else { Tool::Draw } });
+                brush.shape = shape;
+            }
+        }
+    });
+    row(f, "Color", |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (name, color) in COLORS {
+            let (rect, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+            let chosen = brush.color == color;
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name));
+            let [red, green, blue] = color;
+            ui.painter().circle(rect.center(), 7.5, Color32::from_rgb(red, green, blue), Stroke::new(1.0, theme::LINE));
+            if chosen || r.hovered() || r.has_focus() {
+                ui.painter().circle_stroke(rect.center(), 10.5, Stroke::new(1.5, if chosen { ACCENT } else { WEAK }));
+            }
+            if r.on_hover_text(name).clicked() {
+                brush.color = color;
+            }
+        }
+        ui.spacing_mut().interact_size.x = 24.0;
+        ui.color_edit_button_srgb(&mut brush.color).on_hover_text("Any color");
+    });
+    let erasing = brush.shape == BrushShape::Eraser;
+    let smaller = (engine.key(Command::BrushSmaller), engine.key(Command::BrushLarger));
+    let tip = format!("{}, in percent of the frame height. {} and {} change it.", if erasing { "Size of the eraser" } else { "Thickness of the line" }, smaller.0, smaller.1);
+    tipped_row(f, "Size", &tip, |ui, tip| {
+        let slider = Slider::new(brush.size(), sketch::WIDTHS)
+            .logarithmic(true)
+            .custom_formatter(|v, _| format!("{:.1}%", v * 100.0))
+            .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0));
+        ui.add(slider).on_hover_text(tip).accessible_name("Brush size");
+    });
+    if brush != engine.settings.brush {
+        out.push(Action::SetBrush { brush });
+    }
+}
+
+/// The drawing on this frame, and how they all are shown.
+fn drawing_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Overlay, out: &mut Actions) {
+    let (Some(old), Some(sketch)) = (&layer.sketch, &mut edited.sketch) else { return };
+    let (id, time) = (Some(layer.id), engine.time());
+    let at = time - layer.start;
+    let own = layer.drawing_on(time);
+    let before = old.drawings.iter().rfind(|d| d.at < at).map(|d| layer.start + d.at);
+    // One line, whatever it says, as it changes with every frame.
+    f.add(|ui| ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if icon_button(ui, icon::TRASH, "Delete drawing", false, own).clicked() {
+            out.push(Action::DeleteDrawing { id, frame: Some(time) });
+        }
+        if icon_button(ui, icon::FILE_DASHED, &engine.hint("Blank drawing: shows nothing until the next one", Command::BlankDrawing), false, !own).clicked() {
+            out.push(Action::Draw { id, frame: Some(time), strokes: Vec::new(), replace: true });
+        }
+        if icon_button(ui, icon::COPY, &engine.hint("Copy previous drawing to this frame", Command::RepeatDrawing), false, !own && before.is_some()).clicked()
+            && let Some(from) = before
+        {
+            out.push(Action::MoveDrawing { id, from, to: time, copy: true });
+        }
+        if icon_button(ui, icon::CARET_RIGHT, &engine.hint("Next drawing", Command::NextKeyframe), false, old.drawings.iter().any(|d| d.at > at && layer.drawing_on(layer.start + d.at))).clicked() {
+            out.push(Action::StepKeyframe { forward: true });
+        }
+        if icon_button(ui, icon::CARET_LEFT, &engine.hint("Previous drawing", Command::PreviousKeyframe), false, before.is_some()).clicked() {
+            out.push(Action::StepKeyframe { forward: false });
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let count = old.drawings.len();
+            let text = match old.own(at).filter(|_| own) {
+                Some(i) if old.drawings[i].strokes.is_empty() => format!("Blank, {} of {count}", i + 1),
+                Some(i) => format!("Drawing {} of {count}", i + 1),
+                None => match before.filter(|_| layer.strokes_at(time).is_some()) {
+                    Some(from) => format!("Held from {}", from + 1),
+                    None => "No drawing here".to_owned(),
+                },
+            };
+            ui.add(egui::Label::new(text).truncate());
+        });
+    }));
+    f.add(|ui| {
+        ui.checkbox(&mut sketch.hold, "Hold each drawing until the next")
+            .on_hover_text("For poses and timing. Off: each drawing shows on its own frame only, like a note.")
+    });
+    let tip = "Re-times all drawings of this layer, from the first one: each is shown for this many frames.";
+    tipped_row(f, "Expose on", tip, |ui, tip| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().button_padding.x = 5.0;
+        for frames in 1..=4u32 {
+            let even = old.drawings.len() > 1 && old.drawings.windows(2).all(|d| d[1].at - d[0].at == i64::from(frames));
+            let button = egui::Button::selectable(even, format!("{frames}s")).min_size(vec2(24.0, 24.0));
+            if ui.add_enabled(old.drawings.len() > 1, button).on_hover_text(tip).accessible_name(format!("Expose drawings on {frames}s")).clicked() {
+                out.push(Action::ExposeDrawings { id, frames });
+            }
+        }
+    });
+    let tip = "Drawings that shine through while you draw: how many before this frame, and how many after.";
+    tipped_row(f, "Onion skin", tip, |ui, tip| {
+        for (n, prefix, name) in [(0, "before ", "Drawings before"), (1, "after ", "Drawings after")] {
+            let field = DragValue::new(&mut sketch.onion[n]).range(0..=sketch::MAX_ONION).speed(0.05).prefix(prefix);
+            ui.add(field).on_hover_text(tip).accessible_name(name);
+        }
+    });
+    let mut frames = sketch.frames;
+    start_field(f, engine, edited);
+    tipped_row(f, "Duration", "How long the layer lasts. You can also drag its ends in the timeline, or just draw on a later frame.", |ui, tip| {
+        let field = DragValue::new(&mut frames).range(1..=sketch::MAX_FRAMES).speed(0.3).suffix(" frames").update_while_editing(false);
+        if ui.add(field).on_hover_text(tip).accessible_name("Duration").changed() {
+            out.push(Action::TrimOverlay { id: layer.id, start: None, end: Some(layer.start + i64::from(frames)) });
+        }
+        ui.weak(format!("{:.2} s", f64::from(frames) / engine.project.fps));
+    });
+    f.add(|ui| ui.separator());
 }
 
 fn path_fields(f: &mut Flow, engine: &Engine, o: &mut Overlay) {
@@ -676,7 +836,7 @@ fn transform_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, now: &mut Ov
                 if property == Property::Rotation {
                     let reset = ui.button("Reset").on_hover_text("Resets position, scale and rotation: centered, scaled to fit");
                     if reset.accessible_name("Reset transform").clicked() {
-                        let middle = if layer.parent.is_some() || layer.is_path() { HOME } else { pt(engine.project.aspect() / 2.0, 0.5) };
+                        let middle = if layer.parent.is_some() || !layer.is_picture() { HOME } else { pt(engine.project.aspect() / 2.0, 0.5) };
                         // Its middle, wherever the anchor is.
                         (now.center, now.scale, now.rotation) = (middle + layer.anchor, pt(1.0, 1.0), 0.0);
                     }
@@ -684,12 +844,12 @@ fn transform_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, now: &mut Ov
             }
         });
     };
-    if layer.is_picture() {
+    if !layer.is_path() {
         keyed(f, Property::Opacity, "Opacity over the frame. Not exported.", now);
     }
     let from = match layer.parent {
         Some(_) => "the middle of the parent",
-        None if layer.is_path() => "where it was drawn",
+        None if !layer.is_picture() => "where it was drawn",
         None => "the center",
     };
     keyed(f, Property::Position, &format!("Offset from {from}, in percent of the frame height. You can also drag it in the viewer."), now);

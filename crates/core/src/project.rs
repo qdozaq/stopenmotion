@@ -4,9 +4,9 @@ use crate::{Angle, Onion, Overlay, Pictures};
 use serde::{Deserialize, Serialize};
 
 /// 2 has angles, 4 has motion paths as layers. Projects without are still saved as 1, which older
-/// versions can open.
+/// versions can open. 5 has animated layers, 6 has drawings.
 /// 3 had titles for a few days: such a project is left alone rather than opened without them.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const MIN_FPS: f64 = 1.0;
 pub const MAX_FPS: f64 = 60.0;
 /// Lines of the grid each way.
@@ -538,7 +538,7 @@ pub fn shape_of(ratio: [f64; 2]) -> Option<[u32; 2]> {
 }
 
 /// Keeps sums of frame numbers from overflowing.
-const FAR: i64 = 1_000_000;
+pub(crate) const FAR: i64 = 1_000_000;
 
 fn sanitize_path(path: &mut crate::MotionPath) {
     path.easing.sanitize();
@@ -549,6 +549,12 @@ fn sanitize_path(path: &mut crate::MotionPath) {
 
 pub fn sanitize_overlay(o: &mut Overlay) {
     use crate::Timing;
+    if o.is_drawing() {
+        o.sketch.get_or_insert_default().sanitize();
+        (o.looped, o.length) = (false, None);
+    } else {
+        o.sketch = None;
+    }
     if o.is_path() {
         sanitize_path(o.path.get_or_insert_default());
         (o.looped, o.length) = (false, None);

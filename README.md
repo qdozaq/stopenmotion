@@ -51,7 +51,7 @@ Choose one in the camera menu at the top. New ones appear there by themselves a 
 
 - **Webcams, HDMI capture boxes and virtual cameras** (OBS, a camera maker's webcam program): just connect them.
 - **iPhone with the same Apple Account as the Mac:** in the menu by itself (Continuity Camera).
-- **Any iPhone or Android phone:** scan a code, and the phone opens a page that is the camera. Nothing to install on the phone. Both must be on the same Wi-Fi; pictures go straight from the phone to your computer. The browser warns about the page once, unless you have `brew install cloudflared`: then the page, but never the pictures, comes through a temporary Cloudflare address. macOS may ask whether stopenmotion may accept incoming connections and use the local network; allow both, or the phone cannot reach it.
+- **Any iPhone or Android phone:** scan a code, and the phone opens a page that is the camera. Nothing to install on the phone. Both must be on the same Wi-Fi; pictures go straight from the phone to your computer. The browser warns about the page once, unless you have `brew install cloudflared`: then the page, but never the pictures, comes through a temporary Cloudflare address. macOS may ask whether stopenmotion may accept incoming connections and use the local network; allow both, or the phone cannot reach it. If the page does not load, the dialog says whether the firewall of this computer is in the way.
 - **Android 14 or newer, by cable:** tap the USB notification on the phone and choose Webcam.
 - **DSLR and mirrorless cameras, by USB:** live view, and photos at full size as the camera makes them. Needs `brew install libgphoto2`, which knows [these cameras](http://www.gphoto.org/proj/libgphoto2/support.php). Set the camera to M, manual focus, and JPEG or RAW and JPEG. To get at the camera, the app ends `ptpcamerad`, the part of macOS that takes every camera for Photos and Image Capture; macOS starts it again by itself. Take pictures in the app: ones taken with the camera's own button while it is connected are not kept. Files on the memory card are never deleted.
 - **Network cameras:** anything with a video address that ffmpeg can read, such as `rtsp://192.168.1.50/stream`. Addresses are kept in the settings file as you typed them, with any password.
@@ -99,7 +99,7 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 
 ### Layers
 
-What you animate against is on layers under the frames: video, images, audio and motion paths. **Add layer** at the left of the timeline, right-click anywhere in it to add one at that frame, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
+What you animate against is on layers under the frames: video, images, audio, motion paths and drawings. **Add layer** at the left of the timeline, right-click anywhere in it to add one at that frame, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
 
 - **Arrange:** drag a head up or down. The top layer is in front. `⌘]` and `⌘[` move the selected one, and its menu brings it to the front or sends it to the back.
 - **Place:** drag a clip to move it in time, an end to trim it. `C` splits it at the playhead, `⌘D` duplicates it with its keyframes.
@@ -107,9 +107,21 @@ What you animate against is on layers under the frames: video, images, audio and
   - **Video and image:** opacity, position, scale, rotation, and for video speed, duration, loop and frame rate. In the viewer, drag to move, corners to scale (Alt for x and y separately), the knob to rotate.
   - **Audio:** start, speed, duration, loop, volume and transcript.
   - **Motion path:** start, duration, easing, tick size and color. The clip shows the easing. Dragging an end changes how many frames the move takes.
+  - **Drawing:** see below.
 - Drag the line above the timeline for more room. `R` hides all visual layers.
 - Only audio can be in the film: "Include audio" in the export dialog decides. The microphone records a voice-over during playback; macOS asks once for access.
 - **Transcribe** marks each word on the timeline for lip sync. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
+
+### Drawing
+
+A drawing layer is for marking up frames, and for planning a move before you film it: rough poses at the frames where they belong, then play it to feel the timing. `Q`, or **Add layer** › Drawing. It is a reference and never exported.
+
+- **Draw on any frame,** also on those you have not captured yet; the last captured frame is then behind it, darker. Each frame you draw on gets a drawing of its own, and the layer grows if it has to.
+- **Tools** are in the Layer panel: pencil, line, arrow, rectangle, ellipse and eraser, with color and size. Shift keeps lines at steps of 15°, and boxes square. `J` is the eraser, `⇧[` and `⇧]` change the size, Delete removes the drawing on this frame, Esc puts the tool away.
+- **Holds:** a drawing stays until the next one. A blank drawing ends it. Without "Hold each drawing until the next" each shows on its own frame only, like a note.
+- **Timing:** each drawing is a dot in the timeline. Drag it to another frame, or `⌥`-drag to copy it. "Expose on" puts all of them on 1s, 2s, 3s or 4s. `⌥←` and `⌥→` go from one to the next.
+- **Onion skin:** the drawings before and after this frame shine through while you draw, orange and blue, up to ten each way.
+- It is a layer as any other: it can be moved, scaled, animated with keyframes, parented, hidden, locked, split and put behind others.
 
 ### Animation
 

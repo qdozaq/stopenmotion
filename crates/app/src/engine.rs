@@ -2,6 +2,7 @@
 //! [`Action`]s. Lives on one thread; slow work goes to workers that report back in [`Engine::tick`].
 
 mod animating;
+mod drawing;
 mod filming;
 pub mod recording;
 pub mod updating;
@@ -602,6 +603,7 @@ impl Engine {
             json!({
                 "id": o.id, "name": o.name, "kind": o.kind, "row": o.row, "start": o.start, "end": o.end(p.fps),
                 "visible": o.visible, "locked": o.locked, "parent": o.parent,
+                "drawings_on": o.sketch.as_ref().map(|s| s.drawings.iter().map(|d| o.start + d.at).collect::<Vec<_>>()),
                 "keyframes": o.keyframes.animated().map(|p| (p.name().to_lowercase(), json!(o.keyframes[p].len()))).collect::<serde_json::Map<_, _>>(),
             })
         });
@@ -646,7 +648,7 @@ impl Engine {
 
     /// Carries out an action. A failure is logged and shown to the user as well as returned.
     pub fn dispatch(&mut self, action: Action) -> Outcome {
-        let mut data = serde_json::to_value(&action).unwrap_or_default();
+        let mut data = action.in_short();
         let name = action.name();
         if let Some(fields) = data.as_object_mut() {
             fields.remove("type");
@@ -1198,6 +1200,10 @@ impl Engine {
                 self.settings_dirty = Some(Instant::now());
             }
             Action::PutOverlay { mut overlay } => {
+                if overlay.id == 0 && overlay.is_drawing() {
+                    self.add_drawing_layer(overlay);
+                    return Ok(());
+                }
                 sanitize_overlay(&mut overlay);
                 if overlay.id == 0 && overlay.is_path() {
                     self.edit("new overlay");
@@ -1236,7 +1242,7 @@ impl Engine {
                 if let Some(why) = Engine::is_moving(old, &overlay) {
                     return Err(why);
                 }
-                let how = |o: &Overlay| (o.center, o.scale, o.rotation % 360.0, o.opacity, o.anchor, o.keyframes.clone());
+                let how = |o: &Overlay| (o.center, o.scale, o.rotation % 360.0, o.opacity, o.anchor, o.keyframes.clone(), o.sketch.clone());
                 if old.locked && overlay.locked && how(old) != how(&overlay) {
                     return Err(format!("{} is locked. Unlock it first.", old.name));
                 }
@@ -1321,6 +1327,10 @@ impl Engine {
                 }
                 self.selected = item;
                 self.keyed.clear();
+                // One cannot draw on any other.
+                if self.tool == Tool::Draw && self.chosen().is_some_and(|o| !o.is_drawing()) {
+                    self.tool = Tool::Select;
+                }
                 // Delete goes by what was picked last.
                 if item != Selected::None {
                     self.picked = None;
@@ -1338,11 +1348,21 @@ impl Engine {
             | Action::SetParent { .. }
             | Action::SetAnchorPoint { .. }
             | Action::ExpandLayer { .. } => return self.animate(action),
+            Action::Draw { .. }
+            | Action::Erase { .. }
+            | Action::MoveDrawing { .. }
+            | Action::DeleteDrawing { .. }
+            | Action::ExposeDrawings { .. }
+            | Action::SetBrush { .. } => return self.draw(action),
             Action::SetTool { tool } => {
                 self.tool = tool;
                 if tool == Tool::Pen {
                     self.project.show_overlays = true;
                     self.selected = Selected::None;
+                }
+                if tool == Tool::Draw {
+                    self.project.show_overlays = true;
+                    self.take_drawing_layer();
                 }
             }
 
@@ -2682,7 +2702,7 @@ impl Engine {
             project.live_at = if has("live_at") { live_at } else { project.frames.len() };
             project.range = range;
         }
-        project.overlays.retain(|o| o.is_path() || store::is_plain(&o.dir) && store::overlays_dir(&dir).join(&o.dir).exists());
+        project.overlays.retain(|o| o.is_path() || o.is_drawing() || store::is_plain(&o.dir) && store::overlays_dir(&dir).join(&o.dir).exists());
         let clips = if state.overlay_frames > 0 { state.overlay_clips.unwrap_or(1).min(20) } else { 0 };
         for _ in 0..clips {
             let id = project.new_id();

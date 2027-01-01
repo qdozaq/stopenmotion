@@ -62,6 +62,8 @@ enum Drag {
     Trim { id: u64, end: bool },
     /// Keyframes, from this frame, and how far they are.
     Keys { moving: Moving, from: i64, by: i64 },
+    /// A drawing of a layer, from the frame it is on. `to` is where it would go.
+    Drawing { id: u64, from: i64, to: i64 },
     /// Around keyframes, to select them. From here, as it is on the timeline and not on screen.
     Marquee { from: egui::Vec2 },
 }
@@ -137,6 +139,7 @@ pub fn kind(o: &Overlay) -> (&'static str, &'static str) {
     match o.kind {
         Kind::Sound => (icon::WAVEFORM, "Audio"),
         Kind::Path => (icon::BEZIER_CURVE, "Motion path"),
+        Kind::Drawing => (icon::SCRIBBLE, "Drawing"),
         Kind::Picture if o.count > 1 => (icon::FILM_STRIP, "Video"),
         Kind::Picture => (icon::IMAGE, "Image"),
     }
@@ -162,18 +165,26 @@ struct Layout<'a> {
     rows: Vec<Row>,
     /// All that are shown, with where they are and whether that is within their clip.
     keys: Vec<(KeyRef, Pos2, bool)>,
+    /// The drawings: of which layer, on which frame, and where their dots are.
+    drawings: Vec<(u64, i64, Pos2)>,
 }
 
 impl Layout<'_> {
     fn new(engine: &Engine, top: f32, left: f32, cell: f32) -> Layout<'_> {
         let rows: Vec<Row> = rows(engine).into_iter().map(|r| r.moved(top)).collect();
-        let mut layout = Layout { project: &engine.project, left, cell, rows, keys: Vec::new() };
+        let mut layout = Layout { project: &engine.project, left, cell, rows, keys: Vec::new(), drawings: Vec::new() };
         for (i, row) in layout.rows.iter().enumerate() {
             for (key, inside) in keys_of(engine, i) {
                 let lane = row.lanes.iter().position(|p| *p == key.property).map(|i| row.lane(i));
                 let y = lane.map_or(row.clips - 8.0, |(a, b)| (a + b) / 2.0);
                 layout.keys.push((key, pos2(layout.frame_x(key.frame), y), inside));
             }
+        }
+        for o in &engine.project.overlays {
+            let Some(top) = layout.rows.get(o.row).map(|r| r.top) else { continue };
+            let frames = o.sketch.iter().flat_map(|s| &s.drawings).map(|d| o.start + d.at).filter(|f| *f >= 0 && o.drawing_on(*f));
+            let dots: Vec<_> = frames.map(|f| (o.id, f, pos2(layout.start_x(f) + 7.0_f32.min((cell - GAP) / 2.0), top + 8.0))).collect();
+            layout.drawings.extend(dots);
         }
         layout
     }
@@ -188,6 +199,12 @@ impl Layout<'_> {
         let near = self.keys.iter().filter(|(_, at, _)| (at.x - p.x).abs() <= 8.0 && (at.y - p.y).abs() <= 10.0);
         let Some((_, at, _)) = near.min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p))) else { return Vec::new() };
         self.keys.iter().filter(|k| k.1 == *at).map(|k| k.0).collect()
+    }
+
+    /// The drawing whose dot is here. Keyframes come first.
+    fn drawing_at(&self, p: Pos2) -> Option<(u64, i64)> {
+        let near = self.drawings.iter().filter(|(.., at)| (at.x - p.x).abs() <= 8.0 && (at.y - p.y).abs() <= 8.0);
+        near.min_by(|a, b| a.2.distance(p).total_cmp(&b.2.distance(p))).map(|d| (d.0, d.1))
     }
 
     fn x(&self, pos: i64) -> f32 {
@@ -471,6 +488,7 @@ impl Layers {
             }
             match &clip.path {
                 Some(path) => paint_easing(&painter, &layout, rect, clip, path),
+                None if clip.is_drawing() => paint_drawings(&painter, &layout, rect, clip, engine, images),
                 None if clip.is_sound() => paint_sound(&painter, &layout, rect, clip, engine),
                 None => paint_pictures(&painter, &layout, rect, clip, engine, images),
             }
@@ -492,6 +510,12 @@ impl Layers {
             && let Some(p) = r.interact_pointer_pos()
         {
             let keys = layout.keys_at(p);
+            if keys.is_empty()
+                && let Some((id, frame)) = layout.drawing_at(p)
+            {
+                // First, as it forgets what was chosen.
+                out.extend([Action::Goto { pos: project.pos_at(frame).max(0) as usize }, Action::Select { item: Selected::Overlay(id) }]);
+            } else {
             out.push(match layout.at(p) {
                 _ if !keys.is_empty() => {
                     let keys = if ui.input(|i| i.modifiers.shift) { toggled(&engine.keyed, keys) } else { keys };
@@ -500,6 +524,7 @@ impl Layers {
                 Some((clip, _)) => Action::Select { item: Selected::Overlay(clip.id) },
                 None => Action::Goto { pos: layout.slot(p.x).max(0) as usize },
             });
+            }
         }
         let on_keys = r.hover_pos().map(|p| layout.keys_at(p)).unwrap_or_default();
         if !on_keys.is_empty() && self.drag.is_none() {
@@ -511,6 +536,14 @@ impl Layers {
             });
             let tip = format!("Frame {}\n{}\n\nDrag to move. Shift-click to select several.", on_keys[0].frame + 1, tip.collect::<Vec<_>>().join("\n"));
             r.clone().on_hover_text_at_pointer(tip);
+        } else if let Some((id, frame)) = r.hover_pos().and_then(|p| layout.drawing_at(p))
+            && let Some(layer) = project.overlay(id).filter(|_| self.drag.is_none())
+        {
+            ui.ctx().set_cursor_icon(if layer.locked { CursorIcon::PointingHand } else { CursorIcon::Grab });
+            let blank = layer.strokes_at(frame).is_none_or(|s| s.is_empty());
+            let what = if blank { "Blank drawing" } else { "Drawing" };
+            let help = if layer.locked { "Locked" } else { "Drag to another frame. Alt-drag copies it." };
+            r.clone().on_hover_text_at_pointer(format!("{what} on frame {}\n\n{help}", frame + 1));
         } else if let Some((clip, part)) = r.hover_pos().and_then(|p| layout.at(p))
             && self.drag.is_none()
         {
@@ -544,6 +577,9 @@ impl Layers {
                 };
                 self.drag = Some(Drag::Keys { moving: Moving::new(layout.project, &keys), from: first.frame, by: 0 });
                 out.push(Action::SelectKeyframes { keys });
+            } else if let Some((id, from)) = layout.drawing_at(p).filter(|(id, _)| layout.project.overlay(*id).is_some_and(|o| !o.locked)) {
+                out.push(Action::Select { item: Selected::Overlay(id) });
+                self.drag = Some(Drag::Drawing { id, from, to: from });
             } else if let Some((clip, part)) = layout.at(p) {
                 out.push(Action::Select { item: Selected::Overlay(clip.id) });
                 if clip.locked {
@@ -570,6 +606,16 @@ impl Layers {
                         *by = now;
                         let (layers, keys) = moving.to(now, &|_, v| v);
                         out.push(Action::PutKeyframes { layers, select: Some(keys) });
+                    }
+                }
+                Drag::Drawing { id, from, to } => {
+                    let copy = ui.input(|i| i.modifiers.alt);
+                    ui.ctx().set_cursor_icon(if copy { CursorIcon::Copy } else { CursorIcon::Grabbing });
+                    *to = layout.time(p.x).max(0);
+                    let row = project.overlay(*id).map_or(0, |o| o.row);
+                    paint_ghost(painter, layout.rect(*to, Some(*to + 1), row), *to);
+                    if dropped && to != from {
+                        out.push(Action::MoveDrawing { id: Some(*id), from: *from, to: *to, copy });
                     }
                 }
                 Drag::Marquee { from } => {
@@ -673,6 +719,10 @@ impl Layers {
                     out.push(Action::Goto { pos: project.pos_at(start as i64) as usize });
                 }
             }
+            if clip.is_drawing() {
+                drawing_entries(ui, engine, clip, at as i64, out);
+                ui.separator();
+            }
             let cut = |ui: &mut Ui, text: String, at: usize| {
                 ui.add_enabled(inside(at), egui::Button::new(format!("{}  {text}", icon::SCISSORS))).clicked()
             };
@@ -721,22 +771,56 @@ impl Layers {
 /// The entries of a menu that add a layer: at the playhead, or at slot `at`, where the playhead then goes.
 pub fn add_entries(ui: &mut Ui, engine: &Engine, at: Option<usize>, out: &mut Actions) {
     ui.set_min_width(190.0);
-    let mut add = |action| {
+    let mut add = |actions: Vec<Action>| {
         out.extend(at.map(|pos| Action::Goto { pos }));
-        out.push(action);
+        out.extend(actions);
     };
     if ui.button(format!("{}  Video, image or audio…", icon::FILM_STRIP)).accessible_name("Video, image or audio…").clicked() {
-        add(Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } });
+        add(vec![Action::Ui { ui: UiState { dialog: Some(Dialog::ImportOverlay), ..engine.ui.clone() } }]);
     }
     let path = Button::new(format!("{}  Motion path", icon::BEZIER_CURVE)).shortcut_text(engine.key(Command::Pen));
     if ui.add(path).accessible_name("Motion path").clicked() {
-        add(Action::SetTool { tool: Tool::Pen });
+        add(vec![Action::SetTool { tool: Tool::Pen }]);
+    }
+    let drawing = Button::new(format!("{}  Drawing", icon::SCRIBBLE)).shortcut_text(engine.key(Command::Draw));
+    let tip = "Draw over the picture, frame by frame: notes, poses and timing. Not exported.";
+    if ui.add(drawing).on_hover_text(tip).accessible_name("Drawing").clicked() {
+        // There once the playhead is, if that moves.
+        let start = at.map_or(engine.time(), |pos| engine.project.time_of(engine.project.slot(pos)) as i64);
+        let overlay = Overlay { kind: Kind::Drawing, opacity: 1.0, start, ..Default::default() };
+        add(vec![Action::PutOverlay { overlay }, Action::SetTool { tool: Tool::Draw }]);
     }
     let voice = Button::new(format!("{}  Voice-over", icon::MICROPHONE));
     let tip = "Records during playback, from the playhead or from the start, after a count of three";
     if ui.add_enabled(engine.recording().is_none(), voice).on_hover_text(tip).accessible_name("Record voice-over").clicked() {
-        add(Action::StartRecording);
+        add(vec![Action::StartRecording]);
     }
+}
+
+/// What can be done with the drawing on a frame of a layer.
+pub fn drawing_entries(ui: &mut Ui, engine: &Engine, layer: &Overlay, frame: i64, out: &mut Actions) {
+    let id = Some(layer.id);
+    let Some(sketch) = &layer.sketch else { return };
+    ui.add_enabled_ui(!layer.locked, |ui| {
+        if layer.drawing_on(frame) {
+            let button = Button::new(format!("Delete drawing on frame {}", frame + 1)).shortcut_text(engine.key(Command::Delete));
+            if ui.add(button).clicked() {
+                out.push(Action::DeleteDrawing { id, frame: Some(frame) });
+            }
+        } else {
+            let before = sketch.drawings.iter().rfind(|d| layer.start + d.at < frame);
+            let copy = Button::new(format!("Copy previous drawing to frame {}", frame + 1)).shortcut_text(engine.key(Command::RepeatDrawing));
+            if ui.add_enabled(before.is_some(), copy).clicked()
+                && let Some(before) = before
+            {
+                out.push(Action::MoveDrawing { id, from: layer.start + before.at, to: frame, copy: true });
+            }
+            let blank = Button::new(format!("Blank drawing on frame {}", frame + 1)).shortcut_text(engine.key(Command::BlankDrawing));
+            if ui.add(blank).on_hover_text("Shows nothing until the next drawing").clicked() {
+                out.push(Action::Draw { id, frame: Some(frame), strokes: Vec::new(), replace: true });
+            }
+        }
+    });
 }
 
 /// What it can follow, to choose from.
@@ -851,6 +935,8 @@ fn describe(clip: &Overlay, fps: f64, said: Option<(String, f64)>) -> String {
     };
     let help = if clip.locked {
         "Locked"
+    } else if clip.is_drawing() {
+        "Drag to move, or a dot to move that drawing. Drag an end to change how long it lasts. C splits at the playhead."
     } else if clip.is_path() {
         "Drag to move. Drag an end to change how many frames the move takes."
     } else {
@@ -899,6 +985,44 @@ fn paint_pictures(
             }
         }
         time += every;
+    }
+}
+
+/// A dot for each drawing, hollow if it is blank, with the drawing beside it and a line for as long as it is held.
+fn paint_drawings(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay, engine: &Engine, images: &mut Images) {
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(38, 36, 52));
+    let Some(sketch) = &clip.sketch else { return };
+    let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let (sight, aspect) = (inside.clip_rect(), engine.project.aspect());
+    let color = Color32::from_rgb(178, 166, 255);
+    for (i, drawing) in sketch.drawings.iter().enumerate() {
+        let (from, to) = (clip.start + drawing.at, clip.start + sketch.end_of(i));
+        let cell = Rect::from_x_y_ranges(layout.start_x(from.max(0))..=layout.start_x(to) - GAP, rect.y_range());
+        if to <= from.max(0) || !cell.intersects(sight) {
+            continue;
+        }
+        let blank = drawing.strokes.is_empty();
+        if !blank {
+            inside.rect_filled(cell, 3.0, Color32::from_rgb(58, 54, 82));
+        }
+        let small = (rect.height() - 4.0).min(cell.width() / aspect);
+        let picture = Rect::from_min_size(pos2(cell.left() + 12.0, cell.center().y - small / 2.0), vec2(small * aspect, small));
+        if small > 9.0
+            && picture.right() <= cell.right()
+            && let Some((texture, from, to)) = images.sheet(&drawing.strokes, small * painter.ctx().pixels_per_point(), None)
+        {
+            let at = |p: stopenmotion_core::Pt| picture.min + vec2(p.x, p.y) * small;
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            inside.with_clip_rect(picture.intersect(sight)).image(texture.id(), Rect::from_min_max(at(from), at(to)), uv, Color32::WHITE);
+        }
+        if layout.cell > 3.0 {
+            inside.vline(cell.left(), rect.y_range(), Stroke::new(1.0, color.gamma_multiply(0.5)));
+        }
+    }
+    for (_, frame, at) in layout.drawings.iter().filter(|d| d.0 == clip.id && sight.expand(6.0).contains(d.2)) {
+        let blank = clip.strokes_at(*frame).is_none_or(|s| s.is_empty());
+        let radius = 3.5_f32.min((layout.cell - GAP).max(2.0) / 2.0);
+        inside.circle(*at, radius, if blank { Color32::from_rgb(38, 36, 52) } else { color }, Stroke::new(1.2, if blank { color } else { Color32::BLACK }));
     }
 }
 
