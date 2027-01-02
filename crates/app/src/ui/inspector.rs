@@ -528,6 +528,20 @@ fn brush_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
             }
         }
     });
+    let (undo, redo) = engine.sketch_history();
+    row(f, "Lines", |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (symbol, name, can, command, action) in [
+            (icon::ARROW_U_UP_LEFT, "Undo line", undo, Command::Undo, Action::Undo),
+            (icon::ARROW_U_UP_RIGHT, "Redo line", redo, Command::Redo, Action::Redo),
+        ] {
+            let button = egui::Button::new(RichText::new(symbol).size(17.0)).min_size(vec2(30.0, 26.0));
+            let r = ui.add_enabled(can, button).accessible_name(name);
+            if r.on_hover_text(engine.hint(name, command)).on_disabled_hover_text("No change to a sketch to take back or repeat here").clicked() {
+                out.push(action);
+            }
+        }
+    });
     row(f, "Color", |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for (name, color) in COLORS {

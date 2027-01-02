@@ -4,6 +4,11 @@ use super::*;
 use stopenmotion_core::animate::HOME;
 use stopenmotion_core::sketch::{self, SketchLayer};
 
+/// Whether an edit with this key changed what is drawn or when it is shown.
+fn is_about_sketches(key: &str) -> bool {
+    key.contains("sketch") || ["draw ", "overlay erase ", "overlay hold "].iter().any(|start| key.starts_with(start))
+}
+
 impl Engine {
     /// The sketch layer that an action is about: the given one, or the chosen one if it is one.
     fn sketch_layer(&self, id: Option<u64>) -> Result<Option<u64>, String> {
@@ -40,6 +45,23 @@ impl Engine {
         self.shown_sketch().filter(|_| held && self.sketch_comes_first())
     }
 
+    /// Whether the last change was to a sketch, and the one that was undone last: a line, or another one that the
+    /// buttons beside the brush take back.
+    pub fn sketch_history(&self) -> (bool, bool) {
+        let last = |edits: &Vec<Edit>| edits.last().is_some_and(|e| is_about_sketches(&e.what));
+        (last(&self.undo), last(&self.redo))
+    }
+
+    /// Where one sketch is another one than before, or is there on one side only.
+    pub(super) fn sketched_differently(&self, before: &[Overlay]) -> Option<i64> {
+        let all = |layers: &[Overlay]| -> BTreeMap<(i64, u64), Arc<Vec<stopenmotion_core::Stroke>>> {
+            let of = |o: &Overlay| o.sketch.iter().flat_map(|s| &s.sketches).map(|d| ((o.start + d.at, o.id), d.strokes.clone())).collect::<Vec<_>>();
+            layers.iter().flat_map(of).collect()
+        };
+        let (before, after) = (all(before), all(&self.project.overlays));
+        before.keys().chain(after.keys()).filter(|k| before.get(k) != after.get(k)).map(|k| k.0).min()
+    }
+
     fn that_layer(&self, id: Option<u64>) -> Result<u64, String> {
         self.sketch_layer(id)?.ok_or("No sketch layer is selected. Give its id".into())
     }
@@ -73,8 +95,8 @@ impl Engine {
     }
 
     /// Adds a layer in front. Each sketch makes it longer.
-    pub(super) fn add_sketch_layer(&mut self, mut layer: Overlay) {
-        self.edit("new overlay");
+    pub(super) fn add_sketch_layer(&mut self, mut layer: Overlay, key: &str) {
+        self.edit(key);
         let p = &mut self.project;
         if layer.center == HOME && layer.anchor == Default::default() && layer.parent.is_none() {
             // It turns around the middle of the picture, whatever shape that has.
@@ -140,6 +162,7 @@ impl Engine {
                 if strokes.is_empty() && !replace {
                     return Err("There are no strokes with points in it".into());
                 }
+                let blank = strokes.is_empty();
                 let put = |sketch: &mut SketchLayer, at: i64| {
                     sketch.change(at, |old| {
                         if replace {
@@ -148,15 +171,16 @@ impl Engine {
                         old.extend(strokes);
                     });
                 };
+                let key = if blank { "blank overlay sketch" } else { "draw on overlay" };
                 let Some(id) = id else {
-                    self.add_sketch_layer(Overlay { kind: Kind::Sketch, opacity: 1.0, start: frame, ..Default::default() });
+                    self.add_sketch_layer(Overlay { kind: Kind::Sketch, opacity: 1.0, start: frame, ..Default::default() }, key);
                     let layer = self.project.overlays.iter_mut().find(|o| self.selected == Selected::Overlay(o.id));
                     if let Some(sketch) = layer.and_then(|o| o.sketch.as_mut()) {
                         put(sketch, 0);
                     }
                     return Ok(());
                 };
-                self.change_sketches(id, frame, "draw on overlay", put)?;
+                self.change_sketches(id, frame, key, put)?;
                 if self.project.overlay(id).is_some_and(|o| self.project.shows(o)) {
                     (self.selected, self.picked) = (Selected::Overlay(id), None);
                 }

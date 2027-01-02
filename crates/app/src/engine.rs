@@ -1205,7 +1205,7 @@ impl Engine {
             }
             Action::PutOverlay { mut overlay } => {
                 if overlay.id == 0 && overlay.is_sketch() {
-                    self.add_sketch_layer(overlay);
+                    self.add_sketch_layer(overlay, "new overlay sketch");
                     return Ok(());
                 }
                 sanitize_overlay(&mut overlay);
@@ -2336,7 +2336,8 @@ impl Engine {
         p.fps = edit.fps;
         self.picked = None;
         (p.frames, p.live_at, p.range) = (edit.frames, edit.live_at, edit.range);
-        (p.overlays, p.shape_moves) = (edit.overlays, edit.shape_moves);
+        let layers = std::mem::replace(&mut p.overlays, edit.overlays);
+        p.shape_moves = edit.shape_moves;
         self.keyed = edit.keyed;
         self.angle_changed();
         if was_live {
@@ -2347,6 +2348,13 @@ impl Engine {
         let changed = (0..before.len().max(after.len())).find(|i| before.get(*i) != after.get(*i));
         if let Some(i) = changed.filter(|_| !was_live && !after.is_empty()) {
             self.go(self.project.pos_of(Slot::Frame(i.min(after.len() - 1))));
+        }
+        if matches!(named_edit(&what), "line" | "erase" | "blank sketch" | "delete sketch")
+            && let Some(frame) = self.sketched_differently(&layers).filter(|f| *f != self.time())
+        {
+            self.go(self.project.pos_at(frame).max(0) as usize);
+            // It is still about the layer, not about the frame behind it.
+            self.picked = None;
         }
         let verb = if back { "Undone" } else { "Redone" };
         self.deed = Some(Deed { at: Instant::now(), text: format!("{verb}: {}", named_edit(&what)), more: String::new(), good: false });
@@ -2976,6 +2984,14 @@ fn folder_name(path: &Path) -> String {
 fn named_edit(key: &str) -> &'static str {
     match key.split(' ').next().unwrap_or_default() {
         _ if key.contains("keyframes") => "keyframes",
+        "draw" => "line",
+        "overlay" if key.starts_with("overlay erase") => "erase",
+        "overlay" if key.starts_with("overlay hold") => "hold",
+        "blank" => "blank sketch",
+        "new" if key.contains("sketch") => "new sketch layer",
+        "delete" if key.contains("sketch") => "delete sketch",
+        "move" if key.contains("sketch") => "move sketch",
+        "expose" => "exposure of sketches",
         "parent" => "parent",
         "capture" => "capture",
         "delete" if key.contains("overlay") => "delete layer",

@@ -3661,3 +3661,41 @@ fn many_exports_wait_for_each_other_and_none_replaces_another() {
     files.sort();
     assert_eq!(files, ["Walk.mp4", "last.mp4", "walk 2.mp4"]);
 }
+
+#[test]
+fn lines_are_undone_and_redone_one_by_one() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6, "pos": 2 }));
+    app.input(json!({ "key": "Q" }));
+    let usable = |name: &str| {
+        let ui = app.get("/ui");
+        let button = ui.as_array().unwrap().iter().find(|e| e["label"] == name).unwrap_or_else(|| panic!("no {name}")).clone();
+        button["disabled"] != true && button["enabled"] != false
+    };
+    assert!(!usable("Undo line") && !usable("Redo line"), "{}", app.get("/ui"));
+    let line = |y: f64| [[0.4, y], [0.7, y], [1.0, y]];
+    for y in [0.3, 0.4, 0.5] {
+        by_hand(&app, &line(y));
+    }
+    app.input(json!({ "key": "ArrowRight" }));
+    assert_eq!(sketches(&by_hand(&app, &line(0.6))), [(2, 3), (3, 1)]);
+    // From another frame it goes to where the line was.
+    app.act(json!({ "type": "goto_frame", "frame": 5 }));
+    let state = app.input(json!({ "click": "Undo line" }));
+    assert_eq!((sketches(&state), &state["playhead"]["pos"]), (vec![(2, 3)], &json!(3)));
+    assert!(app.get("/ui").to_string().contains("Undone: line"));
+    let state = app.input(json!([{ "click": "Undo line" }, { "click": "Undo line" }]));
+    assert_eq!((sketches(&state), &state["playhead"]["pos"], &state["tool"]), (vec![(2, 1)], &json!(2), &json!("draw")));
+    assert_eq!(sketches(&app.input(json!({ "click": "Redo line" }))), [(2, 2)]);
+    // With the keys, those of the Mac and those of everyone else. The first one takes the layer along.
+    assert_eq!(sketches(&app.input(json!({ "key": "Z", "modifiers": ["ctrl", "shift"] }))), [(2, 3)]);
+    assert_eq!(sketches(&app.input(json!({ "key": "Z", "modifiers": ["ctrl"] }))), [(2, 2)]);
+    let state = app.input(json!([{ "key": "Z", "modifiers": ["command"] }, { "key": "Z", "modifiers": ["ctrl"] }]));
+    assert_eq!((&state["project"]["overlays"], &state["ui"]["big"]), (&json!([]), &json!(false)));
+    assert!(!usable("Undo line") && usable("Redo line"));
+    let state = app.input(json!([{ "click": "Redo line" }, { "click": "Redo line" }, { "click": "Redo line" }, { "click": "Redo line" }]));
+    assert_eq!(sketches(&state), [(2, 3), (3, 1)]);
+    // The buttons never take back anything else.
+    app.act(json!({ "type": "duplicate_frames", "from": 0, "to": 0 }));
+    assert!(!usable("Undo line"));
+}

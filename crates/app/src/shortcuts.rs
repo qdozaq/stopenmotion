@@ -228,8 +228,8 @@ commands! {
         Angle9 "Angle 9" ["9"],
     }
     "Project" {
-        Undo "Undo" ["Cmd+Z", "U"],
-        Redo "Redo" ["Cmd+Shift+Z", "Cmd+Y"],
+        Undo "Undo" ["Cmd+Z", "U", "Ctrl+Z"],
+        Redo "Redo" ["Cmd+Shift+Z", "Cmd+Y", "Ctrl+Shift+Z"],
         NewProject "New project" ["Cmd+N"],
         Projects "Projects" ["Cmd+O"],
         Import "Import images" ["Cmd+I"],
@@ -254,7 +254,13 @@ pub fn all() -> &'static [Entry] {
             command: *command,
             group,
             title,
-            keys: keys.iter().filter_map(|k| k.parse().ok()).collect(),
+            // Without a command key of its own, Ctrl is that one, and some are there twice.
+            keys: keys.iter().filter_map(|k| k.parse().ok()).fold(Vec::new(), |mut all, k| {
+                if !all.contains(&k) {
+                    all.push(k);
+                }
+                all
+            }),
         };
         ALL.iter().map(entry).collect()
     })
@@ -421,7 +427,8 @@ mod tests {
         let mut seen = Vec::new();
         for (i, entry) in all().iter().enumerate() {
             assert_eq!(entry.command as usize, i);
-            assert_eq!(entry.keys.len(), ALL[i].3.len(), "{:?}", entry.command);
+            let twice = if MAC { 0 } else { ALL[i].3.iter().filter(|k| k.starts_with("Ctrl+")).count() };
+            assert_eq!(entry.keys.len(), ALL[i].3.len() - twice, "{:?}", entry.command);
             for keys in &entry.keys {
                 assert!(keys.problem().is_none() && !seen.contains(keys), "{keys}");
                 seen.push(*keys);
@@ -439,7 +446,7 @@ mod tests {
         assert_eq!((s.keys(Grid), s.keys(ShowShortcuts), s.owner(k("D"))), (vec![k("K")], vec![k("D")], Some(ShowShortcuts)));
         // One that has others just loses it.
         s.set(Onion, vec![k("S"), k("U")], true).unwrap();
-        assert_eq!((s.keys(Undo), s.keys(Onion)), (vec![k("Cmd+Z")], vec![k("S"), k("U")]));
+        assert_eq!((s.keys(Undo)[0], s.keys(Undo).contains(&k("U")), s.keys(Onion)), (k("Cmd+Z"), false, vec![k("S"), k("U")]));
         // With several keys, and with none.
         s.set(Capture, vec![], false).unwrap();
         assert_eq!((s.keys(Capture).len(), s.label(Capture), s.hint("Capture", Capture)), (0, String::new(), "Capture".into()));
@@ -467,7 +474,7 @@ mod tests {
     #[test]
     fn what_was_saved_by_others_is_read_as_far_as_it_goes() {
         let s: Shortcuts = serde_json::from_str(r#"{"grid":["G","Nope","Escape"],"fly":["F"],"undo":3}"#).unwrap();
-        assert_eq!((s.keys(Grid), s.keys(Undo).len(), serde_json::to_string(&s).unwrap()), (vec![k("G")], 2, r#"{"grid":["G"]}"#.into()));
+        assert_eq!((s.keys(Grid), s.keys(Undo).len(), serde_json::to_string(&s).unwrap()), (vec![k("G")], Undo.entry().keys.len(), r#"{"grid":["G"]}"#.into()));
         // A key that the user chose is not lost to something new that comes with it.
         let s: Shortcuts = serde_json::from_str(r#"{"grid":["K"]}"#).unwrap();
         assert_eq!((s.command(Key::K, Modifiers::NONE), s.keys(ShowShortcuts).len()), (Some(Grid), 0));
