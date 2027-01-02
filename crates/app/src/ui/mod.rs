@@ -654,10 +654,16 @@ impl App {
             Command::JumpBack => out.push(Action::Step { by: -10 }),
             Command::JumpForward => out.push(Action::Step { by: 10 }),
             Command::First => out.push(Action::Goto { pos: 0 }),
-            Command::Last => out.push(Action::Goto { pos: project.frames.len() }),
+            Command::Last => {
+                // To the live view, or to where the film ends if that is later.
+                let end = project.pos_at(project.film_length(project.view) as i64 - 1).max(0) as usize;
+                out.push(Action::Goto { pos: end.max(project.frames.len()) });
+            }
             Command::SetIn | Command::SetOut => {
-                if let (Some(i), Some((a, b))) = (frame, project.play_range()) {
-                    let (first, last) = project.held(i);
+                let time = project.time_of(engine.slot());
+                let inside = engine.slot() != Slot::Live && time < project.film_length(project.view);
+                if let Some((a, b)) = project.play_range().filter(|_| inside) {
+                    let (first, last) = frame.map_or((time, time), |i| project.held(i));
                     let range = if command == Command::SetIn { [first, b.max(last)] } else { [a.min(first), last] };
                     out.push(Action::SetRange { range: Some(range) });
                 }

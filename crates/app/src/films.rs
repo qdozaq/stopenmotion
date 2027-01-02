@@ -36,7 +36,7 @@ fn read(path: &Path) -> Option<Film> {
     // From the middle, where something is going on; the first ones are often of an empty set.
     let film = project.film_at(project.frames.len() / 2, 0);
     let cover = film.filter(|f| store::is_plain(f)).map(|f| store::frames_dir(path).join(f));
-    let seconds = if project.fps > 0.0 { project.frames.len() as f64 / project.fps } else { 0.0 };
+    let seconds = if project.fps > 0.0 { project.film_length(0) as f64 / project.fps } else { 0.0 };
     Some(Film { path: path.to_owned(), name: project.name.clone(), pictures, seconds, cover, changed })
 }
 

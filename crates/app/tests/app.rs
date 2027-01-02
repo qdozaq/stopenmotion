@@ -3383,7 +3383,7 @@ fn a_sketch_layer_keeps_out_of_the_way_and_out_of_the_film() {
     assert_eq!(sketches(&by_hand(&app, &[[0.5, 0.2], [0.9, 0.2]])), [(1, 2)]);
     assert!(app.fail(json!({ "type": "erase", "points": [[0.5, 0.5]], "width": 0.1, "frame": 1 })).contains("is locked"));
     app.act(json!({ "type": "set_layer", "row": 0, "locked": false }));
-    assert!(app.fail(json!({ "type": "delete_sketch", "frame": 3 })).contains("no sketch of its own on frame 4"));
+    assert!(app.fail(json!({ "type": "delete_sketch", "frame": 3 })).contains("no sketch on frame 4"));
     assert!(app.fail(json!({ "type": "draw", "strokes": [] })).contains("no strokes"));
 
     // What is exported is the film without it.
@@ -3586,4 +3586,78 @@ fn audio_can_be_a_reference_too() {
     app.input(json!([{ "click": "Layer Test voice" }]));
     assert!(app.get("/ui").to_string().contains("\"Reference\""));
     assert_eq!(streams("without.mp4"), 1);
+}
+
+#[test]
+fn deleting_sketches_never_takes_the_layer() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 6, "pos": 0, "ui": { "timeline_zoom": 40 } }));
+    let stroke = json!([{ "points": [[0.2, 0.5], [1.0, 0.5]] }]);
+    let draw = |frame: i64| json!({ "type": "draw", "frame": frame, "strokes": stroke });
+    app.act(json!([draw(1), draw(3), draw(5)]));
+    app.input(json!({ "click": app.clips()(5.4, 0) }));
+    for _ in 0..3 {
+        assert_eq!(sketches(&app.input(json!({ "key": "Delete" }))), [(1, 1), (3, 1)]);
+    }
+    // One that begins before the film does is deleted and held as any other.
+    let id = app.state()["project"]["overlays"][0]["id"].clone();
+    app.act(json!([{ "type": "hold_sketch", "frame": 1, "frames": 6 }, { "type": "move_overlay", "id": id, "start": -3 }, { "type": "goto_frame", "frame": 1 }, { "type": "select", "item": { "overlay": id } }]));
+    let state = app.input(json!({ "key": "Plus" }));
+    assert_eq!(sketches(&state), [(-3, 1), (4, 1)]);
+    // Its right edge, one frame to the left.
+    let at = app.clips();
+    let edge = |frame: f64| [at(frame, 0)[0] - 4.0, at(frame, 0)[1]];
+    let state = app.input(json!({ "drag": { "from": edge(4.0), "to": edge(3.0) } }));
+    assert_eq!(sketches(&state), [(-3, 1), (3, 1)]);
+    assert_eq!(sketches(&app.input(json!({ "key": "Delete" }))), [(3, 1)]);
+}
+
+#[test]
+fn the_film_can_go_on_after_the_last_picture() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 4, "pos": 1, "project": { "fps": 12 } }));
+    app.act(json!([
+        { "type": "draw", "frame": 2, "strokes": [{ "points": [[0.2, 0.5], [1.0, 0.5]] }] },
+        { "type": "hold_sketch", "frame": 2, "frames": 8 },
+        { "type": "set_layer", "row": 0, "export": true },
+    ]));
+    // The end of the film, and in and out points up to there.
+    let state = app.input(json!([{ "key": "Escape" }, { "key": "End" }]));
+    assert_eq!(state["playhead"]["slot"], json!({ "empty": 9 }), "{}", state["playhead"]);
+    let state = app.input(json!({ "key": "O" }));
+    assert_eq!(state["project"]["range"], json!([0, 9]));
+    app.act(json!({ "type": "goto_frame", "frame": 2 }));
+    let state = app.input(json!({ "key": "I" }));
+    assert_eq!((&state["project"]["range"], &state["plays"]), (&json!([2, 9]), &json!([2, 9])));
+    assert!(app.fail(json!({ "type": "set_range", "range": [2, 10] })).contains("within the film"));
+    // It is there after the project was opened again.
+    let state = app.act(json!({ "type": "save_as", "path": app.dir.path().join("kept") }));
+    let _ = state;
+    let state = app.until("it is copied", |s| s["dir"].as_str().unwrap().ends_with("kept") && s["unsaved"] == false);
+    let state = app.act(json!([{ "type": "new_project" }, { "type": "open_project", "path": state["dir"] }]));
+    assert_eq!(state["project"]["range"], json!([2, 9]));
+    // A voice is recorded along with all of it.
+    app.act(json!([{ "type": "set_range", "range": null }, { "type": "goto_frame", "frame": 0 }, { "type": "start_recording" }]));
+    let state = app.until("it is after the last picture", |s| s["playhead"]["pos"].as_u64().unwrap() > 6);
+    assert!(!state["recording"].is_null());
+    app.act(json!({ "type": "stop_recording", "keep": false }));
+}
+
+#[test]
+fn many_exports_wait_for_each_other_and_none_replaces_another() {
+    let app = App::start();
+    app.post("/simulate", json!({ "frames": 12 }));
+    let out = app.dir.path().join("out");
+    let export = |name: &str, times: usize| json!({ "type": "export", "format": "mp4", "out": out.join(name), "times": times });
+    // Names that are the same for most computers.
+    app.post("/action?wait=0", json!([export("Walk.mp4", 200), export("walk.mp4", 1), export("WALK.mp4", 1), export("last.mp4", 1)]));
+    let jobs = app.get("/state?wait=0")["jobs"].as_array().unwrap().clone();
+    let busy = jobs.iter().filter(|j| j["progress"].as_f64().unwrap() > 0.0).count();
+    assert!(jobs.len() >= 2 && busy <= 1, "{jobs:?}");
+    // One that waits can be canceled, and the others still get their turn.
+    app.act(json!({ "type": "cancel_job", "id": jobs[2]["id"] }));
+    app.until("they are exported", |s| s["jobs"].as_array().unwrap().is_empty());
+    let mut files: Vec<_> = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    assert_eq!(files, ["Walk.mp4", "last.mp4", "walk 2.mp4"]);
 }

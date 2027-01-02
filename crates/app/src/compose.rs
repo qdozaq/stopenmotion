@@ -24,9 +24,25 @@ pub struct Composer {
     kept: Mutex<Kept>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Key {
+    /// A file at a size.
+    Picture(PathBuf, (u32, u32)),
+    /// Strokes, by where they are in memory, at a scale.
+    Strokes(usize, u32),
+}
+
+/// Premultiplied, with where its corners belong.
+struct Ready {
+    picture: RgbaImage,
+    from: Pt,
+    end: Pt,
+}
+
 #[derive(Default)]
 struct Kept {
-    pictures: HashMap<(PathBuf, (u32, u32)), (u64, Arc<RgbaImage>)>,
+    /// With when each was last used.
+    pictures: HashMap<Key, (u64, Arc<Ready>)>,
     now: u64,
 }
 
@@ -87,68 +103,87 @@ impl Composer {
         let edge = |whole: u32, size: u32, at: u32| ((whole - size) / 2) as f32 - at as f32;
         let corner = pt(edge(window.whole.0, width, window.at.0), edge(window.whole.1, height, window.at.1));
         let unit = height as f32;
-        for (o, art, _, matrix, opacity) in self.seen(time) {
+        // Only on the picture, and not on the bars beside it.
+        let within = |from: f32, size: u32, most: u32| (from.clamp(0.0, most as f32) as u32)..((from + size as f32).clamp(0.0, most as f32) as u32);
+        let within = (within(corner.x, width, to.width()), within(corner.y, height, to.height()));
+        for (o, art, which, matrix, opacity) in self.seen(time) {
             let matrix = Matrix { x: matrix.x * unit, y: matrix.y * unit, at: matrix.at * unit + corner };
             let (across, down) = (matrix.x.len(), matrix.y.len());
-            match art {
+            let ready = match art {
                 Art::Strokes(strokes) => {
-                    let Some(sheet) = sketch::paint(strokes, across.max(down), None) else { continue };
-                    let picture = RgbaImage::from_raw(sheet.width as u32, sheet.height as u32, sheet.rgba).ok_or("A sketch could not be painted")?;
-                    lay(to, &picture, sheet.from, sheet.to, &matrix, opacity);
+                    let scale = across.max(down);
+                    self.ready(Key::Strokes(which, scale.to_bits()), || {
+                        let empty = || Ready { picture: RgbaImage::new(1, 1), from: pt(0.0, 0.0), end: pt(0.0, 0.0) };
+                        Ok(sketch::paint(strokes, scale, None).map_or_else(empty, |s| Ready {
+                            picture: RgbaImage::from_raw(s.width as u32, s.height as u32, s.rgba).unwrap_or_default(),
+                            from: s.from,
+                            end: s.to,
+                        }))
+                    })?
                 }
                 Art::Picture(path) => {
                     let [from, _, end, _] = o.corners(self.project.aspect());
-                    let size = end - from;
-                    let side = |v: f32| v.round().clamp(1.0, 16384.0) as u32;
-                    let picture = self
-                        .picture(&path, (side(size.x * across), side(size.y * down)))
-                        .map_err(|e| format!("Could not read a picture of the layer {}, {}: {e}", o.name, path.display()))?;
-                    lay(to, &picture, from, end, &matrix, opacity);
+                    // While it grows or shrinks, in a few sizes for all: or each frame would need one of its own.
+                    let steps = o.parent.is_some() || !o.keyframes.scale.is_empty();
+                    let side = |v: f32| (if steps { ((v.max(1.0).log2() * 4.0).ceil() / 4.0).exp2() } else { v }).round().clamp(1.0, 16384.0) as u32;
+                    let size = (side((end - from).x * across), side((end - from).y * down));
+                    self.ready(Key::Picture(path.clone(), size), || Ok(Ready { picture: read(&path, size)?, from, end }))
+                        .map_err(|e| format!("Could not read a picture of the layer {}, {}: {e}", o.name, path.display()))?
                 }
-            }
+            };
+            lay(to, &ready, &matrix, opacity, &within);
         }
         Ok(())
     }
 
-    /// Premultiplied, and no larger than it is shown: a picture that is made smaller while it is painted shimmers.
-    fn picture(&self, path: &Path, size: (u32, u32)) -> Result<Arc<RgbaImage>, String> {
-        let key = (path.to_owned(), size);
+    fn ready(&self, key: Key, make: impl FnOnce() -> Result<Ready, String>) -> Result<Arc<Ready>, String> {
         {
             let mut kept = self.kept.lock().unwrap();
             kept.now += 1;
             let now = kept.now;
-            if let Some((used, picture)) = kept.pictures.get_mut(&key) {
+            if let Some((used, ready)) = kept.pictures.get_mut(&key) {
                 *used = now;
-                return Ok(picture.clone());
+                return Ok(ready.clone());
             }
         }
-        let mut picture = media::read_rgba(path)?;
-        let (width, height) = (picture.width().min(size.0), picture.height().min(size.1));
-        if (width, height) != picture.dimensions() {
-            let mut small = image::DynamicImage::new_rgba8(width, height);
-            let how = fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
-            fir::Resizer::new().resize(&image::DynamicImage::ImageRgba8(picture), &mut small, &how).map_err(|e| e.to_string())?;
-            picture = small.into_rgba8();
-        }
-        for pixel in picture.pixels_mut().filter(|p| p.0[3] < 255) {
-            let alpha = u32::from(pixel.0[3]);
-            (0..3).for_each(|i| pixel.0[i] = ((u32::from(pixel.0[i]) * alpha + 127) / 255) as u8);
-        }
-        let picture = Arc::new(picture);
+        let ready = Arc::new(make()?);
+        let size = |r: &Ready| r.picture.as_raw().len();
         let mut kept = self.kept.lock().unwrap();
         let now = kept.now;
-        kept.pictures.insert(key, (now, picture.clone()));
-        let mut bytes: usize = kept.pictures.values().map(|p| p.1.as_raw().len()).sum();
+        kept.pictures.insert(key, (now, ready.clone()));
+        let mut bytes: usize = kept.pictures.values().map(|p| size(&p.1)).sum();
         while bytes > KEPT && kept.pictures.len() > 1 {
             let Some(oldest) = kept.pictures.iter().min_by_key(|p| p.1.0).map(|p| p.0.clone()) else { break };
-            bytes -= kept.pictures.remove(&oldest).map_or(0, |p| p.1.as_raw().len());
+            bytes -= kept.pictures.remove(&oldest).map_or(0, |p| size(&p.1));
         }
-        Ok(picture)
+        Ok(ready)
     }
 }
 
-/// Paints a premultiplied picture over another. Its corners are at `from` and `end`, which `matrix` takes to pixels.
-fn lay(to: &mut RgbaImage, picture: &RgbaImage, from: Pt, end: Pt, matrix: &Matrix, opacity: f32) {
+/// Premultiplied, and no larger than it is shown: a picture that is made smaller while it is painted shimmers.
+fn read(path: &Path, size: (u32, u32)) -> Result<RgbaImage, String> {
+    let mut picture = media::read_rgba(path)?;
+    let (width, height) = (picture.width().min(size.0), picture.height().min(size.1));
+    if (width, height) != picture.dimensions() {
+        let mut small = image::DynamicImage::new_rgba8(width, height);
+        let how = fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
+        fir::Resizer::new().resize(&image::DynamicImage::ImageRgba8(picture), &mut small, &how).map_err(|e| e.to_string())?;
+        picture = small.into_rgba8();
+    }
+    for pixel in picture.pixels_mut().filter(|p| p.0[3] < 255) {
+        let alpha = u32::from(pixel.0[3]);
+        (0..3).for_each(|i| pixel.0[i] = ((u32::from(pixel.0[i]) * alpha + 127) / 255) as u8);
+    }
+    Ok(picture)
+}
+
+type Area = (std::ops::Range<u32>, std::ops::Range<u32>);
+
+/// Paints a premultiplied picture over another, as far as it is `within` these columns and rows. `matrix` takes its
+/// corners to pixels.
+fn lay(to: &mut RgbaImage, ready: &Ready, matrix: &Matrix, opacity: f32, within: &Area) {
+    let Ready { picture, from, end } = ready;
+    let (from, end) = (*from, *end);
     let (x, y) = (matrix.x, matrix.y);
     let area = x.x * y.y - x.y * y.x;
     let size = end - from;
@@ -156,13 +191,13 @@ fn lay(to: &mut RgbaImage, picture: &RgbaImage, from: Pt, end: Pt, matrix: &Matr
         return;
     }
     let corners = [from, pt(end.x, from.y), end, pt(from.x, end.y)].map(|c| matrix.apply(c));
-    let (wide, high) = (to.width(), to.height());
-    let range = |values: [f32; 4], most: u32| {
+    let range = |values: [f32; 4], room: &std::ops::Range<u32>| {
         let low = values.into_iter().fold(f32::MAX, f32::min) - 1.0;
         let high = values.into_iter().fold(f32::MIN, f32::max) + 1.0;
-        (low.clamp(0.0, most as f32) as u32)..(high.clamp(0.0, most as f32).ceil() as u32)
+        let inside = |v: f32| v.clamp(room.start as f32, room.end as f32);
+        (inside(low) as u32)..(inside(high).ceil() as u32)
     };
-    let (columns, rows) = (range(corners.map(|c| c.x), wide), range(corners.map(|c| c.y), high));
+    let (columns, rows) = (range(corners.map(|c| c.x), &within.0), range(corners.map(|c| c.y), &within.1));
     let (across, down) = (x.len(), y.len());
     let (w, h) = (picture.width() as usize, picture.height() as usize);
     let source = picture.as_raw().as_chunks::<4>().0;
@@ -188,8 +223,8 @@ fn lay(to: &mut RgbaImage, picture: &RgbaImage, from: Pt, end: Pt, matrix: &Matr
             let value = |i: usize| (0..4).map(|n| f32::from(near[n][i]) * part[n]).sum::<f32>() * cover;
             let rest = 1.0 - value(3) / 255.0;
             let pixel = to.get_pixel_mut(column, row);
-            for i in 0..4 {
-                pixel.0[i] = (value(i) + f32::from(pixel.0[i]) * rest + 0.5) as u8;
+            for (i, under) in pixel.0.iter_mut().enumerate() {
+                *under = (value(i) + f32::from(*under) * rest + 0.5) as u8;
             }
         }
     }
@@ -202,8 +237,11 @@ mod tests {
 
     fn put(size: (u32, u32), picture: &RgbaImage, matrix: Matrix, opacity: f32) -> RgbaImage {
         let mut to = RgbaImage::from_pixel(size.0, size.1, Rgba([0, 0, 0, 255]));
-        lay(&mut to, picture, pt(0.0, 0.0), pt(1.0, 1.0), &matrix, opacity);
+        lay(&mut to, &ready(picture), &matrix, opacity, &(0..size.0, 0..size.1));
         to
+    }
+    fn ready(picture: &RgbaImage) -> Ready {
+        Ready { picture: picture.clone(), from: pt(0.0, 0.0), end: pt(1.0, 1.0) }
     }
 
     #[test]
@@ -224,12 +262,13 @@ mod tests {
         let half = RgbaImage::from_pixel(2, 2, Rgba([100, 0, 0, 128]));
         let part = Matrix { x: pt(4.0, 0.0), y: pt(0.0, 8.0), at: pt(2.0, 0.0) };
         let mut to = RgbaImage::from_pixel(8, 8, Rgba([0, 200, 0, 255]));
-        lay(&mut to, &half, pt(0.0, 0.0), pt(1.0, 1.0), &part, 0.5);
+        lay(&mut to, &ready(&half), &part, 0.5, &(0..8, 0..8));
         assert_eq!((to.get_pixel(1, 4).0, to.get_pixel(6, 4).0), ([0, 200, 0, 255], [0, 200, 0, 255]));
         assert_eq!(to.get_pixel(3, 4).0, [50, 150, 0, 255]);
         // On nothing, what it is and how much.
         let mut to = RgbaImage::new(8, 8);
-        lay(&mut to, &half, pt(0.0, 0.0), pt(1.0, 1.0), &part, 1.0);
+        lay(&mut to, &ready(&half), &part, 1.0, &(0..8, 2..5));
         assert_eq!((to.get_pixel(3, 4).0, to.get_pixel(7, 4).0), ([100, 0, 0, 128], [0; 4]));
+        assert_eq!((to.get_pixel(3, 1).0, to.get_pixel(3, 2).0, to.get_pixel(3, 5).0), ([0; 4], [100, 0, 0, 128], [0; 4]), "not beside the picture");
     }
 }

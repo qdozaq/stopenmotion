@@ -497,7 +497,6 @@ impl Project {
         }
         self.per_picture = self.per_picture.clamp(1, crate::holds::MAX_PER_PICTURE);
         self.live_at = self.live_at.min(self.frames.len());
-        self.range = self.range.filter(|[a, b]| a <= b && *b < self.frames.len());
         let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { or };
         self.onion.opacity = unit(self.onion.opacity, 0.45);
         self.onion.falloff = unit(self.onion.falloff, 0.5);
@@ -509,6 +508,8 @@ impl Project {
         for o in &mut self.overlays {
             sanitize_overlay(o);
         }
+        let longest = self.angle_ids().map(|angle| self.film_length(angle)).max().unwrap_or(0);
+        self.range = self.range.filter(|[a, b]| a <= b && *b < longest);
         // Far beyond any real one, and well short of overflowing.
         const TOO_BIG: u64 = 1 << 53;
         let ids = || {

@@ -568,13 +568,12 @@ fn sketch_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Ov
     let at = time - layer.start;
     let own = layer.sketched_on(time);
     let shown = old.shown(at).filter(|_| layer.strokes_at(time).is_some());
-    let from = shown.map(|i| layer.start + old.sketches[i].at).filter(|from| layer.sketched_on(*from));
     let before = old.sketches.iter().rfind(|d| d.at < at).map(|d| layer.start + d.at);
     // One line, whatever it says, as it changes with every frame.
     f.add(|ui| ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if icon_button(ui, icon::TRASH, "Delete sketch", false, from.is_some()).clicked() {
-            out.push(Action::DeleteSketch { id, frame: from });
+        if icon_button(ui, icon::TRASH, "Delete sketch", false, shown.is_some()).clicked() {
+            out.push(Action::DeleteSketch { id, frame: Some(time) });
         }
         if icon_button(ui, icon::FILE_DASHED, &engine.hint("Blank sketch: shows nothing until the next one", Command::BlankSketch), false, !own).clicked() {
             out.push(Action::Draw { id, frame: Some(time), strokes: Vec::new(), replace: true });
@@ -605,7 +604,7 @@ fn sketch_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Ov
         ui.checkbox(&mut sketch.hold, "Hold each sketch until the next")
             .on_hover_text("For poses and timing. Off: each sketch shows on its own frame only, like a note.")
     });
-    let length = shown.map(|i| old.end_of(i) - old.sketches[i].at.max(0));
+    let length = shown.map(|_| old.length_at(at));
     let tip = engine.hint("For how many frames this sketch is shown. Those after it move along. You can also drag its right edge in the timeline.", Command::HoldLonger);
     tipped_row(f, "Hold", &tip, |ui, tip| {
         let mut frames = length.unwrap_or(1);

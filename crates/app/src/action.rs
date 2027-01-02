@@ -360,12 +360,12 @@ pub enum Action {
         frame: Option<i64>,
         frames: u32,
     },
-    /// Deletes the sketch on a frame. The one before it is then shown there.
+    /// Deletes the sketch that is shown on a frame. The one before it is then shown there.
     DeleteSketch {
         /// A sketch layer. Null = the selected one.
         #[serde(default)]
         id: Option<u64>,
-        /// Frame of the film, which has a sketch of its own. Null = the playhead.
+        /// Any frame of the film on which it is shown. Null = the playhead.
         #[serde(default)]
         frame: Option<i64>,
     },

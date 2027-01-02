@@ -16,13 +16,14 @@ impl Engine {
     }
 
     /// Whether Delete means the sketch on this frame: always while one draws, and else when the layer is what
-    /// was chosen last and there is one here.
+    /// was chosen last and has any. After the last sketch is deleted there, once more must not take the whole layer.
     pub fn sketch_comes_first(&self) -> bool {
-        self.tool == Tool::Draw || self.picked.is_none() && self.shown_sketch().is_some()
+        let any = |o: &Overlay| o.sketch.as_ref().is_some_and(|s| !s.visible().is_empty());
+        self.tool == Tool::Draw || self.picked.is_none() && self.chosen().is_some_and(any)
     }
 
     /// The sketch of the chosen layer that is seen here, and when it is not about drawing also one that is held until
-    /// here: its first frame, and for how many it is shown.
+    /// here: its first frame in the film, and for how many it is shown.
     pub fn shown_sketch(&self) -> Option<(i64, i64)> {
         let (layer, time) = (self.chosen()?, self.time());
         let sketch = layer.sketch.as_ref()?;
@@ -30,7 +31,7 @@ impl Engine {
         let i = sketch.shown(time - layer.start)?;
         let from = sketch.sketches[i].at.max(0);
         let held = self.tool == Tool::Draw && from != time - layer.start;
-        (!held).then(|| (layer.start + from, sketch.end_of(i) - from))
+        (!held).then(|| ((layer.start + from).max(0), sketch.end_of(i) - from))
     }
 
     /// The sketch whose length the keys for holds change, if it is not about a frame: its first frame and its length.
@@ -98,8 +99,9 @@ impl Engine {
         let layer = self.project.overlay(id).ok_or("There is no such layer")?;
         let sketch = layer.sketch.as_ref().ok_or("It is not a sketch layer")?;
         // Also where the layer has ended, or in its gaps: the last one before.
-        let i = sketch.sketches.partition_point(|d| d.at <= frame - layer.start).checked_sub(1);
-        i.map(|i| layer.start + sketch.sketches[i].at).ok_or_else(|| format!("{} has no sketch on or before frame {}", layer.name, frame + 1))
+        let visible = sketch.visible();
+        let i = sketch.sketches.partition_point(|d| d.at <= frame - layer.start).min(visible.end).checked_sub(1);
+        i.filter(|i| visible.contains(i)).map(|i| layer.start + sketch.sketches[i].at).ok_or_else(|| format!("{} has no sketch on or before frame {}", layer.name, frame + 1))
     }
 
     fn own_sketch(&self, id: u64, frame: i64) -> Outcome {
@@ -198,21 +200,32 @@ impl Engine {
                 if layer.sketch.as_ref().is_some_and(|s| !s.hold) {
                     return Err(format!("The sketches of {} are not held: each is on its own frame only", layer.name));
                 }
-                self.change_sketches(id, frame, &format!("overlay hold {id}"), |sketch, at| _ = sketch.hold_for(at, frames))?;
+                let at = frame - layer.start;
+                self.change_copy(&format!("overlay hold {id}"), |project| {
+                    project.retime_sketches(id, |sketch| _ = sketch.hold_for(at, frames));
+                    Ok(())
+                })?;
             }
             Action::DeleteSketch { id, frame } => {
                 let (frame, id) = (on(frame)?, self.that_layer(id)?);
-                self.own_sketch(id, frame)?;
-                self.change_sketches(id, frame, "delete overlay sketch", |sketch, at| sketch.remove(at))?;
-                self.offer_undo("sketch deleted", format!("Sketch on frame {} deleted", frame + 1));
+                let layer = self.project.overlay(id).ok_or("There is no such layer")?;
+                if layer.strokes_at(frame).is_none() {
+                    return Err(format!("{} has no sketch on frame {}", layer.name, frame + 1));
+                }
+                let first = self.sketch_at(id, frame)?;
+                let from = first - layer.start;
+                self.change_sketches(id, frame, "delete overlay sketch", |sketch, _| sketch.remove(from))?;
+                self.offer_undo("sketch deleted", format!("Sketch on frame {} deleted", first.max(0) + 1));
             }
             Action::ExposeSketches { id, frames } => {
                 let id = self.that_layer(id)?;
                 if !(1..=1000).contains(&frames) {
                     return Err("A sketch is shown for 1 to 1000 frames".into());
                 }
-                let start = self.project.overlay(id).map_or(0, |o| o.start);
-                self.change_sketches(id, start, "expose overlay sketches", |sketch, _| sketch.expose(frames))?;
+                self.change_copy("expose overlay sketches", |project| {
+                    project.retime_sketches(id, |sketch| sketch.expose(frames));
+                    Ok(())
+                })?;
             }
             Action::SetBrush { mut brush } => {
                 brush.sanitize();

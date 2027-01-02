@@ -64,7 +64,9 @@ impl Timeline {
     pub fn show(&mut self, ui: &mut Ui, engine: &Engine, images: &mut Images, out: &mut Actions) {
         let area = ui.max_rect();
         if std::mem::take(&mut self.fit) {
-            let slots = (engine.project.frames.len() + 1).max(1) as f32;
+            let project = &engine.project;
+            let end = project.pos_at(project.film_length(project.view) as i64 - 1).max(project.frames.len() as i64);
+            let slots = (end + 1) as f32;
             let zoom = ((area.width() - head_width(area.width()) - 24.0) / slots).clamp(12.0, 108.0);
             out.push(Action::Ui { ui: UiState { timeline_zoom: zoom, ..engine.ui.clone() } });
         }
@@ -127,8 +129,8 @@ impl Timeline {
             let every = [1, 2, 5, 10, 20, 50, 100, 200, 500].into_iter().find(|n| *n as f32 * cell >= 34.0).unwrap_or(1000);
             if let Some([a, b]) = project.range {
                 let band = Rect::from_min_max(
-                    pos2(x_of(project.pos_of(Slot::Frame(a))), ruler.top()),
-                    pos2(x_of(project.pos_of(Slot::Frame(b)) + 1) - GAP, ruler.bottom()),
+                    pos2(x_of(project.pos_at(a as i64) as usize), ruler.top()),
+                    pos2(x_of(project.pos_at(b as i64) as usize + 1) - GAP, ruler.bottom()),
                 );
                 painter.rect_filled(band, 0.0, Color32::from_rgb(58, 44, 18));
                 for x in [band.left(), band.right()] {
@@ -277,7 +279,7 @@ impl Timeline {
         let project = &engine.project;
         // The edges of the range, where they can be grabbed.
         let edges = project.range.map(|[a, b]| {
-            (x_of(project.pos_of(Slot::Frame(a))), x_of(project.pos_of(Slot::Frame(b)) + 1) - GAP)
+            (x_of(project.pos_at(a as i64) as usize), x_of(project.pos_at(b as i64) as usize + 1) - GAP)
         });
         let edge_at = |p: Pos2| {
             let (a, b) = edges?;
@@ -304,7 +306,7 @@ impl Timeline {
             let frame = match project.slot(pos_at(x)) {
                 Slot::Frame(i) => i,
                 Slot::Live => project.live_at.saturating_sub(1),
-                Slot::Empty(_) => project.frames.len().saturating_sub(1),
+                Slot::Empty(time) => time.min(project.film_length(project.view).saturating_sub(1)),
             };
             match (drag, project.range) {
                 (Drag::Scrub, _) if pos != engine.pos => out.push(Action::Goto { pos }),
@@ -424,7 +426,7 @@ impl Timeline {
                 let pos = match project.slot(pos) {
                     Slot::Frame(i) if pos <= n => {
                         let (a, b) = project.held(i);
-                        let start = project.pos_of(Slot::Frame(a));
+                        let start = project.pos_at(a as i64) as usize;
                         if 2 * (pos - start) > b - a + 1 { start + (b - a + 1) } else { start }
                     }
                     _ => pos.min(n + 1),
@@ -661,7 +663,7 @@ fn transport(ui: &mut Ui, engine: &Engine, word: &mut Option<String>, out: &mut 
         let mut zoom = engine.ui.timeline_zoom;
         ui.spacing_mut().item_spacing.x = 5.0;
         let tip = &engine.hint("Zoom to fit", Command::Fit);
-        if icon_button(ui, icon::ARROWS_OUT_LINE_HORIZONTAL, tip, false, !project.frames.is_empty()).clicked() {
+        if icon_button(ui, icon::ARROWS_OUT_LINE_HORIZONTAL, tip, false, engine.has_film()).clicked() {
             fit = true;
         }
         if !tight {

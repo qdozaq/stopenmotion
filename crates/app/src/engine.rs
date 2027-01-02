@@ -291,6 +291,8 @@ pub struct Engine {
     edited_in: u64,
     /// How many pictures the last edit has deleted.
     deleted: usize,
+    /// The exports that run or wait, by the order in which they were asked for.
+    exports: Turns,
     /// Goes up with every edit, for messages that offer to undo one.
     edits: u64,
     dirty: Option<Instant>,
@@ -371,6 +373,7 @@ impl Engine {
             gesture: (0, false),
             edited_in: 0,
             deleted: 0,
+            exports: Turns::default(),
             edits: 0,
             dirty: None,
             settings_dirty: None,
@@ -923,7 +926,7 @@ impl Engine {
                 self.start_playback(span.0, true, Some(span));
             }
             Action::Watch => {
-                let last = self.project.frames.len().checked_sub(1).ok_or("Capture a frame first")?;
+                let last = self.project.film_length(self.project.view).checked_sub(1).ok_or("Capture a frame first")?;
                 self.go(self.project.live_at);
                 self.start_playback(0, true, Some((0, last)));
                 // A film of half a second is over before one has looked.
@@ -967,9 +970,9 @@ impl Engine {
             }
             Action::SetRange { range } => {
                 if let Some([a, b]) = range
-                    && (a > b || b >= self.project.frames.len())
+                    && (a > b || b >= self.project.film_length(self.project.view))
                 {
-                    return Err("The range must be within the frames".into());
+                    return Err("The range must be within the film".into());
                 }
                 self.edit("range");
                 self.project.range = range;
@@ -2652,7 +2655,9 @@ impl Engine {
         // By all frames, not just the exported ones, so that it looks as it does when played.
         // Nothing is replaced, and another export may be on its way to the same place.
         let empty = |out: &PathBuf| !format.is_video() && std::fs::read_dir(out).is_ok_and(|mut files| files.next().is_none());
-        let taken = |out: &PathBuf| self.jobs.iter().any(|j| j.out.as_ref() == Some(out)) || out.symlink_metadata().is_ok() && !empty(out);
+        // On most computers "Walk" and "walk" are the same file.
+        let plain = |path: &Path| path.to_string_lossy().to_lowercase();
+        let taken = |out: &PathBuf| self.jobs.iter().any(|j| j.out.as_ref().is_some_and(|other| plain(other) == plain(out))) || out.symlink_metadata().is_ok() && !empty(out);
         if taken(&out) {
             let ending = out.extension().filter(|_| format.is_video()).map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
             let name = out.file_name().unwrap_or_default().to_string_lossy();
@@ -2686,7 +2691,10 @@ impl Engine {
         };
         let clips = if sound && format.has_sound() { self.to_play(&self.exported_sound()) } else { Vec::new() };
         let wav = std::env::temp_dir().join(format!("stopenmotion-{}-{}.wav", std::process::id(), self.fresh_id()));
+        // One after the other: each uses all of the processor, and a lot of memory.
+        let turn = Turn::last(&self.exports, self.next_id);
         self.start_job("Exporting", true, move |progress| {
+            turn.wait(progress)?;
             if let Some(parent) = spec.out.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             }
@@ -2867,6 +2875,36 @@ impl Drop for Engine {
         self.leave_word();
         speech::wait_for_the_end();
         self.log.add(Level::Info, "app", "closed", Value::Null);
+    }
+}
+
+type Turns = Arc<std::sync::Mutex<BTreeSet<u64>>>;
+
+/// A place in a queue, which is given up when it is dropped.
+struct Turn {
+    queue: Turns,
+    number: u64,
+}
+
+impl Turn {
+    fn last(queue: &Turns, number: u64) -> Turn {
+        queue.lock().unwrap().insert(number);
+        Turn { queue: queue.clone(), number }
+    }
+    fn wait(&self, progress: &Progress) -> Result<(), String> {
+        while self.queue.lock().unwrap().first() != Some(&self.number) {
+            if progress.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.queue.lock().unwrap().remove(&self.number);
     }
 }
 

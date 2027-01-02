@@ -98,6 +98,11 @@ impl SketchLayer {
         if self.hold { next.min(i64::from(self.frames)).max(at + 1) } else { at + 1 }
     }
 
+    /// For how many frames of the layer the sketch is shown that is seen at this one.
+    pub fn length_at(&self, at: i64) -> i64 {
+        self.shown(at).map_or(0, |i| self.end_of(i) - self.sketches[i].at.max(0))
+    }
+
     /// The sketches before a frame and after it that are to shine through, the farthest first, with how far
     /// each is: negative before. Blank ones show nothing, so they do not count.
     pub fn skins(&self, at: i64) -> Vec<(usize, i32)> {
@@ -181,6 +186,18 @@ impl SketchLayer {
             self.frames = at.max(1) as u32;
         }
         self.sketches.remove(i);
+    }
+
+    /// Forgets what was trimmed off before the start, or after the end: a layer that grows would show it again.
+    fn forget_before(&mut self) {
+        if let Some(i) = self.shown(0).filter(|_| self.hold) {
+            self.sketches.drain(..i);
+            self.sketches[0].at = self.sketches[0].at.max(0);
+        }
+        self.sketches.retain(|d| d.at >= 0);
+    }
+    fn forget_after(&mut self) {
+        self.sketches.retain(|d| d.at < i64::from(self.frames));
     }
 
     pub(crate) fn shift(&mut self, by: i64) {
@@ -528,11 +545,24 @@ impl Project {
         (layer.start..end).contains(&time) || !self.overlays.iter().any(between)
     }
 
+    /// Changes how long the sketches of a layer are shown. Where the layer was split, the parts after it move along.
+    pub fn retime_sketches(&mut self, id: u64, change: impl FnOnce(&mut SketchLayer)) {
+        self.reflowing(|p| {
+            if let Some(sketch) = p.overlays.iter_mut().find(|o| o.id == id).and_then(|o| o.sketch.as_mut()) {
+                change(sketch);
+            }
+        });
+    }
+
     /// Puts a sketch at another frame of the film. It takes as many frames as are free before the next one, and the
     /// last one keeps its length. False if there is none at `from`.
     pub fn move_sketch(&mut self, id: u64, from: i64, to: i64, copy: bool) -> Result<bool, String> {
-        let old = self.overlay(id).ok_or("There is no such layer")?;
-        let Some((start, sketch)) = old.sketch.as_ref().map(|s| (old.start, s)) else { return Ok(false) };
+        let old = self.overlays.iter_mut().find(|o| o.id == id).ok_or("There is no such layer")?;
+        let start = old.start;
+        let Some(sketch) = &mut old.sketch else { return Ok(false) };
+        sketch.forget_before();
+        sketch.forget_after();
+        let from = from.max(start);
         let Some(i) = sketch.own(from - start) else { return Ok(false) };
         let (end, length) = (start + i64::from(sketch.frames), sketch.end_of(i) - sketch.sketches[i].at);
         let was_last = i + 1 == sketch.visible().end && !copy;
@@ -559,6 +589,14 @@ impl Project {
         let layer = self.overlay(id).filter(|o| o.is_sketch()).ok_or("There is no such sketch layer")?;
         let end = layer.end(self.fps).unwrap_or(layer.start);
         let (start, end) = ((time < layer.start).then_some(time), (time >= end).then_some(time + 1));
+        if let Some(sketch) = self.overlays.iter_mut().find(|o| o.id == id).and_then(|o| o.sketch.as_mut()) {
+            if start.is_some() {
+                sketch.forget_before();
+            }
+            if end.is_some() {
+                sketch.forget_after();
+            }
+        }
         let mut layer = self.trimmed(id, start, end).ok_or("There is no such sketch layer")?;
         if !(layer.start..layer.end(self.fps).unwrap_or(layer.start)).contains(&time) {
             return Err(format!("{} cannot reach frame {}: another part of it is there", layer.name, time + 1));
@@ -660,6 +698,35 @@ mod tests {
         // So does one that becomes the last, and a layer begins earlier if it has to.
         assert_eq!(moved(12, 30, true), (10, vec![(0, 1), (2, 2), (5, 3), (20, 2)], 33));
         assert_eq!(moved(12, 8, false), (8, vec![(0, 2), (2, 1), (7, 3)], 18));
+    }
+
+    #[test]
+    fn a_split_layer_is_retimed_as_if_it_were_whole() {
+        let mut p = Project::default();
+        p.overlays.push(layer(1, 0, SketchLayer { frames: 10, ..sketch(&[0, 5]) }));
+        p.overlays.push(layer(2, 10, SketchLayer { frames: 4, ..sketch(&[0]) }));
+        let mut held = |frames: u32| {
+            p.retime_sketches(1, |s| _ = s.hold_for(0, frames));
+            p.overlays.iter().map(|o| (o.row, o.start, o.end(12.0).unwrap(), o.sketch.as_ref().unwrap().visible().len())).collect::<Vec<_>>()
+        };
+        assert_eq!(held(10), [(0, 0, 15, 2), (0, 15, 19, 1)]);
+        assert_eq!(held(5), [(0, 0, 10, 2), (0, 10, 14, 1)]);
+    }
+
+    #[test]
+    fn what_was_trimmed_off_does_not_come_back_when_one_draws_beside_it() {
+        let drawn = |time: i64| {
+            let mut p = Project::default();
+            let mut o = layer(1, 10, sketch(&[0, 2, 4, 6, 8]));
+            o.trim(Some(13), Some(16), 12.0);
+            p.overlays.push(o);
+            p.sketch_on(1, time, |s, at| s.change(at, |strokes| strokes.push(line(&[[0.0, 0.0]])))).unwrap();
+            let o = p.overlay(1).unwrap();
+            let s = o.sketch.as_ref().unwrap();
+            s.sketches[s.visible()].iter().map(|d| (o.start + d.at, d.strokes.len())).collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(16), [(13 - 1, 2), (14, 3), (16, 1)]);
+        assert_eq!(drawn(10), [(10, 1), (13, 2), (14, 3)]);
     }
 
     #[test]

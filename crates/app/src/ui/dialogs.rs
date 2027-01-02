@@ -496,7 +496,7 @@ impl Dialogs {
         let name = |id: u64| project.overlay(id).map_or("Captured frames", |o| &o.name);
         let paths: Vec<PathBuf> = outputs.iter().enumerate().map(|(i, (layer, angle))| {
             let Some(id) = *layer else { return e.out(project, *angle, None) };
-            let same = outputs[..i].iter().filter(|o| o.0.is_some_and(|other| other != id && name(other) == name(id)) && o.1 == *angle).count();
+            let same = outputs[..i].iter().filter(|o| o.0.is_some_and(|other| other != id && name(other).to_lowercase() == name(id).to_lowercase()) && o.1 == *angle).count();
             let label = if same == 0 { name(id).to_owned() } else { format!("{} {}", name(id), same + 1) };
             e.out(project, *angle, Some(&label))
         }).collect();

@@ -196,7 +196,7 @@ impl Project {
 
     /// Makes a change that may alter how long clips last. Clips that followed right after another
     /// still do, and none ends up on top of another.
-    fn reflowing(&mut self, change: impl FnOnce(&mut Project)) {
+    pub(crate) fn reflowing(&mut self, change: impl FnOnce(&mut Project)) {
         let mut before: Vec<(usize, Span, u64)> =
             self.overlays.iter().map(|o| (o.row, self.span(o), o.id)).collect();
         before.sort();

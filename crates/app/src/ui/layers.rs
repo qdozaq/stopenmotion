@@ -67,8 +67,8 @@ enum Drag {
     Keys { moving: Moving, from: i64, by: i64, grip: f32 },
     /// A sketch of a layer, from the frame it is on. `to` is where it would go.
     Sketch { id: u64, from: i64, to: i64, grip: f32 },
-    /// The end of a sketch: for how many frames it is held.
-    Hold { id: u64, from: i64, frames: i64 },
+    /// The end of a sketch: for how many frames it is held. `hidden`: how many of them are before the film.
+    Hold { id: u64, from: i64, frames: i64, hidden: i64 },
     /// Around keyframes, to select them. From here, as it is on the timeline and not on screen.
     Marquee { from: egui::Vec2 },
 }
@@ -641,7 +641,7 @@ impl Layers {
                 out.push(Action::Select { item: Selected::Overlay(id) });
                 self.drag = Some(match () {
                     _ if ui.input(|i| i.modifiers.command) => Drag::Move { id, grip: layout.time(p.x) - layer.start },
-                    _ if end && layer.sketch.as_ref().is_some_and(|s| s.hold) => Drag::Hold { id, from, frames: block.to - from },
+                    _ if end && layer.sketch.as_ref().is_some_and(|s| s.hold) => Drag::Hold { id, from, frames: block.to - from, hidden: layer.sketch.as_ref().map_or(0, |s| s.length_at(from - layer.start)) - (block.to - from) },
                     _ => Drag::Sketch { id, from, to: from, grip: p.x - layout.start_x(from) },
                 });
             } else if let Some((clip, part)) = layout.at(p) {
@@ -684,7 +684,7 @@ impl Layers {
                         out.push(Action::MoveSketch { id: Some(*id), from: *from, to: *to, copy });
                     }
                 }
-                Drag::Hold { id, from, frames } => {
+                Drag::Hold { id, from, frames, hidden } => {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                     // The gap between slots nearest the pointer.
                     let gap = ((p.x - layout.left) / layout.cell).round() as i64;
@@ -692,7 +692,7 @@ impl Layers {
                     let row = project.overlay(*id).map_or(0, |o| o.row);
                     paint_ghost(painter, layout.rect(*from, Some(*from + wanted), row), *from);
                     if dropped && wanted != *frames {
-                        out.push(Action::HoldSketch { id: Some(*id), frame: Some(*from), frames: wanted as u32 });
+                        out.push(Action::HoldSketch { id: Some(*id), frame: Some(*from), frames: (wanted + *hidden) as u32 });
                     }
                 }
                 Drag::Marquee { from } => {
@@ -909,10 +909,11 @@ pub fn sketch_entries(ui: &mut Ui, engine: &Engine, layer: &Overlay, frame: i64,
     let Some(sketch) = &layer.sketch else { return };
     ui.add_enabled_ui(!layer.locked, |ui| {
         let shown = sketch.shown(frame - layer.start).filter(|_| layer.strokes_at(frame).is_some());
-        if let Some(from) = shown.map(|i| layer.start + sketch.sketches[i].at).filter(|from| layer.sketched_on(*from)) {
+        if let Some(i) = shown {
+            let from = (layer.start + sketch.sketches[i].at).max(0);
             let button = Button::new(format!("Delete sketch on frame {}", from + 1)).shortcut_text(engine.key(Command::Delete));
             if ui.add(button).clicked() {
-                out.push(Action::DeleteSketch { id, frame: Some(from) });
+                out.push(Action::DeleteSketch { id, frame: Some(frame) });
             }
         }
         if !layer.sketched_on(frame) {
@@ -1132,7 +1133,7 @@ fn paint_sketches(painter: &Painter, layout: &Layout, rect: Rect, clip: &Overlay
             painter.vline(to, cell.center().y - 4.0..=cell.center().y + 4.0, line);
         }
         // The one at the playhead is the one that Delete and the keys for holds are about.
-        let here = chosen && block.holds(engine.time());
+        let here = chosen && block.holds(engine.time()) && engine.sketch_comes_first();
         let border = match () {
             _ if here => Stroke::new(2.0, ACCENT),
             _ if chosen => Stroke::new(1.0, ACCENT.gamma_multiply(0.6)),

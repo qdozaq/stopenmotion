@@ -52,6 +52,7 @@ impl Engine {
         (self.timer_at, self.flipped) = (None, false);
         let from = match self.slot() {
             Slot::Frame(i) => self.project.held(i).0,
+            Slot::Empty(time) if time < self.to_speak_over() => time,
             _ => 0,
         };
         self.halt();
@@ -60,14 +61,23 @@ impl Engine {
         Ok(())
     }
 
+    /// How many frames run along with the voice: the film, or if there is none, what there is to plan it by.
+    fn to_speak_over(&self) -> usize {
+        match self.project.film_length(self.project.view) {
+            0 => self.project.play_span().map_or(0, |(_, last)| last + 1),
+            length => length,
+        }
+    }
+
     /// Lets the film run once the microphone listens, so that no first word is lost.
     pub(super) fn follow_recording(&mut self) {
+        let length = self.to_speak_over();
         let listening = matches!(self.recording(), Some(Listening::Running { .. }));
         let began = Instant::now() + self.count_in();
         let Some(take) = self.take.as_mut().filter(|t| t.began.is_none() && listening) else { return };
         let from = take.from;
         take.began = Some(began);
-        if let Some(last) = self.project.frames.len().checked_sub(1) {
+        if let Some(last) = length.checked_sub(1) {
             self.start_playback(from.min(last), false, Some((from.min(last), last)));
             let since = self.playback.as_ref().map(|p| p.since);
             if let Some(take) = &mut self.take {
@@ -82,7 +92,7 @@ impl Engine {
         let keep = keep && self.speak_at().is_none();
         let take = self.take.take().ok_or("Nothing is being recorded")?;
         self.halt();
-        self.go(self.project.pos_of(Slot::Frame(take.from.min(self.project.frames.len()))));
+        self.go(self.project.pos_at(take.from as i64).max(0) as usize);
         if !keep {
             return Ok(());
         }

@@ -119,7 +119,7 @@ The export button at the head of a layer, or "Use as" in the Layer panel, makes 
 - **Order:** the top layer in the timeline is in front. The captured frames are behind all layers.
 - **What you see is what is exported,** with position, scale, rotation, opacity, keyframes and parents. Play "Film only" (`A`) to see the film without references.
 - **Length:** the film goes on for as long as an exported layer does, also after the last captured frame. Audio is cut where the picture ends.
-- **Several exports at once:** in the export dialog, tick "Film", "Captured frames only", and any exported layer by itself. Each gets a file of its own, and all start at the same frame, so they line up in an editing program.
+- **Several exports at once:** in the export dialog, tick "Film", "Captured frames only", and any exported layer by itself. Each gets a file of its own, one after the other, and all start at the same frame, so they line up in an editing program.
 - **Transparency:** a layer by itself has a transparent background in PNG, TIFF, WebP, and MOV with ProRes 4444. In other formats it is black or white.
 
 New images are kept at up to 3840 pixels, and video and image sequences at up to 1920. Layers added with version 0.1.1 or older have at most 1280; add them again to export them sharper.
@@ -131,7 +131,7 @@ A sketch layer is for marking up frames, and for planning a move before you film
 - **Draw on any frame,** also on those you have not captured yet; the last captured frame is then behind it, darker. Each frame you draw on becomes a sketch of its own in the timeline, back to back with the others.
 - **Tools** are in the Layer panel: pencil, line, arrow, rectangle, ellipse and eraser, with color and size. Shift keeps lines at steps of 15°, and boxes square. `J` is the eraser, `⇧[` and `⇧]` change the size, Delete removes the sketch on this frame, Esc puts the tool away.
 - **Holds:** a new sketch is one frame long. Draw on a later one, and it is held until there. Drag its right edge, or use "Hold" or `+` and `-`, to hold it longer or shorter; those after it move along. A blank sketch is a gap. Without "Hold each sketch until the next" each shows on its own frame only, like a note.
-- **Timing:** drag a sketch to another frame, or `⌥`-drag to copy it. `⌘`-drag moves the whole layer. "Expose on" puts all of them on 1s, 2s, 3s or 4s. `⌥←` and `⌥→` go from one to the next.
+- **Timing:** drag a sketch to another frame, or `⌥`-drag to copy it. `⌘`-drag moves the whole layer. Delete removes the sketch you clicked, never the layer; that is in its menu and in the Layer panel. "Expose on" puts all of them on 1s, 2s, 3s or 4s. `⌥←` and `⌥→` go from one to the next.
 - **Onion skin:** the sketches before and after this frame shine through while you draw, orange and blue, up to ten each way.
 - It is a layer as any other: it can be moved, scaled, animated with keyframes, parented, hidden, locked, split and put behind others.
 
