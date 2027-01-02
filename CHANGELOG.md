@@ -2,7 +2,7 @@
 
 What changed, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why. What is new since the last release goes under a heading `Next`.
 
-## Next
+## 0.1.1, 1 January 2027
 
 - **Windows:** projects can be renamed.
 
