@@ -158,7 +158,12 @@ jobs:
           python3 scripts/package/try.py ${{ steps.version.outputs.version }} dist/stopenmotion.app/Contents/MacOS/stopenmotion
           tar -czf $name.app.tar.gz -C dist stopenmotion.app
           ln -s /Applications dist/Applications
-          hdiutil create -volname stopenmotion -srcfolder dist -format UDZO -quiet $name.dmg
+          # The system is now and then still busy with the disk it makes for this.
+          for try in 1 2 3 4 5; do
+            hdiutil create -volname stopenmotion -srcfolder dist -format UDZO -ov $name.dmg && break
+            [ $try -lt 5 ] && sleep 15
+          done
+          hdiutil verify -quiet $name.dmg
 
       - name: Build and pack (Linux)
         if: runner.os == 'Linux'
