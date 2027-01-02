@@ -251,8 +251,8 @@ pub fn import_sequence(
         if progress.is_cancelled() {
             return Err("cancelled".into());
         }
-        // An overlay is only ever looked at, so it need not be large. PNG keeps transparency.
-        let small = shrink(read_upright(path)?.0, 1280);
+        // It may be in the film, so it has to be sharp. Many of them take a lot of room, though. PNG keeps transparency.
+        let small = shrink(read_upright(path)?.0, if found.len() == 1 { 3840 } else { 1920 });
         if i == 0 {
             size = (small.width(), small.height());
         }

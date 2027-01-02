@@ -344,3 +344,74 @@ fn gains_brighten_and_darken_each_frame() {
 fn a_sound_may_begin_after_silence() {
     common::sound_after_silence(tempdir().unwrap().path());
 }
+
+#[test]
+fn what_is_laid_over_is_in_every_format_and_the_rest_transparent_where_that_can_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("blue.png");
+    image::RgbImage::from_pixel(64, 48, image::Rgb([0, 0, 200])).save(&source).unwrap();
+    // Two frames with a picture and two without. Over the second and the last one a half-transparent red at the left.
+    let over = || stopenmotion_media::Over {
+        looks: vec![0, 1, 0, 1],
+        paint: Box::new(|_, window, picture| {
+            assert_eq!((window.whole, window.at), ((64, 48), (0, 0)));
+            for (x, _, pixel) in picture.enumerate_pixels_mut().filter(|p| p.0 < 32) {
+                let _ = x;
+                let [_, _, b, a] = pixel.0;
+                pixel.0 = [127, 0, b / 2, 127 + a / 2];
+            }
+            Ok(())
+        }),
+    };
+    let codec = |codec| stopenmotion_media::encoding::Encoding { codec: Some(codec), ..Default::default() };
+    use stopenmotion_media::encoding::Codec;
+    for (format, encoding, clear) in [
+        (Format::Png, Default::default(), true),
+        (Format::Tiff, Default::default(), true),
+        (Format::Webp, stopenmotion_media::encoding::Encoding { lossless: true, ..Default::default() }, true),
+        (Format::Bmp, Default::default(), false),
+        (Format::Jpg, Default::default(), false),
+        (Format::Mov, codec(Codec::Prores4444), true),
+        (Format::Mov, codec(Codec::ProresHq), false),
+        (Format::Mp4, Default::default(), false),
+    ] {
+        for ground in [None, Some([0, 255, 0])] {
+            let mut out = dir.path().join(format!("{format:?} {:?} {}", encoding.codec, ground.is_some()));
+            if format.is_video() {
+                out.as_mut_os_string().push(format!(".{}", format.extension()));
+            }
+            let nothing = std::path::PathBuf::new();
+            let spec = ExportSpec { over: Some(over()), ground, encoding: encoding.clone(), ..spec(vec![source.clone(), source.clone(), nothing.clone(), nothing], format, out.clone()) };
+            assert_eq!(spec.has_alpha(), clear && ground.is_none(), "{format:?}");
+            export(&spec, &Progress::default()).unwrap();
+            let frame = |n: u32| {
+                if !format.is_video() {
+                    return image::open(out.join(format!("film_{n:04}.{}", format.extension()))).unwrap().into_rgba8();
+                }
+                let png = dir.path().join("frame.png");
+                let args = ["-v", "error", "-y", "-i", out.to_str().unwrap(), "-vf", &format!("select=eq(n\\,{})", n - 1), "-frames:v", "1", "-update", "1", png.to_str().unwrap()];
+                assert!(std::process::Command::new("ffmpeg").args(args).status().unwrap().success());
+                image::open(png).unwrap().into_rgba8()
+            };
+            let near = |n: u32, x: u32, wanted: [u8; 4]| {
+                let found = frame(n).get_pixel(x, 20).0;
+                assert!(found.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) < 14), "{format:?} {:?} {ground:?} frame {n}: {found:?}, not {wanted:?}", encoding.codec);
+            };
+            near(1, 12, [0, 0, 200, 255]);
+            near(2, 12, [127, 0, 100, 254]);
+            near(2, 52, [0, 0, 200, 255]);
+            match ground {
+                None if clear => {
+                    assert_eq!(frame(3).get_pixel(12, 20).0[3], 0);
+                    assert!(frame(4).get_pixel(52, 20).0[3] < 3);
+                    near(4, 12, [255, 0, 0, 127]);
+                }
+                None => {
+                    near(3, 12, [0, 0, 0, 255]);
+                    near(4, 12, [127, 0, 0, 255]);
+                }
+                Some(_) => near(4, 52, [0, 255, 0, 255]),
+            }
+        }
+    }
+}

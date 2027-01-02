@@ -112,7 +112,7 @@ impl serde_json::ser::Formatter for Lines {
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let version = if project.overlays.iter().any(|o| o.is_sketch()) {
+    let version = if project.overlays.iter().any(|o| o.is_sketch() || o.export.is_some()) {
         6
     } else if project.overlays.iter().any(|o| o.is_animated() || o.path.as_ref().is_some_and(|p| p.easing == crate::Easing::Hold)) {
         5

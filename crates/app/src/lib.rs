@@ -5,6 +5,7 @@
 
 pub mod action;
 pub mod agent;
+mod compose;
 pub mod control;
 pub mod engine;
 pub mod files;

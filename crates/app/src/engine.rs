@@ -11,6 +11,7 @@ mod watching;
 
 use filming::{Eye, Picture, Place, Saved, Shot, start_saver};
 use watching::{Kept, Looked, Watching};
+use crate::compose::Composer;
 use crate::action::{Action, DEFAULT_LAYOUT, Selected, Simulated, Tool, UiState};
 use crate::files;
 use crate::films::{self, Film};
@@ -48,7 +49,7 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often to look for cameras that were plugged in or came back.
 const LOOK_AGAIN: Duration = Duration::from_secs(3);
 /// Overlay clips are only looked at, so this is plenty and keeps them quick to load.
-const OVERLAY_SIDE: u32 = 1280;
+const OVERLAY_SIDE: u32 = 1920;
 
 pub struct Options {
     pub places: Places,
@@ -482,13 +483,13 @@ impl Engine {
     }
     /// For how many seconds a sound goes on after the last picture, where the film cuts it off.
     pub fn sound_cut_off(&self) -> f64 {
-        let end = self.project.frames.len() as f64 / self.project.fps;
-        self.heard().iter().filter(|h| h.start < end && h.end < 1e8).map(|h| h.end - end).fold(0.0, f64::max)
+        let end = self.project.film_length(self.project.view) as f64 / self.project.fps;
+        self.exported_sound().iter().filter(|h| h.start < end && h.end < 1e8).map(|h| h.end - end).fold(0.0, f64::max)
     }
     /// Whether a sound begins only after the last picture.
     pub fn sound_unheard(&self) -> bool {
-        let end = self.project.frames.len() as f64 / self.project.fps;
-        self.heard().iter().any(|h| h.start >= end)
+        let end = self.project.film_length(self.project.view) as f64 / self.project.fps;
+        self.exported_sound().iter().any(|h| h.start >= end)
     }
     /// The picture that is being replaced, from the angle that is shown.
     pub fn old_picture(&self) -> Option<PathBuf> {
@@ -496,9 +497,9 @@ impl Engine {
         let old = self.project.frames.iter().find(|f| f.id == id)?.picture(self.project.view)?;
         Some(store::frames_dir(&self.dir).join(old))
     }
-    /// Whether anything would be heard when all of it plays.
+    /// Whether there is anything to be heard in the film.
     pub fn has_sound(&self) -> bool {
-        !self.heard().is_empty()
+        !self.exported_sound().is_empty()
     }
     /// The key of a command as it is shown; empty if it has none.
     pub fn key(&self, command: Command) -> String {
@@ -602,7 +603,7 @@ impl Engine {
         let layers = p.front_first().into_iter().map(|o| {
             json!({
                 "id": o.id, "name": o.name, "kind": o.kind, "row": o.row, "start": o.start, "end": o.end(p.fps),
-                "visible": o.visible, "locked": o.locked, "parent": o.parent,
+                "visible": o.visible, "exported": o.in_film(), "locked": o.locked, "parent": o.parent,
                 "sketches_on": o.sketch.as_ref().map(|s| s.sketches.iter().map(|d| o.start + d.at).collect::<Vec<_>>()),
                 "keyframes": o.keyframes.animated().map(|p| (p.name().to_lowercase(), json!(o.keyframes[p].len()))).collect::<serde_json::Map<_, _>>(),
             })
@@ -612,7 +613,7 @@ impl Engine {
         json!({
             "project": {
                 "name": p.name, "folder": self.dir, "fps": p.fps, "frames": p.frames.len(), "exposures": p.picture_count(),
-                "seconds": (p.frames.len() as f64 / p.fps * 1000.0).round() / 1000.0, "frame_size": [width, height],
+                "seconds": (p.film_length(p.view) as f64 / p.fps * 1000.0).round() / 1000.0, "frame_size": [width, height],
                 "shoot_on": p.per_picture, "aspect_ratio": p.shape, "in_out": p.range, "onion_skinning": p.onion.enabled,
                 "deflicker": p.even_brightness,
             },
@@ -1267,14 +1268,18 @@ impl Engine {
                     self.project.move_row(row, to);
                 }
             }
-            Action::SetLayer { row, visible, locked } => {
+            Action::SetLayer { row, visible, locked, export } => {
                 if row >= self.project.rows() {
                     return Err("There is no such layer".into());
+                }
+                if export == Some(true) && self.project.overlays.iter().any(|o| o.row == row && o.is_path()) {
+                    return Err("A motion path is a guide. It cannot be in the film".into());
                 }
                 self.edit(&format!("overlay layer {row}"));
                 for o in self.project.overlays.iter_mut().filter(|o| o.row == row) {
                     o.visible = visible.unwrap_or(o.visible);
                     o.locked = locked.unwrap_or(o.locked);
+                    o.set_in_film(export.unwrap_or(o.in_film()));
                 }
             }
             Action::MoveOverlay { id, start, row } => {
@@ -1319,7 +1324,7 @@ impl Engine {
             Action::Select { item } => {
                 // Go to the angle it belongs to.
                 let angle = match item {
-                    Selected::Overlay(id) => self.project.overlay(id).filter(|o| !o.in_film()).map(|o| o.angle),
+                    Selected::Overlay(id) => self.project.overlay(id).filter(|o| !o.is_sound()).map(|o| o.angle),
                     Selected::None => None,
                 };
                 if let Some(angle) = angle {
@@ -1352,6 +1357,7 @@ impl Engine {
             | Action::Erase { .. }
             | Action::MoveSketch { .. }
             | Action::DeleteSketch { .. }
+            | Action::HoldSketch { .. }
             | Action::ExposeSketches { .. }
             | Action::SetBrush { .. } => return self.draw(action),
             Action::SetTool { tool } => {
@@ -1507,13 +1513,13 @@ impl Engine {
                 }
                 self.settings_dirty = Some(Instant::now());
             }
-            Action::Export { format, out, encoding, range, size, angle, sound, shape, times } => {
+            Action::Export { format, out, encoding, range, size, angle, sound, shape, layer, background, times } => {
                 let mut encoding = encoding.unwrap_or_else(|| self.settings.encoding(format));
                 encoding.sanitize();
                 let own = self.project.shape;
                 self.project.shape = shape.or(own);
                 self.project.sanitize();
-                let result = self.export(format, out, encoding, range, size, angle, sound, times);
+                let result = self.export(format, out, encoding, range, size, angle, sound, (layer, background), times);
                 self.project.shape = own;
                 return result;
             }
@@ -1608,7 +1614,7 @@ impl Engine {
     /// and not something selected in the picture earlier.
     fn go(&mut self, pos: usize) {
         self.halt();
-        let pos = pos.min(self.project.last_pos());
+        let pos = pos.min(self.last_pos());
         if pos != self.pos {
             self.stepped = Some(self.project.time_of(self.project.slot(pos)));
         }
@@ -1673,7 +1679,7 @@ impl Engine {
     /// Keeps the playhead and selection on things that exist.
     fn tidy(&mut self) {
         let n = self.project.frames.len();
-        self.pos = self.pos.min(self.project.last_pos());
+        self.pos = self.pos.min(self.last_pos());
         self.picked = self.picked.filter(|(_, b)| *b < n);
         let exists = match self.selected {
             Selected::None => true,
@@ -2018,10 +2024,18 @@ impl Engine {
         }
     }
 
-    /// The sound clips that can be heard, with times in seconds.
+    /// The sound clips that can be heard now, with times in seconds: in playback of the film only those that are in it.
     fn heard(&self) -> Vec<Heard> {
+        self.clips_of(|o| self.project.play_all || self.take.is_some() || o.in_film())
+    }
+
+    fn exported_sound(&self) -> Vec<Heard> {
+        self.clips_of(Overlay::in_film)
+    }
+
+    fn clips_of(&self, wanted: impl Fn(&Overlay) -> bool) -> Vec<Heard> {
         let fps = self.project.fps;
-        let clips = self.project.overlays.iter().filter(|o| o.is_sound() && o.visible && o.volume > 0.0);
+        let clips = self.project.overlays.iter().filter(|o| o.is_sound() && o.visible && o.volume > 0.0 && wanted(o));
         clips
             .filter(|o| self.sound(o).is_some())
             .map(|o| {
@@ -2560,16 +2574,55 @@ impl Engine {
         Ok(())
     }
 
+    /// The last position in the timeline. To sketch ahead there is room after everything else.
+    pub fn last_pos(&self) -> usize {
+        let ahead = self.tool == Tool::Draw || self.project.overlays.iter().any(|o| o.is_sketch());
+        self.project.last_pos() + if ahead { (self.project.fps * 2.0).ceil() as usize } else { 0 }
+    }
+
+    /// Whether there is anything to export.
+    pub fn has_film(&self) -> bool {
+        self.project.angle_ids().any(|angle| self.project.film_length(angle) > 0)
+    }
+
+    /// How many frames an export has: of the film, of the captured frames alone (0), or of a layer. That has at least
+    /// the length of the film, so that both start and end together in an editor.
+    pub fn export_length(&self, layer: Option<u64>, angle: u64) -> usize {
+        let p = &self.project;
+        match layer {
+            Some(0) => p.frames.len(),
+            Some(id) => p.film_length(angle).max(p.overlay(id).map_or(0, |layer| p.end_of(|o| o.row == layer.row))),
+            None => p.film_length(angle),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn export(
         &mut self, format: media::Format, out: PathBuf, encoding: media::encoding::Encoding, range: Option<[usize; 2]>,
-        size: Option<[u32; 2]>, angle: Option<u64>, sound: bool, times: usize,
+        size: Option<[u32; 2]>, angle: Option<u64>, sound: bool, (layer, background): (Option<u64>, Option<[u8; 3]>), times: usize,
     ) -> Outcome {
+        let angle = angle.unwrap_or(self.project.view);
+        let row = match layer.filter(|id| *id != 0) {
+            None => None,
+            Some(id) => {
+                let layer = self.project.overlay(id).ok_or("There is no such layer")?;
+                if layer.is_sound() || layer.is_path() {
+                    return Err(format!("{} cannot be exported by itself: it is no picture", layer.name));
+                }
+                if layer.angle != angle {
+                    return Err(format!("{} belongs to another angle", layer.name));
+                }
+                Some(layer.row)
+            }
+        };
+        let length = self.export_length(layer, angle);
         let (a, b) = match range {
             Some([a, b]) => (a, b),
-            None => (0, self.project.frames.len().checked_sub(1).ok_or("There are no frames to export")?),
+            None => (0, length.checked_sub(1).ok_or("There are no frames to export")?),
         };
-        self.check_frames(a, b)?;
+        if a > b || b >= length {
+            return Err("There are no such frames".into());
+        }
         let mut out = files::expand(&out);
         if out.as_os_str().is_empty() || !out.is_absolute() {
             return Err("Choose where to put the export".into());
@@ -2584,10 +2637,11 @@ impl Engine {
                 return Err(format!("{} is a folder", out.display()));
             }
         }
-        let angle = angle.unwrap_or(self.project.view);
         let film = self.project.film(angle);
-        let files: Vec<String> = film.into_iter().flatten().map(str::to_owned).collect();
-        if files.is_empty() {
+        let files: Vec<String> = film.into_iter().flatten().filter(|_| row.is_none()).map(str::to_owned).collect();
+        let composer = Composer::new(&self.project, &self.dir, angle, row);
+        let composer = (layer != Some(0) && !composer.is_empty()).then_some(composer);
+        if files.is_empty() && composer.is_none() {
             return Err(format!("{} has no frames to export", self.project.angle_name(angle)));
         }
         let film_size = self.project.film_size(angle);
@@ -2611,7 +2665,9 @@ impl Engine {
         let dir = store::frames_dir(&self.dir);
         let even = self.project.even_brightness.then(|| (dir.clone(), files.clone(), self.evening.levels.clone()));
         let mut spec = ExportSpec {
-            frames: files[a..=b].iter().map(|f| dir.join(f)).collect(),
+            frames: (a..=b).map(|i| files.get(i).map_or(PathBuf::new(), |f| dir.join(f))).collect(),
+            over: None,
+            ground: background,
             gains: Vec::new(),
             fps: self.project.fps,
             width,
@@ -2628,7 +2684,7 @@ impl Engine {
             parts: (a..=b).map(|i| self.project.part_at(i)).collect(),
             sound: None,
         };
-        let clips = if sound && format.has_sound() { self.to_play(&self.heard()) } else { Vec::new() };
+        let clips = if sound && format.has_sound() { self.to_play(&self.exported_sound()) } else { Vec::new() };
         let wav = std::env::temp_dir().join(format!("stopenmotion-{}-{}.wav", std::process::id(), self.fresh_id()));
         self.start_job("Exporting", true, move |progress| {
             if let Some(parent) = spec.out.parent() {
@@ -2643,9 +2699,15 @@ impl Engine {
                     found.lock().unwrap().push((file, level));
                 });
                 levels.extend(found.into_inner().unwrap());
-                spec.gains = files::gains(files.iter(), &levels)[a..=b].to_vec();
+                let gains = files::gains(files.iter(), &levels);
+                spec.gains = (a..=b).map(|i| gains.get(i).copied().unwrap_or(1.0)).collect();
             }
             let once = spec.frames.len();
+            if let Some(composer) = composer {
+                let looks: Vec<u64> = (a..=b).map(|time| composer.look(time)).collect();
+                let paint = move |i: usize, window, picture: &mut image::RgbaImage| composer.paint(a + i % once, window, picture);
+                spec.over = Some(media::Over { looks: looks.repeat(times), paint: Box::new(paint) });
+            }
             if !clips.is_empty() {
                 let samples = sound::mixed(&clips, a as f64 / spec.fps, once as f64 / spec.fps);
                 sound::write_wav(&wav, stopenmotion_sound::RATE, &samples.repeat(times))

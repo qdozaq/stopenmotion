@@ -73,7 +73,7 @@ pub const MAX_FRAMES: u32 = 100_000;
 
 impl Default for SketchLayer {
     fn default() -> Self {
-        SketchLayer { frames: 24, hold: true, onion: [1, 1], sketches: Vec::new() }
+        SketchLayer { frames: 1, hold: true, onion: [1, 1], sketches: Vec::new() }
     }
 }
 
@@ -148,12 +148,12 @@ impl SketchLayer {
         from.saturating_sub(held.into()).min(to)..to
     }
 
-    /// Puts the sketches on ones, twos, threes..., from where the first one is. The layer gets longer if
-    /// they need it. What was trimmed off stays so.
+    /// Puts the sketches on ones, twos, threes..., from where the first one is. The layer ends with the last.
+    /// What was trimmed off stays so.
     pub fn expose(&mut self, every: u32) {
         let (every, visible, before) = (i64::from(every.max(1)), self.visible(), i64::from(self.frames));
         let Some(first) = self.sketches[visible.clone()].first().map(|d| d.at.max(0)) else { return };
-        let end = (first + visible.len() as i64 * every).clamp(before, MAX_FRAMES.into());
+        let end = (first + visible.len() as i64 * every).clamp(1, MAX_FRAMES.into());
         for (i, sketch) in self.sketches[visible.clone()].iter_mut().enumerate() {
             sketch.at = first + i as i64 * every;
         }
@@ -161,6 +161,26 @@ impl SketchLayer {
         let past = (first + visible.len() as i64 * every).max(end) - before;
         self.sketches[visible.end..].iter_mut().for_each(|d| d.at += past);
         self.frames = end as u32;
+    }
+
+    /// Holds the sketch that is seen at a frame for so many frames in all. Those after it keep their lengths and
+    /// move along.
+    pub fn hold_for(&mut self, at: i64, frames: u32) -> bool {
+        let Some(i) = self.shown(at).filter(|_| self.hold) else { return false };
+        let from = self.sketches[i].at.max(0);
+        let by = i64::from(frames.max(1)) - (self.end_of(i) - from);
+        self.sketches[i + 1..].iter_mut().for_each(|d| d.at += by);
+        self.frames = (i64::from(self.frames) + by).clamp(1, MAX_FRAMES.into()) as u32;
+        true
+    }
+
+    /// Takes a sketch away. The one before it is held for longer, and after the last one the layer is over.
+    pub fn remove(&mut self, at: i64) {
+        let Some(i) = self.own(at) else { return };
+        if self.hold && i > 0 && i + 1 == self.visible().end {
+            self.frames = at.max(1) as u32;
+        }
+        self.sketches.remove(i);
     }
 
     pub(crate) fn shift(&mut self, by: i64) {
@@ -508,6 +528,31 @@ impl Project {
         (layer.start..end).contains(&time) || !self.overlays.iter().any(between)
     }
 
+    /// Puts a sketch at another frame of the film. It takes as many frames as are free before the next one, and the
+    /// last one keeps its length. False if there is none at `from`.
+    pub fn move_sketch(&mut self, id: u64, from: i64, to: i64, copy: bool) -> Result<bool, String> {
+        let old = self.overlay(id).ok_or("There is no such layer")?;
+        let Some((start, sketch)) = old.sketch.as_ref().map(|s| (old.start, s)) else { return Ok(false) };
+        let Some(i) = sketch.own(from - start) else { return Ok(false) };
+        let (end, length) = (start + i64::from(sketch.frames), sketch.end_of(i) - sketch.sketches[i].at);
+        let was_last = i + 1 == sketch.visible().end && !copy;
+        self.sketch_on(id, to, |sketch, at| {
+            // The layer may have had to begin earlier, which its sketches are counted from.
+            let by = at - to;
+            sketch.place(from + by, at, copy);
+            let is_last = sketch.sketches.iter().filter(|d| d.at < end + by).all(|d| d.at <= at);
+            if !sketch.hold {
+                return;
+            }
+            if is_last && (was_last || to >= end) {
+                sketch.frames = (at + length).clamp(1, MAX_FRAMES.into()) as u32;
+            } else if was_last {
+                sketch.frames = (from + by).clamp(1, MAX_FRAMES.into()) as u32;
+            }
+        })?;
+        Ok(true)
+    }
+
     /// Changes what is on a sketch layer at a frame of the film. Outside the layer, that grows up to there.
     /// Fails if another part of it is in the way.
     pub fn sketch_on(&mut self, id: u64, time: i64, change: impl FnOnce(&mut SketchLayer, i64)) -> Result<(), String> {
@@ -586,6 +631,38 @@ mod tests {
     }
 
     #[test]
+    fn a_sketch_is_held_longer_and_the_others_move_along() {
+        let mut s = SketchLayer { frames: 9, ..sketch(&[0, 3, 6]) };
+        assert!(s.hold_for(4, 5));
+        assert_eq!((frames(&s), s.frames), (vec![(0, 1), (3, 2), (8, 3)], 11));
+        assert!(s.hold_for(10, 1) && s.hold_for(0, 1));
+        assert_eq!((frames(&s), s.frames), (vec![(0, 1), (1, 2), (6, 3)], 7));
+        // The one before takes the room of one that goes, and with the last one the layer gets shorter.
+        s.remove(1);
+        assert_eq!((frames(&s), s.end_of(0), s.frames), (vec![(0, 1), (6, 3)], 6, 7));
+        s.remove(6);
+        assert_eq!((frames(&s), s.frames), (vec![(0, 1)], 6));
+    }
+
+    #[test]
+    fn one_that_is_moved_takes_what_is_free() {
+        let moved = |from: i64, to: i64, copy: bool| {
+            let mut p = Project::default();
+            p.overlays.push(layer(1, 10, SketchLayer { frames: 8, ..sketch(&[0, 2, 5]) }));
+            assert!(p.move_sketch(1, from, to, copy).unwrap());
+            let o = p.overlay(1).unwrap();
+            (o.start, frames(o.sketch.as_ref().unwrap()), o.end(12.0).unwrap())
+        };
+        assert_eq!(moved(12, 13, false), (10, vec![(0, 1), (3, 2), (5, 3)], 18));
+        // The last one keeps its length, wherever it goes.
+        assert_eq!(moved(15, 20, false), (10, vec![(0, 1), (2, 2), (10, 3)], 23));
+        assert_eq!(moved(15, 11, false), (10, vec![(0, 1), (1, 3), (2, 2)], 15));
+        // So does one that becomes the last, and a layer begins earlier if it has to.
+        assert_eq!(moved(12, 30, true), (10, vec![(0, 1), (2, 2), (5, 3), (20, 2)], 33));
+        assert_eq!(moved(12, 8, false), (8, vec![(0, 2), (2, 1), (7, 3)], 18));
+    }
+
+    #[test]
     fn what_was_trimmed_off_stays_off_when_the_rest_is_retimed() {
         let mut o = layer(1, 0, sketch(&[0, 4, 8, 12, 20]));
         o.trim(Some(6), Some(16), 12.0);
@@ -593,7 +670,7 @@ mod tests {
         assert_eq!(frames(s), [(-6, 1), (-2, 2), (2, 3), (6, 4), (14, 5)]);
         assert_eq!(s.visible(), 1..4, "the second is held into it");
         s.expose(2);
-        assert_eq!((frames(s), s.frames), (vec![(-6, 1), (0, 2), (2, 3), (4, 4), (14, 5)], 10));
+        assert_eq!((frames(s), s.frames), (vec![(-6, 1), (0, 2), (2, 3), (4, 4), (10, 5)], 6));
         s.expose(5);
         assert_eq!((frames(s), s.frames), (vec![(-6, 1), (0, 2), (5, 3), (10, 4), (19, 5)], 15));
         s.hold = false;

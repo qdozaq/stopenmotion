@@ -103,7 +103,7 @@ impl Timeline {
 
     fn strip(&mut self, ui: &mut Ui, rows: f32, engine: &Engine, images: &mut Images, out: &mut Actions) {
         let project = &engine.project;
-        let slots = project.last_pos() + 1;
+        let slots = engine.last_pos() + 1;
         let cell = engine.ui.timeline_zoom;
         const PAD: f32 = 12.0;
         let mut width = slots as f32 * cell + 2.0 * PAD;
@@ -598,7 +598,6 @@ fn paint_live(ui: &Ui, rect: Rect, radius: CornerRadius, engine: &Engine) {
 fn transport(ui: &mut Ui, engine: &Engine, word: &mut Option<String>, out: &mut Actions) -> bool {
     let mut fit = false;
     let project = &engine.project;
-    let n = project.frames.len();
     let area = ui.max_rect();
     // Three groups: speed at the left, the playback buttons in the very middle, zoom at the right. Where
     // it is narrow the playback buttons have a row of their own.
@@ -651,7 +650,7 @@ fn transport(ui: &mut Ui, engine: &Engine, word: &mut Option<String>, out: &mut 
         if ui.add_enabled(project.play_span().is_some(), play).on_hover_text(name).accessible_name(name).clicked() {
             out.push(Action::TogglePlay);
         }
-        if icon_button(ui, icon::CARET_RIGHT, &engine.hint("Next frame", Command::StepForward), false, engine.pos < project.last_pos()).clicked() {
+        if icon_button(ui, icon::CARET_RIGHT, &engine.hint("Next frame", Command::StepForward), false, engine.pos < engine.last_pos()).clicked() {
             out.push(Action::Step { by: 1 });
         }
         ui.add_space(4.0);
@@ -681,7 +680,7 @@ fn transport(ui: &mut Ui, engine: &Engine, word: &mut Option<String>, out: &mut 
             ui.separator();
         }
         // Of the film, whatever goes on after it.
-        let total = n;
+        let total = project.film_length(project.view);
         let seconds = |frames: usize| {
             let s = frames as f64 / project.fps;
             format!("{}:{:05.2}", (s / 60.0) as u64, s % 60.0)

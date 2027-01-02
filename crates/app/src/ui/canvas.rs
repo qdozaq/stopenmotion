@@ -188,7 +188,7 @@ impl Canvas {
         if !engine.playing() && !engine.flipped() {
             paint_skins(&picture, view.rect, engine, images);
         }
-        if engine.project.show_overlays && !engine.pictures_only() {
+        {
             let time = engine.project.time_of(engine.slot());
             for layer in engine.project.front_first().into_iter().rev().filter(|o| laid_over(engine, o)) {
                 match &layer.path {
@@ -256,7 +256,12 @@ impl Canvas {
                 self.held = None;
                 // What is planned there is about the set as it was last. Darker, as it is not this frame.
                 let planned = |o: &Overlay| laid_over(engine, o) && o.strokes_at(time as i64).is_some();
-                if engine.tool == Tool::Draw && !engine.playing() || project.show_overlays && project.overlays.iter().any(planned) {
+                let drawing = engine.tool == Tool::Draw && !engine.playing();
+                if !drawing && time < project.film_length(project.view) {
+                    // The film goes on with what is exported, and there is nothing behind it.
+                    return true;
+                }
+                if drawing || project.overlays.iter().any(planned) {
                     let last = project.frames.len().checked_sub(1).and_then(|i| Some((engine.frame_path(i)?, engine.frame_gain(i))));
                     let texture = match last {
                         Some((path, gain)) => images.get(&path, Size::View, gain).or_else(|| images.any(&path, gain)),
@@ -268,7 +273,7 @@ impl Canvas {
                     }
                 }
                 let shows = |o: &Overlay| laid_over(engine, o) && o.is_seen(time, project.fps);
-                if !project.show_overlays || !project.overlays.iter().any(shows) {
+                if !project.overlays.iter().any(shows) {
                     let font = FontId::proportional(15.0);
                     painter.text(rect.center(), Align2::CENTER_CENTER, "No frame", font, WEAK);
                 }
@@ -331,7 +336,7 @@ impl Canvas {
 
     fn paint_selection(&self, painter: &Painter, view: View, engine: &Engine) {
         match engine.selected {
-            Selected::Overlay(id) if engine.project.show_overlays && engine.tool != Tool::Draw => {
+            Selected::Overlay(id) if engine.tool != Tool::Draw => {
                 if let Some(layer) = moving(engine) {
                     paint_trail(painter, view.around(engine, layer), engine, layer);
                 }
@@ -437,7 +442,7 @@ impl Canvas {
         let on = layer.map_or(view, |o| view.on(engine, o));
         let problem = layer.and_then(|o| match () {
             _ if o.locked => Some(format!("{} is locked", o.name)),
-            _ if !laid_over(engine, o) || !engine.project.show_overlays => Some(format!("{} is hidden", o.name)),
+            _ if !laid_over(engine, o) => Some(format!("{} is hidden", o.name)),
             _ if !engine.project.can_draw_on(o.id, time) => Some(format!("{} cannot reach frame {}: another clip is there", o.name, time + 1)),
             _ => None,
         });
@@ -649,9 +654,9 @@ impl Canvas {
     }
 }
 
-/// Whether a reference is to be seen over the angle that is shown.
+/// Whether a layer is to be seen over the angle that is shown. When only the film plays, references are not.
 fn laid_over(engine: &Engine, overlay: &Overlay) -> bool {
-    overlay.visible && !overlay.in_film() && engine.project.shows(overlay)
+    !overlay.is_sound() && engine.project.is_on(overlay) && (overlay.in_film() || !engine.pictures_only())
 }
 
 /// Whether a point of the screen is on a layer: in its picture, or near one of its strokes.
@@ -667,7 +672,7 @@ fn hits(view: View, engine: &Engine, layer: &Overlay, at: Pos2) -> bool {
 
 /// The chosen layer, if its position has keyframes that can be seen and changed.
 fn moving(engine: &Engine) -> Option<&Overlay> {
-    engine.chosen().filter(|o| engine.project.show_overlays && !o.locked && laid_over(engine, o) && !o.keyframes.position.is_empty())
+    engine.chosen().filter(|o| !o.locked && laid_over(engine, o) && !o.keyframes.position.is_empty())
 }
 
 /// What the brush makes of where the pointer was. Shift keeps lines at steps of 15°, and boxes square.
@@ -752,7 +757,7 @@ fn grab(view: View, at: Pos2, engine: &Engine) -> Option<Drag> {
             return Some(Drag::Path { layer: layer.clone(), from: on.to_canvas(at) });
         }
     }
-    let usable = |o: &&Overlay| p.show_overlays && !o.locked && laid_over(engine, o);
+    let usable = |o: &&Overlay| !o.locked && laid_over(engine, o);
     let time = engine.time();
     let shown = |o: &Overlay| o.is_seen(time as usize, p.fps);
     let pose = |o: &Overlay| (Pose::of(o, time), view.around(engine, o).to_canvas(at));
@@ -916,7 +921,7 @@ fn pull(handle: Pt, out: bool, corner: bool, h_in: &mut Pt, h_out: &mut Pt) {
 
 /// The path on a layer that is to be seen and may be changed.
 fn editable_path(engine: &Engine, id: u64) -> Option<(&Overlay, &MotionPath)> {
-    let layer = engine.project.overlay(id).filter(|o| engine.project.show_overlays && !o.locked && laid_over(engine, o))?;
+    let layer = engine.project.overlay(id).filter(|o| !o.locked && laid_over(engine, o))?;
     Some((layer, layer.path.as_ref()?))
 }
 

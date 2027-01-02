@@ -17,7 +17,7 @@ use eframe::egui::{self, Align, Context, DragValue, Id, Key, Layout, Modal, Moda
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
 use stopenmotion_core::project::{ratio, shape_of};
-use stopenmotion_core::{Project, Slot};
+use stopenmotion_core::{Overlay, Project, Slot};
 use stopenmotion_media::{Format, find_tool};
 
 /// What gets a name.
@@ -61,6 +61,12 @@ struct Export {
     film: (u64, String),
     /// None for all of them, a file each.
     angle: Option<u64>,
+    /// The film, with all that is in it.
+    film_too: bool,
+    /// What gets a file of its own as well: layers, by their first clip, and 0 for the captured frames.
+    alone: std::collections::BTreeSet<u64>,
+    /// See [`Action::Export`].
+    background: Option<[u8; 3]>,
     sound: bool,
     times: usize,
     /// If another than the film has.
@@ -71,7 +77,7 @@ struct Export {
 
 impl Default for Export {
     fn default() -> Self {
-        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], size: None, gif_size: None, film: (0, String::new()), angle: None, sound: true, times: 1, shape: None, more: false }
+        Export { format: Format::Mp4, folder: PathBuf::new(), name: String::new(), range: [1, 1], size: None, gif_size: None, film: (0, String::new()), angle: None, film_too: true, alone: Default::default(), background: None, sound: true, times: 1, shape: None, more: false }
     }
 }
 
@@ -130,8 +136,8 @@ impl Reference {
 }
 
 impl Export {
-    /// Where an angle goes, which is part of the name where there are several.
-    fn out(&self, project: &Project, angle: u64) -> PathBuf {
+    /// Where an angle goes, which is part of the name where there are several. So is the layer, if it is only that.
+    fn out(&self, project: &Project, angle: u64, layer: Option<&str>) -> PathBuf {
         let mut name = self.name.clone();
         if let Some([w, h]) = self.shape.map(ratio) {
             // Several shapes of one film are told apart by their names.
@@ -146,11 +152,26 @@ impl Export {
                 n => name += &format!(" ({})", n + 1),
             }
         }
+        if let Some(layer) = layer {
+            name += &format!(" - {layer}");
+        }
         let name = files::safe_name(&name);
         // Always a new file or folder: someone may be glad of the old one.
         let ending = if self.format.is_video() { format!(".{}", self.format.extension()) } else { String::new() };
         files::free_name(&self.folder, &name, &ending)
     }
+}
+
+/// The layers that are in the film from an angle, each by its first clip, from the front to the back.
+fn layers_of(project: &Project, angle: u64) -> impl Iterator<Item = &Overlay> {
+    let mut row = None;
+    let layers = project.front_first().into_iter().filter(move |o| o.in_film() && o.visible && !o.is_sound() && o.angle == angle);
+    layers.filter(move |o| row.replace(o.row) != Some(o.row))
+}
+
+/// How many frames the longest thing has that can be exported.
+fn longest(engine: &Engine) -> usize {
+    engine.project.angle_ids().map(|a| engine.export_length(None, a)).max().unwrap_or(0)
 }
 
 impl Dialogs {
@@ -259,9 +280,11 @@ impl Dialogs {
         if e.film != film {
             e.name = film.1.clone();
             (e.film, e.size, e.gif_size, e.times, e.shape) = (film, None, None, 1, None);
+            (e.film_too, e.background) = (true, None);
+            e.alone.clear();
         }
         // Always the whole film: a range is easily set by accident, and easily forgotten.
-        e.range = [1, engine.project.frames.len().max(1)];
+        e.range = [1, longest(engine).max(1)];
     }
 
     /// Returns true to close.
@@ -271,12 +294,21 @@ impl Dialogs {
         let mut project = engine.project.clone();
         project.shape = e.shape.or(project.shape);
         let project = &project;
-        let n = project.frames.len();
+        let n = longest(engine);
         e.range = e.range.map(|at| at.clamp(1, n.max(1)));
         // It may have been removed since.
         e.angle = e.angle.filter(|a| project.has_angle(*a));
         let angles: Vec<u64> =
-            project.angle_ids().filter(|a| e.angle.unwrap_or(*a) == *a && project.has_pictures(*a)).collect();
+            project.angle_ids().filter(|a| e.angle.unwrap_or(*a) == *a && (project.has_pictures(*a) || layers_of(project, *a).next().is_some())).collect();
+        let layers: Vec<&Overlay> = angles.iter().flat_map(|a| layers_of(project, *a)).collect();
+        // What is to be exported: a layer or the whole film, and from which angle.
+        let outputs: Vec<(Option<u64>, u64)> = if layers.is_empty() {
+            angles.iter().map(|a| (None, *a)).collect()
+        } else {
+            let film = angles.iter().filter(|_| e.film_too).map(|a| (None, *a));
+            let frames = angles.iter().filter(|a| e.alone.contains(&0) && project.has_pictures(**a)).map(|a| (Some(0), *a));
+            film.chain(frames).chain(layers.iter().filter(|o| e.alone.contains(&o.id)).map(|o| (Some(o.id), o.angle))).collect()
+        };
         let gif = e.format == Format::Gif;
         let size = if gif { e.gif_size } else { e.size }.unwrap_or_else(|| default_size(project, &angles, gif));
         ui.heading("Export");
@@ -311,6 +343,48 @@ impl Dialogs {
                         ui.selectable_value(&mut e.angle, angle, name(angle));
                     }
                 }).response.accessible_name("Angle");
+                ui.end_row();
+            }
+
+            if !layers.is_empty() {
+                ui.label("Export");
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.checkbox(&mut e.film_too, "Film").on_hover_text("The captured frames with all exported layers over them, in the order of the timeline");
+                    let mut alone = |ui: &mut Ui, id: u64, name: &str, tip: &str| {
+                        let mut on = e.alone.contains(&id);
+                        let short: String = if name.chars().count() > 38 { name.chars().take(36).chain(['…']).collect() } else { name.to_owned() };
+                        if ui.checkbox(&mut on, short).on_hover_text(tip).changed() {
+                            if on { e.alone.insert(id) } else { e.alone.remove(&id) };
+                        }
+                    };
+                    if project.frames.iter().any(|f| !f.pictures().is_empty()) {
+                        alone(ui, 0, "Captured frames only", "Without any layer, in a file of its own");
+                    }
+                    for layer in &layers {
+                        alone(ui, layer.id, &format!("{} only", layer.name), "This layer alone, in a file of its own, as long as the film");
+                    }
+                });
+                ui.end_row();
+            }
+            let bare = |(layer, angle): &(Option<u64>, u64)| layer.is_some_and(|id| id != 0) || layer.is_none() && (!project.has_pictures(*angle) || engine.export_length(None, *angle) > project.frames.len());
+            if outputs.iter().any(bare) {
+                ui.label("Background");
+                let clear = encoding.can_be_transparent(e.format);
+                let name = |color: Option<[u8; 3]>| match color {
+                    None if clear => "Transparent",
+                    Some([255, ..]) => "White",
+                    _ => "Black",
+                };
+                let options = if clear { &[None, Some([0; 3]), Some([255; 3])][..] } else { &[None, Some([255; 3])][..] };
+                if !clear && e.background == Some([0; 3]) {
+                    e.background = None;
+                }
+                egui::ComboBox::from_id_salt("background").width(270.0).selected_text(name(e.background)).show_ui(ui, |ui| {
+                    for option in options {
+                        ui.selectable_value(&mut e.background, *option, name(*option));
+                    }
+                }).response.on_hover_text("Behind layers where there is no captured frame. It can be transparent in PNG, TIFF, WebP, and MOV with ProRes 4444.").accessible_name("Background");
                 ui.end_row();
             }
 
@@ -418,13 +492,24 @@ impl Dialogs {
             glimpses(ui, engine, project, images);
         }
         let [a, b] = e.range;
-        let paths: Vec<PathBuf> = angles.iter().map(|a| e.out(project, *a)).collect();
+        // Layers can have the same name.
+        let name = |id: u64| project.overlay(id).map_or("Captured frames", |o| &o.name);
+        let paths: Vec<PathBuf> = outputs.iter().enumerate().map(|(i, (layer, angle))| {
+            let Some(id) = *layer else { return e.out(project, *angle, None) };
+            let same = outputs[..i].iter().filter(|o| o.0.is_some_and(|other| other != id && name(other) == name(id)) && o.1 == *angle).count();
+            let label = if same == 0 { name(id).to_owned() } else { format!("{} {}", name(id), same + 1) };
+            e.out(project, *angle, Some(&label))
+        }).collect();
         ui.add_space(4.0);
         let mut problem = None;
         if a > b {
             problem = Some("The first frame is after the last".to_owned());
         } else if angles.is_empty() {
             problem = Some("This angle has no frames".to_owned());
+        } else if outputs.is_empty() {
+            problem = Some("Nothing is selected to export".to_owned());
+        } else if let Some((layer, _)) = outputs.iter().find(|(layer, angle)| engine.export_length(*layer, *angle) < a) {
+            problem = Some(format!("{} ends before frame {a}", layer.map_or("The film", name)));
         } else if e.format.is_video() && find_tool("ffmpeg").is_none() {
             problem = Some("Video export needs ffmpeg. Install it with: brew install ffmpeg".to_owned());
         }
@@ -434,7 +519,7 @@ impl Dialogs {
             let times = if e.format.is_video() { e.times } else { 1 };
             let frames = (b - a + 1) * times;
             let length = frames as f64 / engine.project.fps;
-            let bytes: Option<f64> = angles.iter().map(|a| {
+            let bytes: Option<f64> = outputs.iter().map(|(_, a)| {
                 let [w, h] = sized(project, *a, size);
                 encoding.bytes(e.format, (w, h), engine.project.fps, frames, heard)
             }).sum();
@@ -458,7 +543,7 @@ impl Dialogs {
                 ui.colored_label(ACCENT, "An audio clip starts after the last frame and is not exported.");
             }
             let gap = |i: usize| angles.iter().any(|a| project.frames[i].picture(*a).is_none());
-            let gaps = (a - 1..b).filter(|i| gap(*i)).count();
+            let gaps = (a - 1..b.min(project.frames.len())).filter(|i| gap(*i)).count();
             if gaps > 0 {
                 let missing = count(gaps, "frame lacks", "frames lack");
                 ui.weak(format!("{missing} an angle. The previous frame is held there, so all angles stay in sync."));
@@ -471,10 +556,11 @@ impl Dialogs {
             ui.ctx().request_repaint();
         }
         if go == Some(true) {
-            for (angle, path) in angles.into_iter().zip(paths) {
+            for ((layer, angle), path) in outputs.iter().copied().zip(paths) {
                 let size = (size > 0).then(|| sized(project, angle, size));
-                let range = Some([a - 1, b - 1]);
-                out.push(Action::Export { format: e.format, out: path, encoding: None, range, size, angle: Some(angle), sound: e.sound, shape: e.shape, times: e.times });
+                let last = b.min(engine.export_length(layer, angle));
+                let range = Some([a - 1, last - 1]);
+                out.push(Action::Export { format: e.format, out: path, encoding: None, range, size, angle: Some(angle), sound: e.sound && layer.is_none(), shape: e.shape, layer, background: e.background, times: e.times });
             }
         }
         go.is_some()
@@ -484,7 +570,7 @@ impl Dialogs {
     fn reference(&mut self, ui: &mut Ui, engine: &Engine, headless: bool, out: &mut Actions) -> bool {
         let r = &mut self.reference;
         ui.heading("Add layers");
-        ui.weak("Video, images or audio. Only audio can be exported with the film.");
+        ui.weak("Video, images or audio. Audio is exported with the film; the others are references until you export them.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Choose files…").clicked() {

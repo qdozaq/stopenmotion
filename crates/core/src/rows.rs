@@ -82,8 +82,11 @@ impl Project {
         if place.new_row {
             self.overlays.iter_mut().filter(|o| o.row >= place.row).for_each(|o| o.row += 1);
         }
+        // A whole layer is in the film, or none of it.
+        let export = self.others(id, place.row).next().filter(|_| !place.new_row).map(|o| o.in_film());
         if let Some(clip) = self.overlays.iter_mut().find(|o| o.id == id) {
             (clip.start, clip.row) = (place.start, place.row);
+            export.into_iter().for_each(|on| clip.set_in_film(on));
         }
         self.close_rows();
     }

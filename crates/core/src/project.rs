@@ -4,7 +4,7 @@ use crate::{Angle, Onion, Overlay, Pictures};
 use serde::{Deserialize, Serialize};
 
 /// 2 has angles, 4 has motion paths as layers. Projects without are still saved as 1, which older
-/// versions can open. 5 has animated layers, 6 has sketches.
+/// versions can open. 5 has animated layers, 6 has sketches and layers that are exported.
 /// 3 had titles for a few days: such a project is left alone rather than opened without them.
 pub const VERSION: u32 = 6;
 pub const MIN_FPS: f64 = 1.0;
@@ -173,6 +173,7 @@ impl Project {
             return self.shape_at;
         }
         let chosen = |i: usize| self.frames[i].part.map(|part| (i, part));
+        let index = index.min(self.frames.len().saturating_sub(1));
         let upto = (index + 1).min(self.frames.len());
         let before = (0..upto).rev().find_map(chosen);
         let after = (upto..self.frames.len()).find_map(chosen);
@@ -326,8 +327,7 @@ impl Project {
     }
 
     fn end_with(&self, counts: impl Fn(&Overlay) -> bool) -> usize {
-        let ends = self.overlays.iter().filter(|o| counts(o)).filter_map(|o| o.end(self.fps));
-        ends.max().unwrap_or(0).clamp(0, LONGEST).max(self.frames.len() as i64) as usize
+        self.end_of(counts).max(self.frames.len())
     }
 
     /// The last position in the timeline.
@@ -343,6 +343,24 @@ impl Project {
         }
         let shown = |o: &Overlay| o.visible && (self.show_overlays || o.in_film());
         Some((0, self.end_with(shown).checked_sub(1)?))
+    }
+
+    /// Whether a layer is to be seen or heard now. Hiding all of them hides the references: what is in the film
+    /// stays.
+    pub fn is_on(&self, o: &Overlay) -> bool {
+        o.visible && self.shows(o) && (self.show_overlays || o.in_film())
+    }
+
+    /// How many frames the film has from an angle: it goes on for as long as a layer is in it that can be seen.
+    /// Audio is cut where the picture ends.
+    pub fn film_length(&self, angle: u64) -> usize {
+        self.frames.len().max(self.end_of(|o| o.visible && o.in_film() && !o.is_sound() && o.angle == angle))
+    }
+
+    /// The frame after the last one of these layers. Those that never end do not count.
+    pub fn end_of(&self, counts: impl Fn(&Overlay) -> bool) -> usize {
+        let ends = self.overlays.iter().filter(|o| counts(o)).filter_map(|o| o.end(self.fps));
+        ends.max().unwrap_or(0).clamp(0, LONGEST) as usize
     }
 
     pub fn pos_of(&self, slot: Slot) -> usize {
@@ -363,9 +381,9 @@ impl Project {
         }
     }
 
-    /// First and last frame to play; None when there are no frames.
+    /// First and last frame of the film to play; None when there are none.
     pub fn play_range(&self) -> Option<(usize, usize)> {
-        let last = self.frames.len().checked_sub(1)?;
+        let last = self.film_length(self.view).checked_sub(1)?;
         let [a, b] = self.range.unwrap_or([0, last]);
         Some((a.min(last), b.clamp(a.min(last), last)))
     }
@@ -561,6 +579,9 @@ pub fn sanitize_overlay(o: &mut Overlay) {
     } else {
         o.path = None;
     }
+    if let Some(on) = o.export {
+        o.set_in_film(on);
+    }
     if o.is_sound() {
         (o.keyframes, o.parent, o.anchor) = Default::default();
     }
@@ -751,6 +772,32 @@ mod tests {
         assert!(p.last_pos() <= 100_000);
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn what_is_exported_is_part_of_the_film() {
+        let mut p = project(5);
+        p.add_overlay(Overlay { id: 50, count: 9, timing: crate::Timing::PerFrame { step: 1.0 }, ..Default::default() });
+        p.add_overlay(Overlay { id: 51, kind: crate::Kind::Sound, count: 900, fps: 100.0, ..Default::default() });
+        p.add_overlay(Overlay { id: 52, kind: crate::Kind::Path, path: Some(Default::default()), ..Default::default() });
+        p.play_all = false;
+        let of = |p: &Project| p.overlays.iter().map(|o| o.in_film()).collect::<Vec<_>>();
+        assert_eq!((of(&p), p.film_length(0), p.play_range()), (vec![false, true, false], 5, Some((0, 4))));
+        p.overlays.iter_mut().for_each(|o| o.set_in_film(true));
+        assert_eq!((of(&p), p.film_length(0), p.film_length(3), p.play_range()), (vec![true, true, false], 9, 5, Some((0, 8))));
+        assert_eq!(p.overlays.iter().map(|o| o.export).collect::<Vec<_>>(), [Some(true), None, None]);
+        // Hiding all layers is about references.
+        p.show_overlays = false;
+        assert!(p.is_on(&p.overlays[0]) && p.is_on(&p.overlays[1]) && !p.is_on(&p.overlays[2]));
+        p.overlays[0].visible = false;
+        assert_eq!(p.film_length(0), 5);
+        // A clip that joins a layer becomes what that is.
+        p.overlays[0].set_in_film(false);
+        p.overlays.push(Overlay { id: 53, row: 9, start: 20, count: 2, export: Some(true), ..Default::default() });
+        p.untangle();
+        let place = p.place(53, 20, p.overlay(50).unwrap().row).unwrap();
+        p.move_overlay(53, place);
+        assert!(!place.new_row && !p.overlay(53).unwrap().in_film());
     }
 
     #[test]

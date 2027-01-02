@@ -58,6 +58,10 @@ pub struct Overlay {
     pub fps: f64,
     /// For audio, false = muted.
     pub visible: bool,
+    /// true = in the film and its exports, false = a reference to animate against. Null = as is usual for its kind:
+    /// audio is in the film, all else is a reference. A motion path always is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export: Option<bool>,
     pub locked: bool,
     /// 0 to 1.
     pub opacity: f32,
@@ -117,6 +121,7 @@ impl Default for Overlay {
             height: 9,
             fps: 24.0,
             visible: true,
+            export: None,
             locked: false,
             opacity: 0.5,
             volume: 1.0,
@@ -159,9 +164,13 @@ impl Overlay {
     pub fn is_picture(&self) -> bool {
         self.kind == Kind::Picture
     }
-    /// Whether it can be part of the film. The rest is only seen while one works.
+    /// Whether it is part of the film. The rest is only there while one works.
     pub fn in_film(&self) -> bool {
-        self.is_sound()
+        !self.is_path() && self.export.unwrap_or(self.is_sound())
+    }
+    /// Makes it part of the film or a reference. What is usual is not written down.
+    pub fn set_in_film(&mut self, on: bool) {
+        self.export = (on != self.is_sound() && !self.is_path()).then_some(on);
     }
 
     /// The tick of a path to line the object up with at project frame `at`.

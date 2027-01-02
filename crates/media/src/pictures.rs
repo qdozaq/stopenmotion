@@ -7,7 +7,7 @@ use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
 
-use crate::{Error, ExportSpec, Result};
+use crate::{Error, ExportSpec, Result, Window};
 
 /// Loads pictures at one output size. Keeps the scaler's buffers between pictures.
 pub struct Loader {
@@ -42,9 +42,20 @@ impl Loader {
             Error::Failed(format!("Could not read frame {}: {reason}", path.display()))
         })?;
         let Some((width, height)) = self.kept else { return Ok(picture) };
-        let offset = |room: u32| (room as f32 * part.clamp(0.0, 1.0)).round() as u32;
-        let (left, top) = (offset(self.width - width), offset(self.height - height));
+        let (left, top) = self.window(part).at;
         Ok(image::imageops::crop_imm(&picture, left, top, width, height).to_image())
+    }
+
+    /// The size of what it loads.
+    pub fn size(&self) -> (u32, u32) {
+        self.kept.unwrap_or((self.width, self.height))
+    }
+
+    /// Where that is in the whole picture.
+    pub fn window(&self, part: f32) -> Window {
+        let (width, height) = self.size();
+        let offset = |room: u32| (room as f32 * part.clamp(0.0, 1.0)).round() as u32;
+        Window { whole: (self.width, self.height), at: (offset(self.width - width), offset(self.height - height)) }
     }
 
     fn letterbox(&mut self, picture: RgbImage) -> std::result::Result<RgbImage, String> {
@@ -96,7 +107,8 @@ pub fn check_size(decoder: &impl ImageDecoder) -> image::ImageResult<()> {
     Err(image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError)))
 }
 
-fn decode(path: &Path) -> std::result::Result<RgbImage, String> {
+/// The picture in a file, upright.
+pub fn read(path: &Path) -> std::result::Result<DynamicImage, String> {
     let read = || -> image::ImageResult<(DynamicImage, Orientation)> {
         let mut decoder = ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
         check_size(&decoder)?;
@@ -106,6 +118,11 @@ fn decode(path: &Path) -> std::result::Result<RgbImage, String> {
     };
     let (mut picture, orientation) = read().map_err(|error| error.to_string())?;
     picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
+fn decode(path: &Path) -> std::result::Result<RgbImage, String> {
+    let picture = read(path)?;
     if !picture.color().has_alpha() {
         return Ok(picture.into_rgb8());
     }

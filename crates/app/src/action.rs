@@ -204,10 +204,10 @@ pub enum Action {
     SetOnion { onion: Onion },
     /// Deflicker: evens out exposure in playback and export. Source files stay as they are.
     SetEvenBrightness { on: bool },
-    /// Shows or hides all visual layers: videos, images, motion paths and sketches.
+    /// Shows or hides all references in the picture: videos, images, motion paths and sketches that are not exported.
     ShowOverlays { on: bool },
     /// Adds a layer to animate against, from a video, audio or image file, a folder of images, or an http(s)
-    /// address such as a YouTube link. Layers are references; only audio can be in the film.
+    /// address such as a YouTube link. Video and images begin as references, which are not exported; see `set_layer`.
     ImportOverlay {
         /// Path or http(s) address.
         source: String,
@@ -350,6 +350,16 @@ pub enum Action {
         #[serde(default)]
         copy: bool,
     },
+    /// Holds a sketch for this many frames in all. Those after it keep their lengths and move along.
+    HoldSketch {
+        /// A sketch layer. Null = the selected one.
+        #[serde(default)]
+        id: Option<u64>,
+        /// Any frame of the film on which it is shown. Null = the playhead.
+        #[serde(default)]
+        frame: Option<i64>,
+        frames: u32,
+    },
     /// Deletes the sketch on a frame. The one before it is then shown there.
     DeleteSketch {
         /// A sketch layer. Null = the selected one.
@@ -374,7 +384,7 @@ pub enum Action {
     ExpandLayer { id: u64, on: bool },
     /// Reorders layers: moves the one in `row` to where row `to` is. Row 0 is the top layer, in front.
     MoveLayer { row: usize, to: usize },
-    /// Shows, hides, mutes, locks or unlocks a whole layer. Null = as it is.
+    /// Shows, hides, mutes, locks or unlocks a whole layer, or makes it part of the film or a reference. Null = as it is.
     SetLayer {
         row: usize,
         /// For audio, false = muted.
@@ -382,6 +392,10 @@ pub enum Action {
         visible: Option<bool>,
         #[serde(default)]
         locked: Option<bool>,
+        /// true = it is in the film and its exports, false = it is a reference to animate against. Motion paths are
+        /// always references.
+        #[serde(default)]
+        export: Option<bool>,
     },
     /// Moves a clip in time, or to another layer. It goes to the nearest place that is free.
     MoveOverlay {
@@ -469,8 +483,9 @@ pub enum Action {
         #[serde(default)]
         encoding: Encoding,
     },
-    /// Exports the film: video (mp4, mov), gif, or an image sequence (jpg, png, tiff, bmp, webp). Never replaces a
-    /// file. It is done when `jobs` in the state is empty.
+    /// Exports the film: video (mp4, mov), gif, or an image sequence (jpg, png, tiff, bmp, webp). In it are the
+    /// captured frames, and over them all visible layers that are exported, in the order of the timeline. With
+    /// `layer` it is one layer by itself. Never replaces a file. It is done when `jobs` in the state is empty.
     Export {
         format: Format,
         /// The file for a video or GIF, the new folder for an image sequence.
@@ -493,6 +508,14 @@ pub enum Action {
         /// Aspect ratio for this export only. Null = that of the project.
         #[serde(default)]
         shape: Option<[u32; 2]>,
+        /// Only this layer, by the id of any of its clips, at its time in the film. 0 = only the captured frames.
+        /// Null = the film, with everything that is in it.
+        #[serde(default)]
+        layer: Option<u64>,
+        /// Red, green, blue: what is behind layers where there is no captured frame. Null = transparent in PNG, TIFF,
+        /// WebP, and MOV with ProRes 4444 or 4444 XQ, and black in all others.
+        #[serde(default)]
+        background: Option<[u8; 3]>,
         /// Play it this many times in a row, for short loops.
         #[serde(default = "once")]
         times: usize,
@@ -809,6 +832,7 @@ pub const EXAMPLES: &str = r#"[
 {"type":"erase","id":8,"frame":12,"points":[[0.5,0.5],[0.7,0.5]],"width":0.05},
 {"type":"move_sketch","id":8,"from":12,"to":15},
 {"type":"move_sketch","from":15,"to":18,"copy":true},
+{"type":"hold_sketch","id":8,"frame":12,"frames":4},
 {"type":"delete_sketch","id":8,"frame":18},
 {"type":"expose_sketches","id":8,"frames":2},
 {"type":"set_brush","brush":{"shape":"pencil","color":[90,170,255],"width":0.008}},

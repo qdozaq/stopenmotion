@@ -395,6 +395,16 @@ fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
         let width = ui.available_width();
         ui.push_id(overlay.id, |ui| name_field(ui, &mut edited.name, width));
     });
+    if !overlay.is_path() {
+        row(f, "Use as", |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (on, name, tip) in [(false, "Reference", "To animate against. Not exported."), (true, "Export", "Part of the film. What is higher in the timeline is in front; the captured frames are behind all layers.")] {
+                if ui.add(egui::Button::selectable(overlay.in_film() == on, name)).on_hover_text(tip).clicked() {
+                    out.push(Action::SetLayer { row: overlay.row, visible: None, locked: None, export: Some(on) });
+                }
+            }
+        });
+    }
     f.enabled = !overlay.locked;
     if overlay.is_sketch() {
         // First, as it is what one comes here for.
@@ -557,12 +567,14 @@ fn sketch_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Ov
     let (id, time) = (Some(layer.id), engine.time());
     let at = time - layer.start;
     let own = layer.sketched_on(time);
+    let shown = old.shown(at).filter(|_| layer.strokes_at(time).is_some());
+    let from = shown.map(|i| layer.start + old.sketches[i].at).filter(|from| layer.sketched_on(*from));
     let before = old.sketches.iter().rfind(|d| d.at < at).map(|d| layer.start + d.at);
     // One line, whatever it says, as it changes with every frame.
     f.add(|ui| ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if icon_button(ui, icon::TRASH, "Delete sketch", false, own).clicked() {
-            out.push(Action::DeleteSketch { id, frame: Some(time) });
+        if icon_button(ui, icon::TRASH, "Delete sketch", false, from.is_some()).clicked() {
+            out.push(Action::DeleteSketch { id, frame: from });
         }
         if icon_button(ui, icon::FILE_DASHED, &engine.hint("Blank sketch: shows nothing until the next one", Command::BlankSketch), false, !own).clicked() {
             out.push(Action::Draw { id, frame: Some(time), strokes: Vec::new(), replace: true });
@@ -581,13 +593,10 @@ fn sketch_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Ov
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let visible = old.visible();
             let count = visible.len();
-            let text = match old.own(at).filter(|_| own) {
+            let text = match shown {
                 Some(i) if old.sketches[i].strokes.is_empty() => format!("Blank, {} of {count}", i + 1 - visible.start),
                 Some(i) => format!("Sketch {} of {count}", i + 1 - visible.start),
-                None => match before.filter(|_| layer.strokes_at(time).is_some()) {
-                    Some(from) => format!("Held from {}", from + 1),
-                    None => "No sketch here".to_owned(),
-                },
+                None => "No sketch here".to_owned(),
             };
             ui.add(egui::Label::new(text).truncate());
         });
@@ -595,6 +604,16 @@ fn sketch_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Ov
     f.add(|ui| {
         ui.checkbox(&mut sketch.hold, "Hold each sketch until the next")
             .on_hover_text("For poses and timing. Off: each sketch shows on its own frame only, like a note.")
+    });
+    let length = shown.map(|i| old.end_of(i) - old.sketches[i].at.max(0));
+    let tip = engine.hint("For how many frames this sketch is shown. Those after it move along. You can also drag its right edge in the timeline.", Command::HoldLonger);
+    tipped_row(f, "Hold", &tip, |ui, tip| {
+        let mut frames = length.unwrap_or(1);
+        let unit = if frames == 1 { " frame" } else { " frames" };
+        let field = DragValue::new(&mut frames).range(1..=1000).speed(0.1).suffix(unit).update_while_editing(false);
+        if ui.add_enabled(length.is_some() && old.hold, field).on_hover_text(tip).accessible_name("Hold sketch").changed() {
+            out.push(Action::HoldSketch { id, frame: Some(time), frames: frames as u32 });
+        }
     });
     let tip = "Re-times all sketches of this layer, from the first one: each is shown for this many frames.";
     let visible = &old.sketches[old.visible()];
@@ -616,15 +635,7 @@ fn sketch_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Ov
             ui.add(field).on_hover_text(tip).accessible_name(name);
         }
     });
-    let mut frames = sketch.frames;
     start_field(f, engine, edited);
-    tipped_row(f, "Duration", "How long the layer lasts. You can also drag its ends in the timeline, or just draw on a later frame.", |ui, tip| {
-        let field = DragValue::new(&mut frames).range(1..=sketch::MAX_FRAMES).speed(0.3).suffix(" frames").update_while_editing(false);
-        if ui.add(field).on_hover_text(tip).accessible_name("Duration").changed() {
-            out.push(Action::TrimOverlay { id: layer.id, start: None, end: Some(layer.start + i64::from(frames)) });
-        }
-        ui.weak(format!("{:.2} s", f64::from(frames) / engine.project.fps));
-    });
     f.add(|ui| ui.separator());
 }
 

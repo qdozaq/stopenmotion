@@ -404,7 +404,7 @@ pub fn headline(ui: &mut Ui, engine: &Engine, scale: f32, out: &mut Actions) {
             }
             (format!("Frame {}", i + 1), more)
         }
-        Slot::Empty(_) => ("No frame".to_owned(), String::new()),
+        Slot::Empty(time) => (format!("Frame {}", time + 1), "not captured".to_owned()),
     };
     if let Some(color) = dot {
         let side = 12.0 * scale.min(3.0);
@@ -460,13 +460,16 @@ fn frame(
     bar.pin(ui, engine, note, out);
     let (first, last) = project.held(i);
     let frames = last - first + 1;
-    let many = engine.picked.is_some_and(|picked| picked != (first, last));
+    // Of a sketch, when that is what one works on.
+    let sketch = engine.held_sketch();
+    let (first, frames) = sketch.map_or((first, frames), |(from, length)| (from as usize, length as usize));
+    let many = sketch.is_none() && engine.picked.is_some_and(|picked| picked != (first, last));
 
     if !many {
         // From right to left.
         let tiny = bar.look == Look::Icons;
         let small = |icon: &str| Button::new(RichText::new(icon).size(15.0)).min_size(vec2(if tiny { 24.0 } else { 28.0 }, 30.0));
-        let tip = "Exposure length in frames. You can also drag the right edge of the frame in the timeline.";
+        let tip = "Exposure length in frames. You can also drag the right edge in the timeline.";
         let mut wanted = frames;
         if ui.add(small(icon::PLUS)).on_hover_text(engine.hint("Hold one frame longer", Command::HoldLonger)).accessible_name("Increase hold").clicked() {
             wanted += 1;
@@ -488,7 +491,10 @@ fn frame(
             ui.label(RichText::new("Hold").color(WEAK)).on_hover_text(tip);
         }
         if wanted != frames {
-            out.push(Action::Hold { frame: Some(first), frames: wanted });
+            out.push(match sketch {
+                Some((from, _)) => Action::HoldSketch { id: None, frame: Some(from), frames: wanted as u32 },
+                None => Action::Hold { frame: Some(first), frames: wanted },
+            });
         }
         ui.add_space(4.0);
     }

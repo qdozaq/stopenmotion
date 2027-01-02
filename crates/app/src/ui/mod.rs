@@ -332,7 +332,7 @@ impl App {
                 }
                 ui.separator();
                 let export = Button::new(format!("{}  Export", icon::EXPORT));
-                if ui.add_enabled(!engine.project.frames.is_empty(), export).accessible_name("Export").clicked() {
+                if ui.add_enabled(engine.has_film(), export).accessible_name("Export").clicked() {
                     out.push(toggle(&|s| s.dialog = Some(Dialog::Export)));
                 }
                 updates::button(ui, engine, out);
@@ -640,7 +640,7 @@ impl App {
             Slot::Live | Slot::Empty(_) => None,
         };
         let open = |dialog| Action::Ui { ui: UiState { dialog: Some(dialog), ..engine.ui.clone() } };
-        let filmed = !project.frames.is_empty();
+        let filmed = engine.has_film();
         match command {
             // Where keys are read, and where they are held down.
             Command::Capture | Command::Flip => {}
@@ -684,7 +684,12 @@ impl App {
                 }
             }
             Command::HoldLonger | Command::HoldShorter => {
-                if let Some((first, last)) = project.frame_near(engine.slot()).map(|i| project.held(i)) {
+                if let Some((first, length)) = engine.held_sketch() {
+                    let frames = if command == Command::HoldShorter { length - 1 } else { length + 1 };
+                    if frames > 0 {
+                        out.push(Action::HoldSketch { id: None, frame: Some(first), frames: frames as u32 });
+                    }
+                } else if let Some((first, last)) = project.frame_near(engine.slot()).map(|i| project.held(i)) {
                     let frames = last - first + 1;
                     let frames = if command == Command::HoldShorter { frames - 1 } else { frames + 1 };
                     if frames > 0 {
@@ -840,8 +845,7 @@ fn delete_near(engine: &Engine) -> Option<Action> {
     }
     if engine.sketch_comes_first() {
         // While one draws, never the whole layer.
-        let here = engine.chosen().is_some_and(|o| o.sketched_on(engine.time()));
-        return here.then_some(Action::DeleteSketch { id: None, frame: None });
+        return engine.shown_sketch().map(|(frame, _)| Action::DeleteSketch { id: None, frame: Some(frame) });
     }
     if let (None, Selected::Overlay(id)) = (engine.picked, engine.selected) {
         return Some(Action::DeleteOverlay { id });
@@ -904,7 +908,7 @@ fn project_menu(ui: &mut Ui, engine: &Engine, dialogs: &mut dialogs::Dialogs, he
     if engine.dir.exists() && item(ui, "Deleted frames…", None) {
         out.push(open(Dialog::TakenOut));
     }
-    if ui.add_enabled_ui(!engine.project.frames.is_empty(), |ui| item(ui, "Export…", Some(Command::Export))).inner {
+    if ui.add_enabled_ui(engine.has_film(), |ui| item(ui, "Export…", Some(Command::Export))).inner {
         out.push(open(Dialog::Export));
     }
     ui.separator();

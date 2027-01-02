@@ -18,7 +18,25 @@ impl Engine {
     /// Whether Delete means the sketch on this frame: always while one draws, and else when the layer is what
     /// was chosen last and there is one here.
     pub fn sketch_comes_first(&self) -> bool {
-        self.tool == Tool::Draw || self.picked.is_none() && self.chosen().is_some_and(|o| o.sketched_on(self.time()))
+        self.tool == Tool::Draw || self.picked.is_none() && self.shown_sketch().is_some()
+    }
+
+    /// The sketch of the chosen layer that is seen here, and when it is not about drawing also one that is held until
+    /// here: its first frame, and for how many it is shown.
+    pub fn shown_sketch(&self) -> Option<(i64, i64)> {
+        let (layer, time) = (self.chosen()?, self.time());
+        let sketch = layer.sketch.as_ref()?;
+        layer.strokes_at(time)?;
+        let i = sketch.shown(time - layer.start)?;
+        let from = sketch.sketches[i].at.max(0);
+        let held = self.tool == Tool::Draw && from != time - layer.start;
+        (!held).then(|| (layer.start + from, sketch.end_of(i) - from))
+    }
+
+    /// The sketch whose length the keys for holds change, if it is not about a frame: its first frame and its length.
+    pub fn held_sketch(&self) -> Option<(i64, i64)> {
+        let held = self.chosen()?.sketch.as_ref()?.hold;
+        self.shown_sketch().filter(|_| held && self.sketch_comes_first())
     }
 
     fn that_layer(&self, id: Option<u64>) -> Result<u64, String> {
@@ -53,16 +71,10 @@ impl Engine {
         }
     }
 
-    /// Adds a layer in front. Without sketches it goes on to the end of the timeline, and for at least two
-    /// seconds, as one mostly plans what is still to come.
+    /// Adds a layer in front. Each sketch makes it longer.
     pub(super) fn add_sketch_layer(&mut self, mut layer: Overlay) {
         self.edit("new overlay");
         let p = &mut self.project;
-        if layer.sketch.is_none() {
-            let rest = p.end_time() as i64 - layer.start;
-            let frames = rest.max((p.fps * 2.0).ceil() as i64).clamp(1, sketch::MAX_FRAMES.into()) as u32;
-            layer.sketch = Some(SketchLayer { frames, ..Default::default() });
-        }
         if layer.center == HOME && layer.anchor == Default::default() && layer.parent.is_none() {
             // It turns around the middle of the picture, whatever shape that has.
             layer.center = pt(p.aspect() / 2.0, 0.5);
@@ -96,9 +108,13 @@ impl Engine {
     }
 
     fn change_sketches(&mut self, id: u64, frame: i64, key: &str, change: impl FnOnce(&mut SketchLayer, i64)) -> Outcome {
+        self.change_copy(key, |project| project.sketch_on(id, frame, change))
+    }
+
+    fn change_copy(&mut self, key: &str, change: impl FnOnce(&mut Project) -> Outcome) -> Outcome {
         // On a copy first, as it may not reach that far.
         let mut project = self.project.clone();
-        project.sketch_on(id, frame, change)?;
+        change(&mut project)?;
         if project.overlays != self.project.overlays {
             self.edit(key);
             self.rearrange(|p| p.overlays = project.overlays);
@@ -168,15 +184,26 @@ impl Engine {
                     return Err("There is no such frame. They count from 0".into());
                 }
                 let from = self.sketch_at(id, from)?;
-                // The layer may have to begin earlier, which its sketches are counted from.
-                self.change_sketches(id, to, "move overlay sketch", |sketch, at| {
-                    sketch.place(at - to + from, at, copy);
-                })?;
+                self.change_copy("move overlay sketch", |project| project.move_sketch(id, from, to, copy).map(drop))?;
+            }
+            Action::HoldSketch { id, frame, frames } => {
+                let (frame, id) = (on(frame)?, self.that_layer(id)?);
+                if !(1..=1000).contains(&frames) {
+                    return Err("A sketch is shown for 1 to 1000 frames".into());
+                }
+                let layer = self.project.overlay(id).ok_or("There is no such layer")?;
+                if layer.strokes_at(frame).is_none() {
+                    return Err(format!("{} has no sketch on frame {}", layer.name, frame + 1));
+                }
+                if layer.sketch.as_ref().is_some_and(|s| !s.hold) {
+                    return Err(format!("The sketches of {} are not held: each is on its own frame only", layer.name));
+                }
+                self.change_sketches(id, frame, &format!("overlay hold {id}"), |sketch, at| _ = sketch.hold_for(at, frames))?;
             }
             Action::DeleteSketch { id, frame } => {
                 let (frame, id) = (on(frame)?, self.that_layer(id)?);
                 self.own_sketch(id, frame)?;
-                self.change_sketches(id, frame, "delete overlay sketch", |sketch, at| sketch.sketches.retain(|d| d.at != at))?;
+                self.change_sketches(id, frame, "delete overlay sketch", |sketch, at| sketch.remove(at))?;
                 self.offer_undo("sketch deleted", format!("Sketch on frame {} deleted", frame + 1));
             }
             Action::ExposeSketches { id, frames } => {

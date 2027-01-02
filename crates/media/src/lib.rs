@@ -12,7 +12,7 @@ mod sound;
 mod process;
 mod tools;
 
-pub use pictures::check_size;
+pub use pictures::{check_size, fit};
 pub use process::quiet;
 pub use tools::find_tool;
 
@@ -161,8 +161,27 @@ pub fn gain_table(gain: f32) -> [u8; 256] {
     std::array::from_fn(|value| (value as f32 * gain).round() as u8)
 }
 
+/// Where the picture of a frame is in the whole one that it is a part of, all in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    pub whole: (u32, u32),
+    /// Its left and top edge.
+    pub at: (u32, u32),
+}
+
+/// Draws over the picture of a frame, given by its index. The color values are premultiplied with the alpha.
+pub type Paint = Box<dyn Fn(usize, Window, &mut image::RgbaImage) -> std::result::Result<(), String> + Send + Sync>;
+
+/// What is laid over the frames.
+pub struct Over {
+    /// One for each frame: equal where it looks the same, and 0 where there is nothing.
+    pub looks: Vec<u64>,
+    pub paint: Paint,
+}
+
 pub struct ExportSpec {
-    /// Source image files in playback order. The same path may appear more than once.
+    /// Source image files in playback order. The same path may appear more than once. An empty one is a frame
+    /// without a picture, which shows the `ground`.
     pub frames: Vec<PathBuf>,
     /// What to multiply each frame's pixel values by; empty = nothing. See [`gain_table`].
     pub gains: Vec<f32>,
@@ -174,6 +193,10 @@ pub struct ExportSpec {
     pub whole: Option<(u32, u32)>,
     /// Which part of each frame, 0 = the left or top, 1 = the right or bottom; empty = the middle.
     pub parts: Vec<f32>,
+    /// What is over the frames.
+    pub over: Option<Over>,
+    /// The color where a frame has no picture. None = transparent, in formats that can be, and else black.
+    pub ground: Option<[u8; 3]>,
     pub format: Format,
     pub encoding: encoding::Encoding,
     /// A WAV file as long as the frames, for a video that [has sound](Format::has_sound).
@@ -182,6 +205,18 @@ pub struct ExportSpec {
     pub out: PathBuf,
     /// File-name stem for image sequences.
     pub name: String,
+}
+
+impl ExportSpec {
+    /// Whether the file says how transparent each pixel is.
+    pub fn has_alpha(&self) -> bool {
+        self.ground.is_none() && self.encoding.can_be_transparent(self.format) && self.frames.iter().any(|f| f.as_os_str().is_empty())
+    }
+}
+
+/// The picture in a file, upright, with its transparency.
+pub fn read_rgba(path: &Path) -> std::result::Result<image::RgbaImage, String> {
+    pictures::read(path).map(image::DynamicImage::into_rgba8)
 }
 
 /// Returns the path written (the file, or the folder for a sequence).

@@ -193,6 +193,12 @@ impl Encoding {
         self.codec.filter(|codec| codecs.contains(codec)).or(codecs.first().copied())
     }
 
+    /// Whether files of this format can be transparent.
+    pub fn can_be_transparent(&self, format: Format) -> bool {
+        matches!(format, Format::Png | Format::Tiff | Format::Webp)
+            || format == Format::Mov && matches!(self.codec(format), Some(Codec::Prores4444 | Codec::ProresXq))
+    }
+
     pub fn crf(&self, codec: Codec) -> u32 {
         self.crf.unwrap_or(codec.default_crf()).clamp(1, codec.worst_crf())
     }

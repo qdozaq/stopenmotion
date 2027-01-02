@@ -13,7 +13,7 @@ use std::thread;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{ImageFormat, RgbImage};
+use image::{ImageFormat, Rgba, RgbaImage, RgbImage};
 
 use crate::encoding::{Audio, Codec, Dither, PngLevel, Speed, TiffCompression};
 use crate::files::{failed, ffmpeg_url, move_into, scratch_dir};
@@ -32,25 +32,75 @@ struct Run<'a> {
     gain: f32,
     /// See [`ExportSpec::parts`].
     part: f32,
+    /// See [`crate::Over::looks`].
+    look: u64,
     /// Index of its first frame.
     first: usize,
     count: usize,
 }
 
 impl Run<'_> {
-    fn load(&self, loader: &mut Loader) -> Result<RgbImage> {
-        let mut picture = loader.load_part(self.path, self.part)?;
-        if self.gain != 1.0 {
-            let table = gain_table(self.gain);
-            picture.iter_mut().for_each(|value| *value = table[usize::from(*value)]);
+    fn load(&self, spec: &ExportSpec, loader: &mut Loader) -> Result<Picture> {
+        let mut base = None;
+        if !self.path.as_os_str().is_empty() {
+            let mut picture = loader.load_part(self.path, self.part)?;
+            if self.gain != 1.0 {
+                let table = gain_table(self.gain);
+                picture.iter_mut().for_each(|value| *value = table[usize::from(*value)]);
+            }
+            base = Some(picture);
         }
-        Ok(picture)
+        let over = spec.over.as_ref().filter(|_| self.look != 0);
+        let alpha = spec.has_alpha();
+        let (width, height) = loader.size();
+        let ground = match spec.ground {
+            Some([r, g, b]) => Rgba([r, g, b, 255]),
+            None if alpha => Rgba([0; 4]),
+            None => Rgba([0, 0, 0, 255]),
+        };
+        let mut picture = match base {
+            Some(picture) if over.is_none() && !alpha => return Ok(Picture::Plain(picture)),
+            Some(picture) => image::DynamicImage::ImageRgb8(picture).into_rgba8(),
+            None => RgbaImage::from_pixel(width, height, ground),
+        };
+        if let Some(over) = over {
+            (over.paint)(self.first, loader.window(self.part), &mut picture).map_err(Error::Failed)?;
+        }
+        if !alpha {
+            // All of it has a picture or a color under it.
+            return Ok(Picture::Plain(image::DynamicImage::ImageRgba8(picture).into_rgb8()));
+        }
+        for Rgba([r, g, b, a]) in picture.pixels_mut() {
+            let full = |v: &mut u8| *v = ((u32::from(*v) * 255 + u32::from(*a) / 2) / u32::from(*a).max(1)).min(255) as u8;
+            [r, g, b].into_iter().for_each(full);
+        }
+        Ok(Picture::Transparent(picture))
+    }
+}
+
+enum Picture {
+    Plain(RgbImage),
+    Transparent(RgbaImage),
+}
+
+impl Picture {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Picture::Plain(picture) => picture,
+            Picture::Transparent(picture) => picture,
+        }
+    }
+    fn padded(self) -> Picture {
+        match self {
+            Picture::Plain(picture) => Picture::Plain(pad_to_even(picture)),
+            Picture::Transparent(picture) => Picture::Transparent(pad_to_even(picture)),
+        }
     }
 }
 
 pub fn export(spec: &ExportSpec, progress: &Progress) -> Result<PathBuf> {
     check(spec)?;
-    let runs = runs(&spec.frames, &spec.gains, &spec.parts);
+    let runs = runs(spec);
     // Replace what a link points to, not the link.
     let out = fs::canonicalize(&spec.out).or_else(|_| absolute(&spec.out))?;
     let parent = out.parent().ok_or_else(|| failed("write", &out, "it is not a file name"))?;
@@ -72,6 +122,9 @@ fn check(spec: &ExportSpec) -> Result<()> {
     if !spec.gains.is_empty() && spec.gains.len() != spec.frames.len() {
         return fail("There must be one gain for each frame".into());
     }
+    if spec.over.as_ref().is_some_and(|over| over.looks.len() != spec.frames.len()) {
+        return fail("It must be known for each frame what is over it".into());
+    }
     if !(1..=MAX_SIDE).contains(&spec.width) || !(1..=MAX_SIDE).contains(&spec.height) {
         return fail(format!(
             "Cannot export at {} x {}: each side must be 1 to {MAX_SIDE}",
@@ -91,7 +144,7 @@ fn check(spec: &ExportSpec) -> Result<()> {
         _ => {}
     }
     // Before the work rather than minutes into it.
-    for run in runs(&spec.frames, &spec.gains, &[]) {
+    for run in runs(spec).iter().filter(|run| !run.path.as_os_str().is_empty()) {
         run.path.metadata().map_err(|error| {
             Error::Failed(format!(
                 "Could not read frame {}, {}: {error}",
@@ -103,14 +156,15 @@ fn check(spec: &ExportSpec) -> Result<()> {
     Ok(())
 }
 
-fn runs<'a>(frames: &'a [PathBuf], gains: &[f32], parts: &[f32]) -> Vec<Run<'a>> {
+fn runs(spec: &ExportSpec) -> Vec<Run<'_>> {
     let mut runs: Vec<Run> = Vec::new();
-    for (first, path) in frames.iter().enumerate() {
-        let gain = gains.get(first).copied().unwrap_or(1.0);
-        let part = parts.get(first).copied().unwrap_or(0.5);
+    for (first, path) in spec.frames.iter().enumerate() {
+        let gain = spec.gains.get(first).copied().unwrap_or(1.0);
+        let part = spec.parts.get(first).copied().unwrap_or(0.5);
+        let look = spec.over.as_ref().map_or(0, |over| over.looks[first]);
         match runs.last_mut() {
-            Some(run) if run.path == path && run.gain == gain && run.part == part => run.count += 1,
-            _ => runs.push(Run { path, gain, part, first, count: 1 }),
+            Some(run) if run.path == path && (run.gain, run.part, run.look) == (gain, part, look) => run.count += 1,
+            _ => runs.push(Run { path, gain, part, look, first, count: 1 }),
         }
     }
     runs
@@ -137,7 +191,7 @@ fn export_video(
 
     let input = || {
         let mut command = Command::new(&ffmpeg);
-        command.args(["-v", "error", "-nostats", "-f", "rawvideo", "-pixel_format", "rgb24"]);
+        command.args(["-v", "error", "-nostats", "-f", "rawvideo", "-pixel_format", if spec.has_alpha() { "rgba" } else { "rgb24" }]);
         command.args(["-video_size", &format!("{width}x{height}")]);
         command.args(["-framerate", &rate(spec.fps), "-i", "pipe:0"]);
         command
@@ -248,7 +302,7 @@ fn feed(
                 scope.spawn(move || {
                     let mut loader = Loader::of(spec);
                     for run in runs.iter().skip(index).step_by(threads) {
-                        let picture = run.load(&mut loader).map(pad_to_even);
+                        let picture = run.load(spec, &mut loader).map(Picture::padded);
                         if sender.send(picture).is_err() {
                             break;
                         }
@@ -264,7 +318,7 @@ fn feed(
                 .recv()
                 .map_err(|_| Error::Failed("A decoding thread stopped".into()))??;
             for _ in 0..run.count {
-                match stdin.write_all(&picture) {
+                match stdin.write_all(picture.bytes()) {
                     Ok(()) => written += 1,
                     Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(written),
                     Err(error) => return Err(error.into()),
@@ -278,12 +332,12 @@ fn feed(
 }
 
 /// Repeats the last column or row, which shows less than a black line or a rescale.
-fn pad_to_even(picture: RgbImage) -> RgbImage {
+fn pad_to_even<P: image::Pixel<Subpixel = u8>>(picture: image::ImageBuffer<P, Vec<u8>>) -> image::ImageBuffer<P, Vec<u8>> {
     let (width, height) = picture.dimensions();
     if width % 2 == 0 && height % 2 == 0 {
         return picture;
     }
-    RgbImage::from_fn(width.next_multiple_of(2), height.next_multiple_of(2), |x, y| {
+    image::ImageBuffer::from_fn(width.next_multiple_of(2), height.next_multiple_of(2), |x, y| {
         *picture.get_pixel(x.min(width - 1), y.min(height - 1))
     })
 }
@@ -337,7 +391,11 @@ impl Encoder {
     fn args(&self, spec: &ExportSpec, pass: Option<u32>) -> Vec<String> {
         let e = &spec.encoding;
         if let Some((profile, _)) = self.codec.prores() {
-            let pixels = if profile > 3 { "yuv444p10le" } else { "yuv422p10le" };
+            let pixels = match profile {
+                4.. if spec.has_alpha() => "yuva444p10le -alpha_bits 16",
+                4.. => "yuv444p10le",
+                _ => "yuv422p10le",
+            };
             return words(&format!("-c:v prores_ks -profile:v {profile} -vendor apl0 -pix_fmt {pixels}"));
         }
         let ten = e.ten_bit && self.codec.has_ten_bit();
@@ -422,8 +480,8 @@ fn export_sequence(
     let write_runs = || -> Result<()> {
         let mut loader = Loader::of(spec);
         while let Some(run) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let picture = encode(&run.load(&mut loader)?, spec)
-                .map_err(|error| failed("convert", run.path, error))?;
+            let picture = encode(&run.load(spec, &mut loader)?, spec)
+                .map_err(|error| Error::Failed(format!("Could not write frame {}: {error}", run.first + 1)))?;
             for name in &names[run.first..run.first + run.count] {
                 if progress.is_cancelled() {
                     return Err(Error::Cancelled);
@@ -462,9 +520,13 @@ fn export_sequence(
     Ok(())
 }
 
-fn encode(picture: &RgbImage, spec: &ExportSpec) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+fn encode(picture: &Picture, spec: &ExportSpec) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
     let e = &spec.encoding;
-    let (width, height) = picture.dimensions();
+    let (picture, transparent) = match picture {
+        Picture::Plain(picture) => (picture, None),
+        Picture::Transparent(picture) => (&RgbImage::default(), Some(picture)),
+    };
+    let (width, height) = transparent.map_or(picture.dimensions(), |t| t.dimensions());
     let mut bytes = Cursor::new(Vec::new());
     match spec.format {
         Format::Jpg => picture.write_with_encoder(JpegEncoder::new_with_quality(&mut bytes, e.quality.clamp(1, 100) as u8))?,
@@ -474,23 +536,37 @@ fn encode(picture: &RgbImage, spec: &ExportSpec) -> std::result::Result<Vec<u8>,
                 PngLevel::Balanced => CompressionType::Default,
                 PngLevel::High => CompressionType::Best,
             };
-            picture.write_with_encoder(PngEncoder::new_with_quality(&mut bytes, level, FilterType::Adaptive))?;
+            let encoder = PngEncoder::new_with_quality(&mut bytes, level, FilterType::Adaptive);
+            match transparent {
+                Some(picture) => picture.write_with_encoder(encoder)?,
+                None => picture.write_with_encoder(encoder)?,
+            }
         }
         Format::Tiff => {
-            use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder, colortype::RGB8};
+            use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder, colortype::{RGB8, RGBA8}};
             let (compression, predictor) = match e.tiff {
                 TiffCompression::None => (Compression::Uncompressed, Predictor::None),
                 TiffCompression::Lzw => (Compression::Lzw, Predictor::Horizontal),
                 TiffCompression::Deflate => (Compression::Deflate(DeflateLevel::Balanced), Predictor::Horizontal),
             };
-            TiffEncoder::new(&mut bytes)?
-                .with_compression(compression)
-                .with_predictor(predictor)
-                .write_image::<RGB8>(width, height, picture)?;
+            let mut encoder = TiffEncoder::new(&mut bytes)?.with_compression(compression).with_predictor(predictor);
+            match transparent {
+                Some(picture) => {
+                    let mut image = encoder.new_image::<RGBA8>(width, height)?;
+                    // Says that the fourth value is transparency, and the others are not multiplied with it.
+                    image.encoder().write_tag(tiff::tags::Tag::ExtraSamples, &[2u16][..])?;
+                    image.write_data(picture)?;
+                }
+                None => encoder.write_image::<RGB8>(width, height, picture)?,
+            }
         }
         Format::Bmp => picture.write_to(&mut bytes, ImageFormat::Bmp)?,
         Format::Webp => {
-            let made = webp::Encoder::from_rgb(picture, width, height).encode_simple(e.lossless, e.quality.clamp(1, 100) as f32);
+            let encoder = match transparent {
+                Some(picture) => webp::Encoder::from_rgba(picture, width, height),
+                None => webp::Encoder::from_rgb(picture, width, height),
+            };
+            let made = encoder.encode_simple(e.lossless, e.quality.clamp(1, 100) as f32);
             return Ok(made.map_err(|error| format!("{error:?}"))?.to_vec());
         }
         Format::Mp4 | Format::Mov | Format::Gif => unreachable!("videos are written by ffmpeg"),
@@ -545,12 +621,19 @@ mod tests {
 
     #[test]
     fn repeats_become_one_run() {
-        let frames = ["a", "a", "b", "a"].map(PathBuf::from);
-        let summary = |gains: &[f32]| -> Vec<_> {
-            runs(&frames, gains, &[]).iter().map(|run| (run.first, run.count)).collect()
+        let summary = |gains: &[f32], looks: [u64; 4]| -> Vec<_> {
+            let spec = ExportSpec {
+                frames: ["a", "a", "b", "a"].map(PathBuf::from).to_vec(),
+                gains: gains.to_vec(),
+                over: Some(crate::Over { looks: looks.to_vec(), paint: Box::new(|_, _, _| Ok(())) }),
+                fps: 12.0, width: 2, height: 2, whole: None, parts: Vec::new(), ground: None, format: Format::Png,
+                encoding: Default::default(), sound: None, out: PathBuf::new(), name: String::new(),
+            };
+            runs(&spec).iter().map(|run| (run.first, run.count)).collect()
         };
-        assert_eq!(summary(&[]), [(0, 2), (2, 1), (3, 1)]);
-        assert_eq!(summary(&[1.0, 1.1, 1.0, 1.0]), [(0, 1), (1, 1), (2, 1), (3, 1)]);
+        assert_eq!(summary(&[], [0; 4]), [(0, 2), (2, 1), (3, 1)]);
+        assert_eq!(summary(&[1.0, 1.1, 1.0, 1.0], [0; 4]), [(0, 1), (1, 1), (2, 1), (3, 1)]);
+        assert_eq!(summary(&[], [5, 6, 6, 6]), [(0, 1), (1, 1), (2, 1), (3, 1)]);
     }
 
     #[test]

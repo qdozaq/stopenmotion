@@ -4,7 +4,11 @@ What changed, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why. What is
 
 ## Next
 
-- **Sketch layers:** draw over the picture, frame by frame, as notes or to plan poses and timing, also on frames that are not captured yet. "Add layer", Sketch, or `Q`. Pencil, line, arrow, rectangle, ellipse and eraser (`J`). Each sketch is held until the next one, or shows on its own frame only. The one before and the one after shine through while you draw. In the timeline each is a dot that you can drag, and "Expose on" puts them all on 1s to 4s. They are never exported. Projects with one cannot be opened by older versions.
+- **Sketch layers:** draw over the picture, frame by frame, as notes or to plan poses and timing, also on frames that are not captured yet. "Add layer", Sketch, or `Q`. Pencil, line, arrow, rectangle, ellipse and eraser (`J`). Each sketch is a frame of its own in the timeline and is held until the next one; drag it, or its right edge, to time it. The one before and the one after shine through while you draw, and "Expose on" puts them all on 1s to 4s.
+- **Every layer is a reference or exported.** Video, images and sketches can be in the film, over the captured frames and in the order of the timeline, with their keyframes; audio can be a reference. The button at the head of a layer switches.
+- **Several exports at once:** the film, the captured frames alone, and each exported layer alone, with a transparent background in PNG, TIFF, WebP and ProRes 4444.
+- **Sharper layers:** new images are kept at up to 3840 pixels and video at up to 1920, instead of 1280.
+- Projects with a sketch or an exported layer cannot be opened by older versions.
 - **Keyframes are where their frame begins** in the timeline, in line with motion paths, sketches and the playhead, and no longer in the middle of the frame.
 - **Planned frames show the last captured one,** darker, behind the sketches.
 - **Phones:** when the firewall of the computer keeps them away, the dialog with the code says so, and what to do.

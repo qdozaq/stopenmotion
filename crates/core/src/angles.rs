@@ -92,7 +92,7 @@ impl Project {
 
     /// Whether a clip has to do with the angle that is shown. Sounds are for all.
     pub fn shows(&self, overlay: &Overlay) -> bool {
-        overlay.in_film() || overlay.angle == self.view
+        overlay.is_sound() || overlay.angle == self.view
     }
 
     /// Adds an angle and shows it. None if there are as many as there can be.
@@ -120,7 +120,7 @@ impl Project {
                 self.remove(i, i);
             }
         }
-        self.overlays.retain(|o| o.in_film() || o.angle != id);
+        self.overlays.retain(|o| o.is_sound() || o.angle != id);
         self.close_rows();
         if self.view == id {
             self.view = 0;

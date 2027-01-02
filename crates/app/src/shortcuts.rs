@@ -210,7 +210,7 @@ commands! {
     "View" {
         Onion "Onion skinning" ["S"],
         Grid "Grid" ["D"],
-        Layers "Visual layers" ["R"],
+        Layers "References" ["R"],
         Deflicker "Deflicker" ["E"],
         Monitor "Monitor view" ["Z"],
         Fit "Zoom timeline to fit" ["W"],
