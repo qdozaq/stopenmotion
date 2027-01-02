@@ -79,7 +79,7 @@ pub struct Settings {
     /// How exports are compressed, where that was changed.
     pub encoding: std::collections::BTreeMap<stopenmotion_media::Format, stopenmotion_media::encoding::Encoding>,
     pub timeline_zoom: f32,
-    /// What drawings are made with.
+    /// What sketches are made with.
     #[serde(deserialize_with = "crate::panels::lenient")]
     pub brush: Brush,
     /// Whether to look for new versions of the app now and then.

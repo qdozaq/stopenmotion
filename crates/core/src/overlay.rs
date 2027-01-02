@@ -1,8 +1,8 @@
-//! Clips on the layers of the timeline: videos, pictures, motion paths and drawings to animate along with,
+//! Clips on the layers of the timeline: videos, pictures, motion paths and sketches to animate along with,
 //! which are laid over the picture and never part of the film, and the sounds, which can be.
 
 use crate::animate::{HOME, Keyframes};
-use crate::{MotionPath, Sketch};
+use crate::{MotionPath, SketchLayer};
 use crate::guide::MAX_TICKS;
 use crate::sketch::MAX_FRAMES;
 use crate::pt::{Pt, pt};
@@ -29,8 +29,9 @@ pub enum Kind {
     Sound,
     /// A motion path, with a tick for each frame it lasts.
     Path,
-    /// Drawn by hand, frame by frame.
-    Drawing,
+    /// Drawn by hand, frame by frame. They were once called drawings.
+    #[serde(alias = "drawing")]
+    Sketch,
 }
 
 /// How many "frames" a second of sound has. Fine enough for any cut to be exact to the ear.
@@ -38,7 +39,7 @@ pub const SOUND_UNITS: f64 = 100.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
-/// A clip on a layer: a video or image, audio, a motion path, or drawings.
+/// A clip on a layer: a video or image, audio, a motion path, or sketches.
 pub struct Overlay {
     pub id: u64,
     pub kind: Kind,
@@ -94,9 +95,9 @@ pub struct Overlay {
     /// Of a path only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<MotionPath>,
-    /// Of a drawing layer only.
+    /// Of a sketch layer only.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sketch: Option<Sketch>,
+    pub sketch: Option<SketchLayer>,
     /// Its layer in the timeline. Row 0 is at the top, and in front in the picture.
     pub row: usize,
 }
@@ -311,7 +312,7 @@ impl Overlay {
             self.start = start;
             return;
         }
-        if self.is_drawing() {
+        if self.is_sketch() {
             // What is beyond its ends stays, for when it is made longer again.
             let last = self.start + self.pass(project_fps);
             let most = i64::from(MAX_FRAMES);
@@ -369,7 +370,7 @@ impl Overlay {
 
     /// Size at scale 1: as large as fits inside a picture of `aspect`.
     pub fn fitted(&self, aspect: f32) -> Pt {
-        if self.is_drawing() {
+        if self.is_sketch() {
             return pt(aspect, 1.0);
         }
         let own = self.width.max(1) as f32 / self.height.max(1) as f32;
@@ -380,7 +381,7 @@ impl Overlay {
     pub fn corners(&self, aspect: f32) -> [Pt; 4] {
         let half = self.fitted(aspect) * 0.5;
         // What is drawn is where it was drawn, whatever shape the picture has.
-        let middle = if self.is_drawing() { half } else { HOME };
+        let middle = if self.is_sketch() { half } else { HOME };
         [pt(-half.x, -half.y), pt(half.x, -half.y), half, pt(-half.x, half.y)].map(|c| middle + c)
     }
 

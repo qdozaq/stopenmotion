@@ -4,7 +4,7 @@ use crate::{Angle, Onion, Overlay, Pictures};
 use serde::{Deserialize, Serialize};
 
 /// 2 has angles, 4 has motion paths as layers. Projects without are still saved as 1, which older
-/// versions can open. 5 has animated layers, 6 has drawings.
+/// versions can open. 5 has animated layers, 6 has sketches.
 /// 3 had titles for a few days: such a project is left alone rather than opened without them.
 pub const VERSION: u32 = 6;
 pub const MIN_FPS: f64 = 1.0;
@@ -549,7 +549,7 @@ fn sanitize_path(path: &mut crate::MotionPath) {
 
 pub fn sanitize_overlay(o: &mut Overlay) {
     use crate::Timing;
-    if o.is_drawing() {
+    if o.is_sketch() {
         o.sketch.get_or_insert_default().sanitize();
         (o.looped, o.length) = (false, None);
     } else {

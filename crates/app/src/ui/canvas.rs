@@ -200,7 +200,7 @@ impl Canvas {
                         painter.multiply_opacity(if faint { 0.4 } else { 1.0 });
                         paint_ticks(&painter, view.on(engine, layer), path, now, engine.project.per_picture);
                     }
-                    None if layer.is_drawing() => paint_drawing(&picture, view, engine, images, layer),
+                    None if layer.is_sketch() => paint_sketch(&picture, view, engine, images, layer),
                     None => paint_overlay(&picture, view, engine, images, layer),
                 }
             }
@@ -432,7 +432,7 @@ impl Canvas {
 
     fn sketch(&mut self, ui: &mut Ui, painter: &Painter, view: View, response: &Response, engine: &Engine, out: &mut Actions) {
         let brush = engine.settings.brush;
-        let layer = engine.chosen().filter(|o| o.is_drawing());
+        let layer = engine.chosen().filter(|o| o.is_sketch());
         let time = engine.time();
         let on = layer.map_or(view, |o| view.on(engine, o));
         let problem = layer.and_then(|o| match () {
@@ -469,7 +469,7 @@ impl Canvas {
             } else if stroke.time != time {
                 // What it was to take away is out of sight.
                 self.stroke = None;
-            } else if stroke.points.len() > stroke.done && layer.is_some_and(|o| o.drawing_on(time)) {
+            } else if stroke.points.len() > stroke.done && layer.is_some_and(|o| o.sketched_on(time)) {
                 let points = stroke.points[stroke.done.saturating_sub(1)..].to_vec();
                 stroke.done = stroke.points.len();
                 out.push(Action::Erase { id: stroke.layer, frame: Some(time), points, width: stroke.width });
@@ -492,11 +492,11 @@ impl Canvas {
         }
         let text = match (problem, layer) {
             (Some(problem), _) => problem,
-            (_, None) if erasing => "No drawing layer".to_owned(),
-            (_, None) => format!("Frame {}: starts a new drawing layer", time + 1),
-            (_, Some(o)) if o.drawing_on(time) => format!("{}, frame {}", o.name, time + 1),
-            (_, Some(o)) if erasing => format!("{}: no drawing on frame {}", o.name, time + 1),
-            (_, Some(o)) => format!("{}, frame {}: new drawing", o.name, time + 1),
+            (_, None) if erasing => "No sketch layer".to_owned(),
+            (_, None) => format!("Frame {}: starts a new sketch layer", time + 1),
+            (_, Some(o)) if o.sketched_on(time) => format!("{}, frame {}", o.name, time + 1),
+            (_, Some(o)) if erasing => format!("{}: no sketch on frame {}", o.name, time + 1),
+            (_, Some(o)) => format!("{}, frame {}: new sketch", o.name, time + 1),
         };
         // Out of the way of the hand.
         let at = view.rect.center_bottom() - vec2(0.0, 22.0);
@@ -618,7 +618,7 @@ impl Canvas {
                 let keys = if modifiers.shift { toggled(&engine.keyed, key) } else { key.collect() };
                 out.push(Action::SelectKeyframes { keys });
             }
-            Some(Drag::Move { pose, .. }) if response.double_clicked() && pose.layer.is_drawing() => {
+            Some(Drag::Move { pose, .. }) if response.double_clicked() && pose.layer.is_sketch() => {
                 out.push(Action::SetTool { tool: Tool::Draw });
             }
             // Alt-click switches a point between a corner and a curve.
@@ -658,7 +658,7 @@ fn laid_over(engine: &Engine, overlay: &Overlay) -> bool {
 fn hits(view: View, engine: &Engine, layer: &Overlay, at: Pos2) -> bool {
     let on = view.on(engine, layer);
     let p = on.to_canvas(at);
-    if !layer.is_drawing() {
+    if !layer.is_sketch() {
         return layer.contains(p, engine.project.aspect());
     }
     let near = GRAB * 0.8 * on.point(at);
@@ -1101,7 +1101,7 @@ fn paint_overlay(painter: &Painter, view: View, engine: &Engine, images: &mut Im
 
 /// The strokes on this frame. While one draws on the layer: only its own, with those before and after it
 /// shining through, as on a light table.
-fn paint_drawing(painter: &Painter, view: View, engine: &Engine, images: &mut Images, layer: &Overlay) {
+fn paint_sketch(painter: &Painter, view: View, engine: &Engine, images: &mut Images, layer: &Overlay) {
     let time = engine.time();
     let on = view.on(engine, layer);
     let opacity = layer.value(Property::Opacity, time as f64).get(0);
@@ -1114,16 +1114,16 @@ fn paint_drawing(painter: &Painter, view: View, engine: &Engine, images: &mut Im
     };
     let away = engine.playing() || engine.ui.big || engine.ui.simple;
     if engine.tool != Tool::Draw || away || engine.selected != Selected::Overlay(layer.id) {
-        let shown = sketch.shown(time - layer.start).map(|i| sketch.drawings[i].at);
+        let shown = sketch.shown(time - layer.start).map(|i| sketch.sketches[i].at);
         return layer.strokes_at(time).into_iter().for_each(|strokes| paint(shown.unwrap_or(0), strokes, None, opacity));
     }
     let at = time - layer.start;
     for (i, away) in sketch.skins(at) {
         let tint = if away < 0 { theme::EARLIER } else { theme::LATER };
-        paint(sketch.drawings[i].at, &sketch.drawings[i].strokes, Some(tint), opacity * 0.6 * 0.65f32.powi(away.abs() - 1));
+        paint(sketch.sketches[i].at, &sketch.sketches[i].strokes, Some(tint), opacity * 0.6 * 0.65f32.powi(away.abs() - 1));
     }
     if let Some(i) = sketch.own(at) {
-        paint(at, &sketch.drawings[i].strokes, None, opacity);
+        paint(at, &sketch.sketches[i].strokes, None, opacity);
     }
 }
 

@@ -507,8 +507,8 @@ fn delete_name(engine: &Engine) -> &'static str {
     if engine.keys_come_first() {
         return if engine.keyed.len() > 1 { "Delete keyframes" } else { "Delete keyframe" };
     }
-    if engine.drawing_comes_first() {
-        return "Delete drawing";
+    if engine.sketch_comes_first() {
+        return "Delete sketch";
     }
     if let (None, Selected::Overlay(_)) = (engine.picked, engine.selected) {
         return "Delete layer";

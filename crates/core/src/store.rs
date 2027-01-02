@@ -112,7 +112,7 @@ impl serde_json::ser::Formatter for Lines {
 /// Writes through a temporary file, so a crash leaves the old project or the new one, never half.
 pub fn save(dir: &Path, project: &Project) -> io::Result<()> {
     fs::create_dir_all(frames_dir(dir))?;
-    let version = if project.overlays.iter().any(|o| o.is_drawing()) {
+    let version = if project.overlays.iter().any(|o| o.is_sketch()) {
         6
     } else if project.overlays.iter().any(|o| o.is_animated() || o.path.as_ref().is_some_and(|p| p.easing == crate::Easing::Hold)) {
         5
@@ -240,7 +240,7 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     }
     guides_to_layers(&mut json);
     let mut project: Project = serde_json::from_value(json).map_err(damaged)?;
-    project.overlays.retain(|o| o.is_path() || o.is_drawing() || is_plain(&o.dir) && is_plain(&o.ext));
+    project.overlays.retain(|o| o.is_path() || o.is_sketch() || is_plain(&o.dir) && is_plain(&o.ext));
     project.sanitize();
     for i in (0..project.frames.len()).rev() {
         let frame = &mut project.frames[i];
@@ -329,14 +329,14 @@ mod tests {
     }
 
     #[test]
-    fn drawings_are_saved_short_and_only_newer_apps_open_them() {
+    fn sketches_are_saved_short_and_only_newer_apps_open_them() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = Project { name: "Plan".into(), ..Default::default() };
         let stroke = crate::Stroke { points: (0..500).map(|i| crate::pt::pt(i as f32 / 1000.0, 0.1234)).collect(), arrow: true, ..Default::default() };
-        let mut sketch = crate::Sketch::default();
+        let mut sketch = crate::SketchLayer::default();
         sketch.change(3, |strokes| strokes.extend([stroke.clone(), stroke]));
         sketch.change(9, |_| {});
-        p.overlays.push(Overlay { id: 7, kind: Kind::Drawing, sketch: Some(sketch), ..Default::default() });
+        p.overlays.push(Overlay { id: 7, kind: Kind::Sketch, sketch: Some(sketch), ..Default::default() });
         p.sanitize();
         save(dir.path(), &p).unwrap();
         let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
@@ -344,6 +344,11 @@ mod tests {
         assert!(text.len() < 20_000 && text.lines().count() < 120, "{} {}", text.len(), text.lines().count());
         assert!(text.starts_with("{\n  \"version\": 6,\n  \"name\": \"Plan\","), "{text:.60}");
         assert!(text.contains("[0.499,0.1234]") && text.ends_with("\n}"));
+        assert_eq!(load(dir.path()).unwrap().project, Project { version: 6, ..p.clone() });
+        // Sketches were called drawings at first.
+        let old = text.replace("\"kind\": \"sketch\"", "\"kind\": \"drawing\"").replace("\"sketches\"", "\"drawings\"");
+        assert!(old.contains("\"drawing\"") && old.contains("\"drawings\""));
+        fs::write(dir.path().join(FILE), old).unwrap();
         assert_eq!(load(dir.path()).unwrap().project, Project { version: 6, ..p.clone() });
         // All others look as they always did.
         p.overlays.clear();

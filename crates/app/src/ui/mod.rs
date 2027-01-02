@@ -729,13 +729,13 @@ impl App {
                 brush.sanitize();
                 out.push(Action::SetBrush { brush });
             }
-            Command::RepeatDrawing => {
-                if let Some(o) = engine.chosen().filter(|o| o.is_drawing() && !o.drawing_on(engine.time())) {
-                    out.push(Action::MoveDrawing { id: Some(o.id), from: engine.time() - 1, to: engine.time(), copy: true });
+            Command::RepeatSketch => {
+                if let Some(o) = engine.chosen().filter(|o| o.is_sketch() && !o.sketched_on(engine.time())) {
+                    out.push(Action::MoveSketch { id: Some(o.id), from: engine.time() - 1, to: engine.time(), copy: true });
                 }
             }
-            Command::BlankDrawing => {
-                if let Some(o) = engine.chosen().filter(|o| o.is_drawing()) {
+            Command::BlankSketch => {
+                if let Some(o) = engine.chosen().filter(|o| o.is_sketch()) {
                     out.push(Action::Draw { id: Some(o.id), frame: None, strokes: Vec::new(), replace: true });
                 }
             }
@@ -838,10 +838,10 @@ fn delete_near(engine: &Engine) -> Option<Action> {
     if engine.keys_come_first() {
         return Some(Action::DeleteKeyframes { keys: None });
     }
-    if engine.drawing_comes_first() {
+    if engine.sketch_comes_first() {
         // While one draws, never the whole layer.
-        let here = engine.chosen().is_some_and(|o| o.drawing_on(engine.time()));
-        return here.then_some(Action::DeleteDrawing { id: None, frame: None });
+        let here = engine.chosen().is_some_and(|o| o.sketched_on(engine.time()));
+        return here.then_some(Action::DeleteSketch { id: None, frame: None });
     }
     if let (None, Selected::Overlay(id)) = (engine.picked, engine.selected) {
         return Some(Action::DeleteOverlay { id });

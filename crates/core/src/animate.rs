@@ -471,7 +471,7 @@ impl Overlay {
     /// What of it can be animated. The opacity of a path is that of its color.
     pub fn properties(&self) -> &'static [Property] {
         match self.kind {
-            crate::Kind::Picture | crate::Kind::Drawing => &Property::ALL,
+            crate::Kind::Picture | crate::Kind::Sketch => &Property::ALL,
             crate::Kind::Path => &[Property::Position, Property::Scale, Property::Rotation],
             crate::Kind::Sound => &[],
         }

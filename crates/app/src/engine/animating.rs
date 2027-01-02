@@ -167,9 +167,9 @@ impl Engine {
                     Selected::Overlay(id) => o.id == id,
                     Selected::None => o.visible && self.project.shows(o),
                 });
-                let drawn = |o: &Overlay| o.sketch.iter().flat_map(|s| &s.drawings).map(|d| d.at).collect::<Vec<_>>();
-                let drawings = layers.clone().flat_map(|o| drawn(o).into_iter().map(|at| o.start + at).filter(|f| o.drawing_on(*f)));
-                let frames = layers.flat_map(|o| o.keyframes.all().map(|(_, k)| o.start + k.at)).chain(drawings).filter(|f| *f >= 0);
+                let drawn = |o: &Overlay| o.sketch.iter().flat_map(|s| &s.sketches).map(|d| d.at).collect::<Vec<_>>();
+                let sketches = layers.clone().flat_map(|o| drawn(o).into_iter().map(|at| o.start + at).filter(|f| o.sketched_on(*f)));
+                let frames = layers.flat_map(|o| o.keyframes.all().map(|(_, k)| o.start + k.at)).chain(sketches).filter(|f| *f >= 0);
                 let next = if forward { frames.filter(|f| *f > time).min() } else { frames.filter(|f| *f < time).max() };
                 if let Some(frame) = next {
                     // The layer stays chosen, to go on with it.

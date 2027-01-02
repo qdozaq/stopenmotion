@@ -64,7 +64,7 @@ struct View {
 
 impl View {
     fn x(&self, frame: f64) -> f32 {
-        // In the middle of a frame, as in the timeline.
+        // Where a frame begins, as in the timeline.
         self.plot.left() + ((frame - self.span.0) / (self.span.1 - self.span.0)) as f32 * self.plot.width()
     }
     fn y(&self, value: f64) -> f32 {

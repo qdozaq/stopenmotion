@@ -4,8 +4,9 @@ What changed, newest first. [docs/PRODUCT.md](docs/PRODUCT.md) says why. What is
 
 ## Next
 
-- **Drawing layers:** draw over the picture, frame by frame, as notes or to plan poses and timing, also on frames that are not captured yet. "Add layer", Drawing, or `Q`. Pencil, line, arrow, rectangle, ellipse and eraser (`J`). Each drawing is held until the next one, or shows on its own frame only. The one before and the one after shine through while you draw. In the timeline each is a dot that you can drag, and "Expose on" puts them all on 1s to 4s. They are never exported. Projects with one cannot be opened by older versions.
-- **Planned frames show the last captured one,** darker, behind the drawings.
+- **Sketch layers:** draw over the picture, frame by frame, as notes or to plan poses and timing, also on frames that are not captured yet. "Add layer", Sketch, or `Q`. Pencil, line, arrow, rectangle, ellipse and eraser (`J`). Each sketch is held until the next one, or shows on its own frame only. The one before and the one after shine through while you draw. In the timeline each is a dot that you can drag, and "Expose on" puts them all on 1s to 4s. They are never exported. Projects with one cannot be opened by older versions.
+- **Keyframes are where their frame begins** in the timeline, in line with motion paths, sketches and the playhead, and no longer in the middle of the frame.
+- **Planned frames show the last captured one,** darker, behind the sketches.
 - **Phones:** when the firewall of the computer keeps them away, the dialog with the code says so, and what to do.
 
 ## 0.1.1, 1 January 2027

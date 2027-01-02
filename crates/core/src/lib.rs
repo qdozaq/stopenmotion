@@ -20,4 +20,4 @@ pub use onion::Onion;
 pub use overlay::{Kind, Overlay, Timing};
 pub use project::{Frame, Project, Slot, TakenOut};
 pub use pt::Pt;
-pub use sketch::{Sketch, Stroke};
+pub use sketch::{SketchLayer, Stroke};

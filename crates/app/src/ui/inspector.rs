@@ -383,7 +383,7 @@ fn brightness(f: &mut Flow, engine: &Engine, out: &mut Actions) {
 fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     let Some(overlay) = chosen(engine) else {
         if engine.tool == Tool::Draw {
-            f.add(|ui| ui.weak("Draw in the viewer to add a drawing layer."));
+            f.add(|ui| ui.weak("Draw in the viewer to add a sketch layer."));
             brush_fields(f, engine, out);
             return;
         }
@@ -396,10 +396,10 @@ fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
         ui.push_id(overlay.id, |ui| name_field(ui, &mut edited.name, width));
     });
     f.enabled = !overlay.locked;
-    if overlay.is_drawing() {
+    if overlay.is_sketch() {
         // First, as it is what one comes here for.
         brush_fields(f, engine, out);
-        drawing_fields(f, engine, overlay, &mut edited, out);
+        sketch_fields(f, engine, overlay, &mut edited, out);
     }
     // What moves is shown as it is now, and a change to it is a keyframe here.
     let time = engine.time();
@@ -412,7 +412,7 @@ fn layer(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     }
     match overlay.kind {
         Kind::Path => path_fields(f, engine, &mut edited),
-        Kind::Drawing => split(f, engine, overlay, out),
+        Kind::Sketch => split(f, engine, overlay, out),
         Kind::Sound => {
             timing_fields(f, engine, &mut edited, out);
             sound_fields(f, engine, &mut edited, out);
@@ -551,67 +551,67 @@ fn brush_fields(f: &mut Flow, engine: &Engine, out: &mut Actions) {
     }
 }
 
-/// The drawing on this frame, and how they all are shown.
-fn drawing_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Overlay, out: &mut Actions) {
+/// The sketch on this frame, and how they all are shown.
+fn sketch_fields(f: &mut Flow, engine: &Engine, layer: &Overlay, edited: &mut Overlay, out: &mut Actions) {
     let (Some(old), Some(sketch)) = (&layer.sketch, &mut edited.sketch) else { return };
     let (id, time) = (Some(layer.id), engine.time());
     let at = time - layer.start;
-    let own = layer.drawing_on(time);
-    let before = old.drawings.iter().rfind(|d| d.at < at).map(|d| layer.start + d.at);
+    let own = layer.sketched_on(time);
+    let before = old.sketches.iter().rfind(|d| d.at < at).map(|d| layer.start + d.at);
     // One line, whatever it says, as it changes with every frame.
     f.add(|ui| ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if icon_button(ui, icon::TRASH, "Delete drawing", false, own).clicked() {
-            out.push(Action::DeleteDrawing { id, frame: Some(time) });
+        if icon_button(ui, icon::TRASH, "Delete sketch", false, own).clicked() {
+            out.push(Action::DeleteSketch { id, frame: Some(time) });
         }
-        if icon_button(ui, icon::FILE_DASHED, &engine.hint("Blank drawing: shows nothing until the next one", Command::BlankDrawing), false, !own).clicked() {
+        if icon_button(ui, icon::FILE_DASHED, &engine.hint("Blank sketch: shows nothing until the next one", Command::BlankSketch), false, !own).clicked() {
             out.push(Action::Draw { id, frame: Some(time), strokes: Vec::new(), replace: true });
         }
-        if icon_button(ui, icon::COPY, &engine.hint("Copy previous drawing to this frame", Command::RepeatDrawing), false, !own && before.is_some()).clicked()
+        if icon_button(ui, icon::COPY, &engine.hint("Copy previous sketch to this frame", Command::RepeatSketch), false, !own && before.is_some()).clicked()
             && let Some(from) = before
         {
-            out.push(Action::MoveDrawing { id, from, to: time, copy: true });
+            out.push(Action::MoveSketch { id, from, to: time, copy: true });
         }
-        if icon_button(ui, icon::CARET_RIGHT, &engine.hint("Next drawing", Command::NextKeyframe), false, old.drawings.iter().any(|d| d.at > at && layer.drawing_on(layer.start + d.at))).clicked() {
+        if icon_button(ui, icon::CARET_RIGHT, &engine.hint("Next sketch", Command::NextKeyframe), false, old.sketches.iter().any(|d| d.at > at && layer.sketched_on(layer.start + d.at))).clicked() {
             out.push(Action::StepKeyframe { forward: true });
         }
-        if icon_button(ui, icon::CARET_LEFT, &engine.hint("Previous drawing", Command::PreviousKeyframe), false, before.is_some()).clicked() {
+        if icon_button(ui, icon::CARET_LEFT, &engine.hint("Previous sketch", Command::PreviousKeyframe), false, before.is_some()).clicked() {
             out.push(Action::StepKeyframe { forward: false });
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let visible = old.visible();
             let count = visible.len();
             let text = match old.own(at).filter(|_| own) {
-                Some(i) if old.drawings[i].strokes.is_empty() => format!("Blank, {} of {count}", i + 1 - visible.start),
-                Some(i) => format!("Drawing {} of {count}", i + 1 - visible.start),
+                Some(i) if old.sketches[i].strokes.is_empty() => format!("Blank, {} of {count}", i + 1 - visible.start),
+                Some(i) => format!("Sketch {} of {count}", i + 1 - visible.start),
                 None => match before.filter(|_| layer.strokes_at(time).is_some()) {
                     Some(from) => format!("Held from {}", from + 1),
-                    None => "No drawing here".to_owned(),
+                    None => "No sketch here".to_owned(),
                 },
             };
             ui.add(egui::Label::new(text).truncate());
         });
     }));
     f.add(|ui| {
-        ui.checkbox(&mut sketch.hold, "Hold each drawing until the next")
-            .on_hover_text("For poses and timing. Off: each drawing shows on its own frame only, like a note.")
+        ui.checkbox(&mut sketch.hold, "Hold each sketch until the next")
+            .on_hover_text("For poses and timing. Off: each sketch shows on its own frame only, like a note.")
     });
-    let tip = "Re-times all drawings of this layer, from the first one: each is shown for this many frames.";
-    let visible = &old.drawings[old.visible()];
+    let tip = "Re-times all sketches of this layer, from the first one: each is shown for this many frames.";
+    let visible = &old.sketches[old.visible()];
     tipped_row(f, "Expose on", tip, |ui, tip| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.spacing_mut().button_padding.x = 5.0;
         for frames in 1..=4u32 {
             let even = visible.len() > 1 && visible.windows(2).all(|d| d[1].at - d[0].at == i64::from(frames));
             let button = egui::Button::selectable(even, format!("{frames}s")).min_size(vec2(24.0, 24.0));
-            if ui.add_enabled(visible.len() > 1, button).on_hover_text(tip).accessible_name(format!("Expose drawings on {frames}s")).clicked() {
-                out.push(Action::ExposeDrawings { id, frames });
+            if ui.add_enabled(visible.len() > 1, button).on_hover_text(tip).accessible_name(format!("Expose sketches on {frames}s")).clicked() {
+                out.push(Action::ExposeSketches { id, frames });
             }
         }
     });
-    let tip = "Drawings that shine through while you draw: how many before this frame, and how many after.";
+    let tip = "Sketches that shine through while you draw: how many before this frame, and how many after.";
     tipped_row(f, "Onion skin", tip, |ui, tip| {
-        for (n, prefix, name) in [(0, "before ", "Drawings before"), (1, "after ", "Drawings after")] {
+        for (n, prefix, name) in [(0, "before ", "Sketches before"), (1, "after ", "Sketches after")] {
             let field = DragValue::new(&mut sketch.onion[n]).range(0..=sketch::MAX_ONION).speed(0.05).prefix(prefix);
             ui.add(field).on_hover_text(tip).accessible_name(name);
         }

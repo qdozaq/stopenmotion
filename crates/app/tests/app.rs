@@ -2839,13 +2839,22 @@ fn keyframes_are_moved_and_shaped_in_the_timeline_and_the_panel() {
     // The layer has opened, with a line for the property.
     let name = rect_of(&app, "Rotation keyframes of Test clip");
     let y = (name[1] + name[3]) / 2.0;
-    let x = |frame: i64| app.clips()(frame as f64 + 0.47, 0)[0];
+    // They are where their frame begins.
+    let x = |frame: i64| app.clips()(frame as f64, 0)[0];
     let clip = middle(rect_of(&app, "Layer Test clip"))[1];
     assert!(y > clip + 15.0);
     // Selected, it is in the panel, and Delete is about it.
     let state = app.input(json!({ "click": [x(10), y] }));
     assert_eq!(state["selected_keyframes"], json!([{ "layer": id, "property": "rotation", "frame": 10 }]));
     assert!(shows("Rotation keyframe") && shows("Delete keyframe"));
+    // Grabbed a little beside its middle, it stays until it is nearer to another frame.
+    let cell = x(1) - x(0);
+    for by in [-6.0, 6.0] {
+        let from = x(10) + by;
+        let moves = [from + 12.0, from + cell * 0.4, from - cell * 0.4, from].map(|x| json!({ "move": [x, y] }));
+        let state = app.input(std::iter::once(json!({ "press": [from, y] })).chain(moves).chain([json!({ "release": [from, y] })]).collect());
+        assert_eq!(keyframes(&state, "rotation"), [(2, 0.0), (10, 80.0)]);
+    }
     // Dragged past nothing and onto another frame.
     let state = app.input(json!({ "drag": [[x(10), y], [x(13), y]] }));
     assert_eq!((keyframes(&state, "rotation"), &state["selected_keyframes"][0]["frame"]), (vec![(2, 0.0), (13, 80.0)], &json!(13)));
@@ -2878,7 +2887,7 @@ fn a_closed_layer_shows_a_summary_of_its_keyframes() {
     app.input(json!({ "click": "Hide keyframes of Test clip" }));
     let bottom = rect_of(&app, "Layer Test clip")[3] - 8.0;
     // Both that are on that frame, and the clip beside them can still be moved.
-    let at = [app.clips()(10.47, 0)[0], bottom];
+    let at = [app.clips()(10.0, 0)[0], bottom];
     let state = app.input(json!({ "click": at }));
     assert_eq!(state["selected_keyframes"].as_array().unwrap().len(), 2);
     let from = app.clips()(4.0, 0);
@@ -3186,12 +3195,12 @@ fn what_is_locked_is_left_out_of_a_selection() {
     assert!(app.fail(json!({ "type": "delete_keyframes" })).contains("locked"));
 }
 
-/// The drawings of the only drawing layer: on which frame of the film, and how many strokes.
-fn drawings(state: &Value) -> Vec<(i64, usize)> {
+/// The sketches of the only sketch layer: on which frame of the film, and how many strokes.
+fn sketches(state: &Value) -> Vec<(i64, usize)> {
     let layers = state["project"]["overlays"].as_array().unwrap();
-    let layer = layers.iter().find(|o| o["kind"] == "drawing").expect("a drawing layer");
+    let layer = layers.iter().find(|o| o["kind"] == "sketch").expect("a sketch layer");
     let start = layer["start"].as_i64().unwrap();
-    layer["sketch"]["drawings"].as_array().unwrap().iter().map(|d| (start + d["at"].as_i64().unwrap(), d["strokes"].as_array().unwrap().len())).collect()
+    layer["sketch"]["sketches"].as_array().unwrap().iter().map(|d| (start + d["at"].as_i64().unwrap(), d["strokes"].as_array().unwrap().len())).collect()
 }
 
 /// Draws with the mouse along these places in the picture.
@@ -3203,17 +3212,17 @@ fn by_hand(app: &App, points: &[[f64; 2]]) -> Value {
 }
 
 #[test]
-fn drawings_are_made_frame_by_frame_with_the_brush() {
+fn sketches_are_made_frame_by_frame_with_the_brush() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 6 }));
     let wave: Vec<[f64; 2]> = (0..40).map(|i| f64::from(i) / 40.0).map(|t| [0.3 + t, 0.5 + 0.1 * (t * 9.0).sin()]).collect();
     // The first stroke makes the layer, where the next frame will be.
     app.input(json!({ "key": "Q" }));
     let state = by_hand(&app, &wave);
-    assert_eq!((&state["tool"], drawings(&state)), (&json!("draw"), vec![(6, 1)]));
+    assert_eq!((&state["tool"], sketches(&state)), (&json!("draw"), vec![(6, 1)]));
     let layer = &state["project"]["overlays"][0];
-    assert_eq!((&layer["name"], &layer["opacity"], &layer["sketch"]["frames"]), (&json!("Drawing 1"), &json!(1.0), &json!(24)));
-    let points = layer["sketch"]["drawings"][0]["strokes"][0]["points"].as_array().unwrap();
+    assert_eq!((&layer["name"], &layer["opacity"], &layer["sketch"]["frames"]), (&json!("Sketch 1"), &json!(1.0), &json!(24)));
+    let points = layer["sketch"]["sketches"][0]["strokes"][0]["points"].as_array().unwrap();
     assert!((10..120).contains(&points.len()), "{}", points.len());
     let end = |p: &Value| (p[0].as_f64().unwrap() - 1.275).abs() < 0.005;
     assert!(end(&points[points.len() - 1]), "{points:?}");
@@ -3223,25 +3232,25 @@ fn drawings_are_made_frame_by_frame_with_the_brush() {
     by_hand(&app, &[[0.4, 0.4], [0.8, 0.41]]);
     app.input(json!({ "click": "Ellipse" }));
     let state = by_hand(&app, &[[0.4, 0.4], [0.8, 0.6]]);
-    assert_eq!(drawings(&state), [(6, 1), (8, 2)]);
-    let strokes = &state["project"]["overlays"][0]["sketch"]["drawings"][1]["strokes"];
+    assert_eq!(sketches(&state), [(6, 1), (8, 2)]);
+    let strokes = &state["project"]["overlays"][0]["sketch"]["sketches"][1]["strokes"];
     assert_eq!((&strokes[0]["arrow"], &strokes[0]["color"], strokes[1]["points"].as_array().unwrap().len()), (&json!(true), &json!([72, 214, 120]), 65));
-    assert_eq!(drawings(&app.input(json!({ "click": app.canvas()(1.0, 0.8) }))), [(6, 1), (8, 2)], "a click makes no ellipse");
+    assert_eq!(sketches(&app.input(json!({ "click": app.canvas()(1.0, 0.8) }))), [(6, 1), (8, 2)], "a click makes no ellipse");
 
     // The eraser cuts what it goes over, and a whole drag of it undoes at once.
     app.input(json!({ "key": "J" }));
     let state = by_hand(&app, &[[0.6, 0.3], [0.6, 0.35], [0.6, 0.38], [0.6, 0.42], [0.6, 0.46]]);
-    assert_eq!(drawings(&state), [(6, 1), (8, 4)], "the arrow and the ellipse are in two each");
-    assert_eq!(drawings(&app.input(json!({ "key": "U" }))), [(6, 1), (8, 2)]);
-    assert_eq!(drawings(&app.input(json!({ "key": "U" }))), [(6, 1), (8, 1)], "each stroke by itself");
+    assert_eq!(sketches(&state), [(6, 1), (8, 4)], "the arrow and the ellipse are in two each");
+    assert_eq!(sketches(&app.input(json!({ "key": "U" }))), [(6, 1), (8, 2)]);
+    assert_eq!(sketches(&app.input(json!({ "key": "U" }))), [(6, 1), (8, 1)], "each stroke by itself");
 
-    // Delete takes the drawing and never the layer, as long as one draws.
+    // Delete takes the sketch and never the layer, as long as one draws.
     let state = app.input(json!([{ "key": "Delete" }, { "key": "Delete" }]));
-    assert_eq!((drawings(&state), frames(&state)), (vec![(6, 1)], 6));
-    assert!(state["notices"].to_string().contains("Drawing on frame 9 deleted"), "{}", state["notices"]);
+    assert_eq!((sketches(&state), frames(&state)), (vec![(6, 1)], 6));
+    assert!(state["notices"].to_string().contains("Sketch on frame 9 deleted"), "{}", state["notices"]);
     // With the pencil a click is a dot. Esc puts it away, and the layer stays chosen.
     let state = app.input(json!([{ "key": "Q" }, { "click": app.canvas()(1.0, 0.8) }, { "key": "Escape" }]));
-    assert_eq!((drawings(&state), &state["tool"], &state["selected"]), (vec![(6, 1), (8, 1)], &json!("select"), &json!({ "overlay": layer["id"] })));
+    assert_eq!((sketches(&state), &state["tool"], &state["selected"]), (vec![(6, 1), (8, 1)], &json!("select"), &json!({ "overlay": layer["id"] })));
 
     // It is there after opening the project again.
     let (saved, dir) = (state["project"]["overlays"].clone(), state["dir"].clone());
@@ -3253,43 +3262,55 @@ fn drawings_are_made_frame_by_frame_with_the_brush() {
 }
 
 #[test]
-fn drawings_are_timed_in_the_timeline() {
+fn sketches_are_timed_in_the_timeline() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 20, "pos": 0, "ui": { "timeline_zoom": 40 } }));
     let stroke = json!([{ "points": [[0.2, 0.5], [1.0, 0.5]] }]);
     let draw = |frame: i64| json!({ "type": "draw", "frame": frame, "strokes": stroke });
     let state = app.act(json!([draw(2), draw(6), draw(7), { "type": "goto_frame", "frame": 0 }]));
-    assert_eq!(drawings(&state), [(2, 1), (6, 1), (7, 1)]);
+    assert_eq!(sketches(&state), [(2, 1), (6, 1), (7, 1)]);
     let at = app.clips();
-    // Its dot is at the top left of its cell.
-    let dot = |frame: f64| [at(frame, 0)[0] + 7.0, at(frame, 0)[1] - 7.0];
+    // Its dot is where its frame begins, at the top.
+    let dot = |frame: f64| [at(frame, 0)[0], at(frame, 0)[1] - 7.0];
+    // Also from a little to the left, where the frame before is.
+    app.input(json!({ "right_click": [dot(6.0)[0] - 5.0, dot(6.0)[1]] }));
+    assert!(app.get("/ui").to_string().contains("Delete sketch on frame 7"));
+    app.input(json!({ "key": "Escape" }));
+    // The first is at the edge of the clip, which can still be trimmed at its grip.
+    let (grip, first) = ([at(2.0, 0)[0] + 3.0, at(2.0, 0)[1]], [dot(2.0)[0] + 3.0, dot(2.0)[1]]);
+    let state = app.input(json!({ "drag": [grip, [grip[0] - 40.0, grip[1]]] }));
+    assert_eq!((sketches(&state)[0], &state["project"]["overlays"][0]["start"]), ((2, 1), &json!(1)));
+    app.input(json!({ "key": "U" }));
+    let state = app.input(json!({ "drag": [first, [first[0] + 40.0, first[1]]] }));
+    assert_eq!((sketches(&state)[0], &state["project"]["overlays"][0]["start"]), ((3, 1), &json!(2)));
+    app.input(json!({ "key": "U" }));
     let state = app.input(json!({ "drag": { "from": dot(6.0), "to": dot(4.0) } }));
-    assert_eq!((drawings(&state), &state["project"]["overlays"][0]["start"]), (vec![(2, 1), (4, 1), (7, 1)], &json!(2)));
+    assert_eq!((sketches(&state), &state["project"]["overlays"][0]["start"]), (vec![(2, 1), (4, 1), (7, 1)], &json!(2)));
     let state = app.input(json!({ "drag": { "from": dot(4.0), "to": dot(10.0), "modifiers": ["alt"] } }));
-    assert_eq!(drawings(&state), [(2, 1), (4, 1), (7, 1), (10, 1)], "a copy");
-    // A click goes there. Delete then means that drawing, and the button says so.
+    assert_eq!(sketches(&state), [(2, 1), (4, 1), (7, 1), (10, 1)], "a copy");
+    // A click goes there. Delete then means that sketch, and the button says so.
     let state = app.input(json!({ "click": dot(7.0) }));
     assert_eq!(state["playhead"]["pos"], 7);
-    assert!(app.get("/ui").to_string().contains("\"Delete drawing\""));
+    assert!(app.get("/ui").to_string().contains("\"Delete sketch\""));
     let state = app.input(json!({ "key": "Delete" }));
-    assert_eq!((drawings(&state), frames(&state)), (vec![(2, 1), (4, 1), (10, 1)], 20));
+    assert_eq!((sketches(&state), frames(&state)), (vec![(2, 1), (4, 1), (10, 1)], 20));
     // Elsewhere on the clip it is the clip that is dragged.
     let state = app.input(json!({ "drag": { "from": at(6.5, 0), "to": at(7.5, 0) } }));
-    assert_eq!(drawings(&state), [(3, 1), (5, 1), (11, 1)]);
+    assert_eq!(sketches(&state), [(3, 1), (5, 1), (11, 1)]);
     // From the menu at a frame.
     app.input(json!({ "right_click": at(8.5, 0) }));
-    assert_eq!(drawings(&app.input(json!({ "click": "Blank drawing on frame 9" }))), [(3, 1), (5, 1), (8, 0), (11, 1)]);
+    assert_eq!(sketches(&app.input(json!({ "click": "Blank sketch on frame 9" }))), [(3, 1), (5, 1), (8, 0), (11, 1)]);
     app.input(json!({ "right_click": at(14.5, 0) }));
-    assert_eq!(drawings(&app.input(json!({ "click": "Copy previous drawing to frame 15" }))), [(3, 1), (5, 1), (8, 0), (11, 1), (14, 1)]);
+    assert_eq!(sketches(&app.input(json!({ "click": "Copy previous sketch to frame 15" }))), [(3, 1), (5, 1), (8, 0), (11, 1), (14, 1)]);
     // All of them on twos, and along them with the keys.
-    let state = app.input(json!({ "click": "Expose drawings on 2s" }));
-    assert_eq!(drawings(&state), [(3, 1), (5, 1), (7, 0), (9, 1), (11, 1)]);
+    let state = app.input(json!({ "click": "Expose sketches on 2s" }));
+    assert_eq!(sketches(&state), [(3, 1), (5, 1), (7, 0), (9, 1), (11, 1)]);
     app.act(json!({ "type": "goto_frame", "frame": 5 }));
     let state = app.input(json!([{ "click": at(12.5, 0) }, { "key": "ArrowRight", "modifiers": ["alt"] }]));
     assert_eq!(state["playhead"]["pos"], 7);
     // Split, each part has its own.
     let state = app.act(json!({ "type": "cut_overlay", "at": 8 }));
-    let parts: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().map(|o| (o["start"].as_i64().unwrap(), o["sketch"]["drawings"].as_array().unwrap().len())).collect();
+    let parts: Vec<_> = state["project"]["overlays"].as_array().unwrap().iter().map(|o| (o["start"].as_i64().unwrap(), o["sketch"]["sketches"].as_array().unwrap().len())).collect();
     assert_eq!(parts, [(3, 3), (8, 3)]);
 }
 
@@ -3297,7 +3318,7 @@ fn drawings_are_timed_in_the_timeline() {
 fn what_is_higher_in_the_timeline_covers_what_is_lower() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 4, "pos": 1 }));
-    // Three kinds of layers over one place: a picture, a drawing and a motion path.
+    // Three kinds of layers over one place: a picture, a sketch and a motion path.
     let red = app.dir.path().join("red.png");
     image::RgbImage::from_pixel(160, 90, image::Rgb([200, 0, 0])).save(&red).unwrap();
     app.act(json!({ "type": "import_overlay", "source": red, "at": 0 }));
@@ -3311,7 +3332,7 @@ fn what_is_higher_in_the_timeline_covers_what_is_lower() {
         { "type": "draw", "frame": 0, "strokes": bar([0, 0, 200]) },
         { "type": "select", "item": "none" },
     ]));
-    assert_eq!(layers(&state), ["Drawing 2", "Drawing 1", "red"]);
+    assert_eq!(layers(&state), ["Sketch 2", "Sketch 1", "red"]);
     let seen = || {
         app.until("it is drawn", |s| s["idle"] == true);
         let [x, y] = app.canvas()(0.9, 0.5);
@@ -3321,46 +3342,46 @@ fn what_is_higher_in_the_timeline_covers_what_is_lower() {
     // By dragging its head, as one would.
     let head = |name: &str| middle(rect_of(&app, &format!("Layer {name}")));
     let to = |name: &str, by: f64| [head(name)[0], head(name)[1] + by];
-    let state = app.input(json!({ "drag": { "from": head("Drawing 2"), "to": to("Drawing 1", 9.0) } }));
-    assert_eq!((layers(&state), seen()), (vec!["Drawing 1".to_owned(), "Drawing 2".into(), "red".into()], [0, 200, 0]));
-    let state = app.input(json!({ "drag": { "from": head("red"), "to": to("Drawing 1", -9.0) } }));
-    assert_eq!((layers(&state), seen()), (vec!["red".to_owned(), "Drawing 1".into(), "Drawing 2".into()], [200, 0, 0]));
+    let state = app.input(json!({ "drag": { "from": head("Sketch 2"), "to": to("Sketch 1", 9.0) } }));
+    assert_eq!((layers(&state), seen()), (vec!["Sketch 1".to_owned(), "Sketch 2".into(), "red".into()], [0, 200, 0]));
+    let state = app.input(json!({ "drag": { "from": head("red"), "to": to("Sketch 1", -9.0) } }));
+    assert_eq!((layers(&state), seen()), (vec!["red".to_owned(), "Sketch 1".into(), "Sketch 2".into()], [200, 0, 0]));
 }
 
 #[test]
-fn a_drawing_layer_keeps_out_of_the_way_and_out_of_the_film() {
+fn a_sketch_layer_keeps_out_of_the_way_and_out_of_the_film() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 4, "overlay_frames": 12, "pos": 1 }));
     let line = json!([{ "points": [[0.5, 0.3], [1.3, 0.3]], "width": 0.01 }]);
     let state = app.act(json!({ "type": "draw", "strokes": line }));
-    let (drawing, video) = (state["selected"].clone(), json!({ "overlay": state["project"]["overlays"][0]["id"] }));
-    assert_ne!(drawing, video);
+    let (sketch, video) = (state["selected"].clone(), json!({ "overlay": state["project"]["overlays"][0]["id"] }));
+    assert_ne!(sketch, video);
     app.act(json!({ "type": "select", "item": "none" }));
     let at = app.canvas();
     // A click finds the stroke, and beside it what is under the layer.
-    assert_eq!(app.input(json!({ "click": at(0.9, 0.305) }))["selected"], drawing);
+    assert_eq!(app.input(json!({ "click": at(0.9, 0.305) }))["selected"], sketch);
     std::thread::sleep(Duration::from_millis(900));
     assert_eq!(app.input(json!({ "click": at(0.9, 0.5) }))["selected"], video);
     // Dragged, it moves as any layer does, and what is drawn then is where the pointer is.
     std::thread::sleep(Duration::from_millis(900));
     app.input(json!({ "click": at(0.9, 0.305) }));
     let state = app.input(json!({ "drag": { "from": at(0.9, 0.3), "to": at(0.9, 0.5) } }));
-    let moved = state["project"]["overlays"].as_array().unwrap().iter().find(|o| o["kind"] == "drawing").unwrap()["center"][1].as_f64().unwrap();
+    let moved = state["project"]["overlays"].as_array().unwrap().iter().find(|o| o["kind"] == "sketch").unwrap()["center"][1].as_f64().unwrap();
     assert!((moved - 0.7).abs() < 0.01, "{moved}");
     app.input(json!({ "key": "Q" }));
     let state = by_hand(&app, &[[0.5, 0.8], [0.7, 0.8], [0.9, 0.8]]);
-    let strokes = &state["project"]["overlays"].as_array().unwrap().iter().find(|o| o["kind"] == "drawing").unwrap()["sketch"]["drawings"][0]["strokes"];
+    let strokes = &state["project"]["overlays"].as_array().unwrap().iter().find(|o| o["kind"] == "sketch").unwrap()["sketch"]["sketches"][0]["strokes"];
     let y = strokes[1]["points"][0][1].as_f64().unwrap();
     assert!((y - 0.6).abs() < 0.01, "{y}");
 
     // Nobody draws on one that is locked or hidden, or on a video.
     app.act(json!({ "type": "set_layer", "row": 0, "locked": true }));
-    assert!(app.fail(json!({ "type": "draw", "id": drawing["overlay"], "strokes": line })).contains("is locked"));
-    assert!(app.fail(json!({ "type": "draw", "id": video["overlay"], "strokes": line })).contains("not a drawing layer"));
-    assert_eq!(drawings(&by_hand(&app, &[[0.5, 0.2], [0.9, 0.2]])), [(1, 2)]);
+    assert!(app.fail(json!({ "type": "draw", "id": sketch["overlay"], "strokes": line })).contains("is locked"));
+    assert!(app.fail(json!({ "type": "draw", "id": video["overlay"], "strokes": line })).contains("not a sketch layer"));
+    assert_eq!(sketches(&by_hand(&app, &[[0.5, 0.2], [0.9, 0.2]])), [(1, 2)]);
     assert!(app.fail(json!({ "type": "erase", "points": [[0.5, 0.5]], "width": 0.1, "frame": 1 })).contains("is locked"));
     app.act(json!({ "type": "set_layer", "row": 0, "locked": false }));
-    assert!(app.fail(json!({ "type": "delete_drawing", "frame": 3 })).contains("no drawing of its own on frame 4"));
+    assert!(app.fail(json!({ "type": "delete_sketch", "frame": 3 })).contains("no sketch of its own on frame 4"));
     assert!(app.fail(json!({ "type": "draw", "strokes": [] })).contains("no strokes"));
 
     // What is exported is the film without it.
@@ -3383,10 +3404,10 @@ fn while_one_draws_nothing_else_is_deleted_and_no_stroke_is_lost() {
     // Going to the live view forgets what was chosen, but not what one draws on.
     let state = app.input(json!([{ "key": "ArrowRight" }, { "key": "ArrowRight" }, { "key": "L" }]));
     assert_eq!(state["selected"], json!({ "overlay": state["project"]["overlays"][0]["id"] }));
-    assert_eq!(drawings(&by_hand(&app, &line(0.4))), [(6, 2)]);
+    assert_eq!(sketches(&by_hand(&app, &line(0.4))), [(6, 2)]);
     let state = app.input(json!([{ "key": "Delete" }, { "key": "Delete" }, { "key": "ArrowLeft" }, { "key": "Delete" }]));
-    assert_eq!((frames(&state), drawings(&state)), (6, vec![]), "no frame of the film");
-    assert_eq!(drawings(&app.input(json!([{ "key": "U" }, { "key": "L" }]))), [(6, 2)]);
+    assert_eq!((frames(&state), sketches(&state)), (6, vec![]), "no frame of the film");
+    assert_eq!(sketches(&app.input(json!([{ "key": "U" }, { "key": "L" }]))), [(6, 2)]);
 
     // A picture is taken in the middle of a stroke, which belongs to the frame it was begun on.
     let at = app.canvas();
@@ -3394,15 +3415,15 @@ fn while_one_draws_nothing_else_is_deleted_and_no_stroke_is_lost() {
     let state = app.act(json!({ "type": "capture" }));
     assert_eq!(frames(&state), 7);
     let state = app.input(json!([{ "move": at(1.0, 0.6) }, { "release": at(1.0, 0.6) }]));
-    assert_eq!(drawings(&state), [(6, 3)]);
+    assert_eq!(sketches(&state), [(6, 3)]);
     // Put away while one draws: what was drawn so far stays.
     app.input(json!([{ "press": at(0.4, 0.7) }, { "move": at(0.6, 0.7) }]));
     app.act(json!({ "type": "set_tool", "tool": "select" }));
-    assert_eq!(drawings(&app.input(json!({ "release": at(0.6, 0.7) }))), [(6, 3), (7, 1)]);
+    assert_eq!(sketches(&app.input(json!({ "release": at(0.6, 0.7) }))), [(6, 3), (7, 1)]);
 }
 
 #[test]
-fn a_split_drawing_layer_is_drawn_on_where_one_is() {
+fn a_split_sketch_layer_is_drawn_on_where_one_is() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 30, "pos": 2 }));
     let line = |y: f64| [[0.4, y], [0.7, y], [1.0, y]];
@@ -3411,7 +3432,7 @@ fn a_split_drawing_layer_is_drawn_on_where_one_is() {
     let state = app.act(json!([{ "type": "goto_frame", "frame": 20 }, { "type": "cut_overlay" }]));
     let parts = |state: &Value| -> Vec<(i64, Vec<usize>)> {
         state["project"]["overlays"].as_array().unwrap().iter()
-            .map(|o| (o["start"].as_i64().unwrap(), o["sketch"]["drawings"].as_array().unwrap().iter().map(|d| d["strokes"].as_array().unwrap().len()).collect())).collect()
+            .map(|o| (o["start"].as_i64().unwrap(), o["sketch"]["sketches"].as_array().unwrap().iter().map(|d| d["strokes"].as_array().unwrap().len()).collect())).collect()
     };
     assert_eq!(parts(&state), [(2, vec![1]), (20, vec![1])]);
     app.act(json!({ "type": "goto_frame", "frame": 6 }));
@@ -3425,12 +3446,12 @@ fn a_split_drawing_layer_is_drawn_on_where_one_is() {
     let state = app.act(json!({ "type": "draw", "frame": 6, "strokes": [{ "points": [[0.5, 0.5]] }] }));
     assert_eq!(parts(&state), [(2, vec![1, 2]), (20, vec![1, 2])]);
     for from in [i64::MIN, i64::MAX] {
-        assert!(app.fail(json!({ "type": "move_drawing", "from": from, "to": 3 })).contains("no such frame"));
+        assert!(app.fail(json!({ "type": "move_sketch", "from": from, "to": 3 })).contains("no such frame"));
     }
 }
 
 #[test]
-fn a_drawing_that_takes_long_to_paint_does_not_hold_up_the_window() {
+fn a_sketch_that_takes_long_to_paint_does_not_hold_up_the_window() {
     let app = App::start();
     app.post("/simulate", json!({ "frames": 2, "pos": 0 }));
     // Back and forth over the whole picture.

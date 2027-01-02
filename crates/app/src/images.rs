@@ -77,9 +77,9 @@ pub struct Images {
     epoch: u64,
     /// By angle: the number of the picture, where it is in memory, and the texture.
     live: HashMap<u64, (u64, usize, TextureHandle)>,
-    /// Drawings, by where their strokes are in memory, pixels for each unit, and tint.
+    /// Sketches, by where their strokes are in memory, pixels for each unit, and tint.
     sheets: HashMap<SheetKey, Sheet>,
-    /// What was last shown of a drawing, by layer and frame, size and tint.
+    /// What was last shown of a sketch, by layer and frame, size and tint.
     last: HashMap<PlaceKey, Option<Painted>>,
     /// Whether one is painted in the background.
     painting: bool,
@@ -101,7 +101,7 @@ struct Sheet {
     used: u64,
 }
 
-/// Bytes of drawings to keep.
+/// Bytes of sketches to keep.
 const SHEETS: usize = 256 << 20;
 
 impl Images {
@@ -158,7 +158,7 @@ impl Images {
         self.evict();
     }
 
-    /// A drawing in pixels, with where its corners belong, in the units of its strokes. `height`: how many
+    /// A sketch in pixels, with where its corners belong, in the units of its strokes. `height`: how many
     /// pixels one of those is on screen. One that takes long is painted in the background; until then, what was
     /// last at this `place` is shown.
     pub fn sheet(&mut self, place: (u64, i64), strokes: &Arc<Vec<Stroke>>, height: f32, tint: Option<[u8; 3]>) -> Option<Painted> {
@@ -196,7 +196,7 @@ impl Images {
     fn upload(&self, sheet: Option<sketch::Sheet>) -> Option<Painted> {
         let sheet = sheet?;
         let image = ColorImage::from_rgba_premultiplied([sheet.width, sheet.height], &sheet.rgba);
-        Some((self.ctx.load_texture("drawing", image, TextureOptions::LINEAR), sheet.from, sheet.to))
+        Some((self.ctx.load_texture("sketch", image, TextureOptions::LINEAR), sheet.from, sheet.to))
     }
 
     fn evict(&mut self) {

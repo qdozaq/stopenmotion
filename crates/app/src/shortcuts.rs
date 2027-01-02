@@ -192,13 +192,13 @@ commands! {
         LayerForward "Bring layer forward" ["Cmd+CloseBracket"],
         LayerBackward "Send layer backward" ["Cmd+OpenBracket"],
     }
-    "Drawing" {
+    "Sketch" {
         Draw "Draw on a layer" ["Q"],
         Eraser "Eraser" ["J"],
         BrushSmaller "Smaller brush" ["Shift+OpenBracket"],
         BrushLarger "Larger brush" ["Shift+CloseBracket"],
-        RepeatDrawing "Copy previous drawing to this frame" [],
-        BlankDrawing "Blank drawing" [],
+        RepeatSketch "Copy previous sketch to this frame" [],
+        BlankSketch "Blank sketch" [],
     }
     "Animation" {
         AddKeyframe "Add keyframe" ["Y"],

@@ -150,7 +150,7 @@ pub enum Action {
     /// Duplicates frames `from` to `to`, both included, right after them. The copies are exposures of their own,
     /// which can be moved, held, retaken or deleted by themselves. To show a frame longer, use `hold`.
     DuplicateFrames { from: usize, to: usize },
-    /// Changes the exposure (hold) of one drawing: for how many frames in all it is shown.
+    /// Changes the exposure (hold) of one sketch: for how many frames in all it is shown.
     Hold {
         /// Any frame of the exposure. Null = the one at the playhead, or on the live view the last one.
         #[serde(default)]
@@ -204,7 +204,7 @@ pub enum Action {
     SetOnion { onion: Onion },
     /// Deflicker: evens out exposure in playback and export. Source files stay as they are.
     SetEvenBrightness { on: bool },
-    /// Shows or hides all visual layers: videos, images, motion paths and drawings.
+    /// Shows or hides all visual layers: videos, images, motion paths and sketches.
     ShowOverlays { on: bool },
     /// Adds a layer to animate against, from a video, audio or image file, a folder of images, or an http(s)
     /// address such as a YouTube link. Layers are references; only audio can be in the film.
@@ -230,7 +230,7 @@ pub enum Action {
     },
     /// Changes the layer with this id: opacity, position, scale, rotation, speed, volume, easing and so on.
     /// Fields that are left out stay as they are. With id 0 (or none) and kind `path` it adds a motion path, with
-    /// kind `drawing` a drawing layer, which is easier to fill with `draw`.
+    /// kind `sketch` a sketch layer, which is easier to fill with `draw`.
     PutOverlay { overlay: Overlay },
     /// Keyframe: gives the position, scale, rotation or opacity of a visual layer a value at a frame. The first one
     /// makes the property animated; it is interpolated between keyframes. `project.overlays` in the state has them.
@@ -294,7 +294,7 @@ pub enum Action {
         #[serde(default)]
         property: Option<Property>,
     },
-    /// Moves the playhead to the next or previous keyframe or drawing of the selected layer, or of all.
+    /// Moves the playhead to the next or previous keyframe or sketch of the selected layer, or of all.
     StepKeyframe { forward: bool },
     /// Parents a visual layer to another: it then moves, scales and turns along with it, and its own position,
     /// scale and rotation are relative to it. What follows a motion path goes along the path. Nothing jumps.
@@ -310,10 +310,10 @@ pub enum Action {
         anchor: Pt,
     },
     /// Draws on a layer of its own, frame by frame, as markup or to plan moves and their timing, also on frames that
-    /// are not captured yet. It is a reference and never in the film. Each drawing is shown until the next one. On a
-    /// frame that has no drawing of its own yet this begins a new one, and the one before ends there.
+    /// are not captured yet. It is a reference and never in the film. Each sketch is shown until the next one. On a
+    /// frame that has no sketch of its own yet this begins a new one, and the one before ends there.
     Draw {
-        /// A drawing layer. Null = the selected one, or else a new one.
+        /// A sketch layer. Null = the selected one, or else a new one.
         #[serde(default)]
         id: Option<u64>,
         /// Frame of the film. Null = the playhead. Outside the layer, that grows up to there.
@@ -321,16 +321,16 @@ pub enum Action {
         frame: Option<i64>,
         /// Added in front of those that are there.
         strokes: Vec<Stroke>,
-        /// In place of those that are there. Without strokes this makes a blank drawing, to show nothing from here on.
+        /// In place of those that are there. Without strokes this makes a blank sketch, to show nothing from here on.
         #[serde(default)]
         replace: bool,
     },
-    /// Erases what is under a line from the drawing on a frame. Strokes are cut where it crosses them.
+    /// Erases what is under a line from the sketch on a frame. Strokes are cut where it crosses them.
     Erase {
-        /// A drawing layer. Null = the selected one.
+        /// A sketch layer. Null = the selected one.
         #[serde(default)]
         id: Option<u64>,
-        /// Frame of the film, which has a drawing of its own. Null = the playhead.
+        /// Frame of the film, which has a sketch of its own. Null = the playhead.
         #[serde(default)]
         frame: Option<i64>,
         /// [x, y] in units of the frame's height, as in strokes.
@@ -338,30 +338,30 @@ pub enum Action {
         /// Of the eraser, in units of the frame's height.
         width: f32,
     },
-    /// Moves a drawing to another frame, to time it, or copies it there. It replaces a drawing that is there.
-    MoveDrawing {
-        /// A drawing layer. Null = the selected one.
+    /// Moves a sketch to another frame, to time it, or copies it there. It replaces a sketch that is there.
+    MoveSketch {
+        /// A sketch layer. Null = the selected one.
         #[serde(default)]
         id: Option<u64>,
-        /// Frame of the film on which the drawing is, or is still shown.
+        /// Frame of the film on which the sketch is, or is still shown.
         from: i64,
         to: i64,
         /// Leaves it where it is, too.
         #[serde(default)]
         copy: bool,
     },
-    /// Deletes the drawing on a frame. The one before it is then shown there.
-    DeleteDrawing {
-        /// A drawing layer. Null = the selected one.
+    /// Deletes the sketch on a frame. The one before it is then shown there.
+    DeleteSketch {
+        /// A sketch layer. Null = the selected one.
         #[serde(default)]
         id: Option<u64>,
-        /// Frame of the film, which has a drawing of its own. Null = the playhead.
+        /// Frame of the film, which has a sketch of its own. Null = the playhead.
         #[serde(default)]
         frame: Option<i64>,
     },
-    /// Re-times all drawings of a layer: on 1s, 2s, 3s…, from the first one on.
-    ExposeDrawings {
-        /// A drawing layer. Null = the selected one.
+    /// Re-times all sketches of a layer: on 1s, 2s, 3s…, from the first one on.
+    ExposeSketches {
+        /// A sketch layer. Null = the selected one.
         #[serde(default)]
         id: Option<u64>,
         /// For how many frames each is shown.
@@ -425,11 +425,11 @@ pub enum Action {
     SetSpeechModel { id: String },
     /// Duplicates a layer, with its keyframes and its parent, in front of it.
     DuplicateOverlay { id: u64 },
-    /// Deletes a clip, motion path or drawing layer. Undo brings it back.
+    /// Deletes a clip, motion path or sketch layer. Undo brings it back.
     DeleteOverlay { id: u64 },
     /// Selects a layer, whose properties are then in the Layer panel: {"overlay": id} or "none".
     Select { item: Selected },
-    /// Chooses the tool of the viewer: select, pen to draw a motion path by hand, or draw to draw on a drawing layer
+    /// Chooses the tool of the viewer: select, pen to draw a motion path by hand, or draw to draw on a sketch layer
     /// with the brush.
     SetTool { tool: Tool },
 
@@ -710,14 +710,14 @@ impl Action {
         )
     }
 
-    /// For the log: without all the points of drawings, which there can be very many of.
+    /// For the log: without all the points of sketches, which there can be very many of.
     pub fn in_short(&self) -> serde_json::Value {
         let mut action = self.clone();
         let (mut strokes, mut points) = (None, None);
         match &mut action {
             Action::Draw { strokes: s, .. } => strokes = Some(std::mem::take(s).len()),
             Action::Erase { points: p, .. } => points = Some(std::mem::take(p).len()),
-            Action::PutOverlay { overlay } => strokes = overlay.sketch.take().map(|s| s.drawings.iter().map(|d| d.strokes.len()).sum()),
+            Action::PutOverlay { overlay } => strokes = overlay.sketch.take().map(|s| s.sketches.iter().map(|d| d.strokes.len()).sum()),
             _ => {}
         }
         let mut value = serde_json::to_value(&action).unwrap_or_default();
@@ -807,10 +807,10 @@ pub const EXAMPLES: &str = r#"[
 {"type":"draw","frame":12,"strokes":[{"points":[[0.4,0.7],[0.6,0.45],[0.9,0.4]],"color":[255,82,72],"width":0.006,"arrow":true},{"points":[[1.2,0.5]],"width":0.03}]},
 {"type":"draw","id":8,"frame":20,"strokes":[],"replace":true},
 {"type":"erase","id":8,"frame":12,"points":[[0.5,0.5],[0.7,0.5]],"width":0.05},
-{"type":"move_drawing","id":8,"from":12,"to":15},
-{"type":"move_drawing","from":15,"to":18,"copy":true},
-{"type":"delete_drawing","id":8,"frame":18},
-{"type":"expose_drawings","id":8,"frames":2},
+{"type":"move_sketch","id":8,"from":12,"to":15},
+{"type":"move_sketch","from":15,"to":18,"copy":true},
+{"type":"delete_sketch","id":8,"frame":18},
+{"type":"expose_sketches","id":8,"frames":2},
 {"type":"set_brush","brush":{"shape":"pencil","color":[90,170,255],"width":0.008}},
 {"type":"expand_layer","id":6,"on":true},
 {"type":"move_layer","row":2,"to":0},

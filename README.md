@@ -99,7 +99,7 @@ Space captures. The line under the viewer shows the frame, the exposure and the 
 
 ### Layers
 
-What you animate against is on layers under the frames: video, images, audio, motion paths and drawings. **Add layer** at the left of the timeline, right-click anywhere in it to add one at that frame, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
+What you animate against is on layers under the frames: video, images, audio, motion paths and sketches. **Add layer** at the left of the timeline, right-click anywhere in it to add one at that frame, or drop a file. The head of each layer hides or mutes it, locks it and selects it.
 
 - **Arrange:** drag a head up or down. The top layer is in front. `⌘]` and `⌘[` move the selected one, and its menu brings it to the front or sends it to the back.
 - **Place:** drag a clip to move it in time, an end to trim it. `C` splits it at the playhead, `⌘D` duplicates it with its keyframes.
@@ -107,20 +107,20 @@ What you animate against is on layers under the frames: video, images, audio, mo
   - **Video and image:** opacity, position, scale, rotation, and for video speed, duration, loop and frame rate. In the viewer, drag to move, corners to scale (Alt for x and y separately), the knob to rotate.
   - **Audio:** start, speed, duration, loop, volume and transcript.
   - **Motion path:** start, duration, easing, tick size and color. The clip shows the easing. Dragging an end changes how many frames the move takes.
-  - **Drawing:** see below.
+  - **Sketch:** see below.
 - Drag the line above the timeline for more room. `R` hides all visual layers.
 - Only audio can be in the film: "Include audio" in the export dialog decides. The microphone records a voice-over during playback; macOS asks once for access.
 - **Transcribe** marks each word on the timeline for lip sync. It runs locally. If Handy or Hugging Face's tools already have the model, that copy is used; otherwise it is downloaded once, if you say so.
 
-### Drawing
+### Sketch
 
-A drawing layer is for marking up frames, and for planning a move before you film it: rough poses at the frames where they belong, then play it to feel the timing. `Q`, or **Add layer** › Drawing. It is a reference and never exported.
+A sketch layer is for marking up frames, and for planning a move before you film it: rough poses at the frames where they belong, then play it to feel the timing. `Q`, or **Add layer** › Sketch. It is a reference and never exported.
 
-- **Draw on any frame,** also on those you have not captured yet; the last captured frame is then behind it, darker. Each frame you draw on gets a drawing of its own, and the layer grows if it has to.
-- **Tools** are in the Layer panel: pencil, line, arrow, rectangle, ellipse and eraser, with color and size. Shift keeps lines at steps of 15°, and boxes square. `J` is the eraser, `⇧[` and `⇧]` change the size, Delete removes the drawing on this frame, Esc puts the tool away.
-- **Holds:** a drawing stays until the next one. A blank drawing ends it. Without "Hold each drawing until the next" each shows on its own frame only, like a note.
-- **Timing:** each drawing is a dot in the timeline. Drag it to another frame, or `⌥`-drag to copy it. "Expose on" puts all of them on 1s, 2s, 3s or 4s. `⌥←` and `⌥→` go from one to the next.
-- **Onion skin:** the drawings before and after this frame shine through while you draw, orange and blue, up to ten each way.
+- **Draw on any frame,** also on those you have not captured yet; the last captured frame is then behind it, darker. Each frame you draw on gets a sketch of its own, and the layer grows if it has to.
+- **Tools** are in the Layer panel: pencil, line, arrow, rectangle, ellipse and eraser, with color and size. Shift keeps lines at steps of 15°, and boxes square. `J` is the eraser, `⇧[` and `⇧]` change the size, Delete removes the sketch on this frame, Esc puts the tool away.
+- **Holds:** a sketch stays until the next one. A blank sketch ends it. Without "Hold each sketch until the next" each shows on its own frame only, like a note.
+- **Timing:** each sketch is a dot in the timeline. Drag it to another frame, or `⌥`-drag to copy it. "Expose on" puts all of them on 1s, 2s, 3s or 4s. `⌥←` and `⌥→` go from one to the next.
+- **Onion skin:** the sketches before and after this frame shine through while you draw, orange and blue, up to ten each way.
 - It is a layer as any other: it can be moved, scaled, animated with keyframes, parented, hidden, locked, split and put behind others.
 
 ### Animation

@@ -1,4 +1,4 @@
-//! Drawings on a layer, frame by frame: to mark up the picture, and to plan moves and their timing before
+//! Sketches on a layer, frame by frame: to mark up the picture, and to plan moves and their timing before
 //! anything is filmed. They are lines rather than pixels, so each can be undone, erased in part and scaled.
 
 use crate::project::FAR;
@@ -36,50 +36,51 @@ impl Default for Stroke {
     }
 }
 
-/// One drawing. Without strokes it is blank, which ends the one before it.
+/// One sketch. Without strokes it is blank, which ends the one before it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
-pub struct Drawing {
+pub struct Sketch {
     /// Its frame, counted from the start of the layer.
     pub at: i64,
     /// From the back to the front.
     pub strokes: Arc<Vec<Stroke>>,
 }
 
-impl PartialEq for Drawing {
-    fn eq(&self, other: &Drawing) -> bool {
+impl PartialEq for Sketch {
+    fn eq(&self, other: &Sketch) -> bool {
         // Nearly always they are the very same ones, and there may be very many.
         self.at == other.at && (Arc::ptr_eq(&self.strokes, &other.strokes) || self.strokes == other.strokes)
     }
 }
 
-/// What is on a drawing layer.
+/// What is on a sketch layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
-pub struct Sketch {
+pub struct SketchLayer {
     /// How many frames the layer lasts.
     pub frames: u32,
-    /// Whether each drawing stays until the next one. Otherwise it is only on its own frame.
+    /// Whether each sketch stays until the next one. Otherwise it is only on its own frame.
     pub hold: bool,
-    /// Onion skins while one draws: how many drawings before, and how many after.
+    /// Onion skins while one draws: how many sketches before, and how many after.
     pub onion: [u8; 2],
     /// In order, at most one for each frame.
-    pub drawings: Vec<Drawing>,
+    #[serde(alias = "drawings")]
+    pub sketches: Vec<Sketch>,
 }
 
 pub const MAX_ONION: u8 = 10;
 pub const MAX_FRAMES: u32 = 100_000;
 
-impl Default for Sketch {
+impl Default for SketchLayer {
     fn default() -> Self {
-        Sketch { frames: 24, hold: true, onion: [1, 1], drawings: Vec::new() }
+        SketchLayer { frames: 24, hold: true, onion: [1, 1], sketches: Vec::new() }
     }
 }
 
-impl Sketch {
-    /// The drawing that begins at a frame. Here and below frames count from the start of the layer.
+impl SketchLayer {
+    /// The sketch that begins at a frame. Here and below frames count from the start of the layer.
     pub fn own(&self, at: i64) -> Option<usize> {
-        self.drawings.binary_search_by_key(&at, |d| d.at).ok()
+        self.sketches.binary_search_by_key(&at, |d| d.at).ok()
     }
 
     /// The one that is seen at a frame: its own, or the one that is held until there.
@@ -87,109 +88,109 @@ impl Sketch {
         if !self.hold {
             return self.own(at);
         }
-        self.drawings.partition_point(|d| d.at <= at).checked_sub(1)
+        self.sketches.partition_point(|d| d.at <= at).checked_sub(1)
     }
 
-    /// The frame after the last one that a drawing is seen on.
+    /// The frame after the last one that a sketch is seen on.
     pub fn end_of(&self, index: usize) -> i64 {
-        let at = self.drawings[index].at;
-        let next = self.drawings.get(index + 1).map_or(i64::from(self.frames), |d| d.at);
+        let at = self.sketches[index].at;
+        let next = self.sketches.get(index + 1).map_or(i64::from(self.frames), |d| d.at);
         if self.hold { next.min(i64::from(self.frames)).max(at + 1) } else { at + 1 }
     }
 
-    /// The drawings before a frame and after it that are to shine through, the farthest first, with how far
+    /// The sketches before a frame and after it that are to shine through, the farthest first, with how far
     /// each is: negative before. Blank ones show nothing, so they do not count.
     pub fn skins(&self, at: i64) -> Vec<(usize, i32)> {
-        let filled = |i: &usize| !self.drawings[*i].strokes.is_empty();
-        let split = self.drawings.partition_point(|d| d.at < at);
+        let filled = |i: &usize| !self.sketches[*i].strokes.is_empty();
+        let split = self.sketches.partition_point(|d| d.at < at);
         let before = (0..split).rev().filter(filled).take(self.onion[0].into()).zip(1..).map(|(i, n)| (i, -n));
-        let after = (split..self.drawings.len()).filter(|i| self.drawings[*i].at > at).filter(filled).take(self.onion[1].into()).zip(1..);
+        let after = (split..self.sketches.len()).filter(|i| self.sketches[*i].at > at).filter(filled).take(self.onion[1].into()).zip(1..);
         let mut skins: Vec<(usize, i32)> = before.chain(after).collect();
         skins.sort_by_key(|(_, n)| (-n.abs(), *n));
         skins
     }
 
-    /// Changes the strokes of the drawing at a frame, making one if there is none.
+    /// Changes the strokes of the sketch at a frame, making one if there is none.
     pub fn change(&mut self, at: i64, change: impl FnOnce(&mut Vec<Stroke>)) {
-        let i = match self.drawings.binary_search_by_key(&at, |d| d.at) {
+        let i = match self.sketches.binary_search_by_key(&at, |d| d.at) {
             Ok(i) => i,
             Err(i) => {
-                self.drawings.insert(i, Drawing { at, ..Default::default() });
+                self.sketches.insert(i, Sketch { at, ..Default::default() });
                 i
             }
         };
-        change(Arc::make_mut(&mut self.drawings[i].strokes));
+        change(Arc::make_mut(&mut self.sketches[i].strokes));
     }
 
-    /// Puts a drawing at another frame, where it takes the place of what is there. False if there is none.
+    /// Puts a sketch at another frame, where it takes the place of what is there. False if there is none.
     pub fn place(&mut self, from: i64, to: i64, copy: bool) -> bool {
         let Some(i) = self.own(from) else { return false };
         if from == to {
             return true;
         }
-        let strokes = self.drawings[i].strokes.clone();
+        let strokes = self.sketches[i].strokes.clone();
         if !copy {
-            self.drawings.remove(i);
+            self.sketches.remove(i);
         }
         self.change(to, |_| {});
         if let Some(i) = self.own(to) {
-            self.drawings[i].strokes = strokes;
+            self.sketches[i].strokes = strokes;
         }
         true
     }
 
     /// Those that are seen on some frame of the layer. What was trimmed off is not.
     pub fn visible(&self) -> std::ops::Range<usize> {
-        let to = self.drawings.partition_point(|d| d.at < i64::from(self.frames));
-        let from = self.drawings.partition_point(|d| d.at < 0);
+        let to = self.sketches.partition_point(|d| d.at < i64::from(self.frames));
+        let from = self.sketches.partition_point(|d| d.at < 0);
         // The one that is held into the layer, unless another begins with it.
         let held = self.hold && self.own(0).is_none();
         from.saturating_sub(held.into()).min(to)..to
     }
 
-    /// Puts the drawings on ones, twos, threes..., from where the first one is. The layer gets longer if
+    /// Puts the sketches on ones, twos, threes..., from where the first one is. The layer gets longer if
     /// they need it. What was trimmed off stays so.
     pub fn expose(&mut self, every: u32) {
         let (every, visible, before) = (i64::from(every.max(1)), self.visible(), i64::from(self.frames));
-        let Some(first) = self.drawings[visible.clone()].first().map(|d| d.at.max(0)) else { return };
+        let Some(first) = self.sketches[visible.clone()].first().map(|d| d.at.max(0)) else { return };
         let end = (first + visible.len() as i64 * every).clamp(before, MAX_FRAMES.into());
-        for (i, drawing) in self.drawings[visible.clone()].iter_mut().enumerate() {
-            drawing.at = first + i as i64 * every;
+        for (i, sketch) in self.sketches[visible.clone()].iter_mut().enumerate() {
+            sketch.at = first + i as i64 * every;
         }
         // As far past the end as they were, and past all others.
         let past = (first + visible.len() as i64 * every).max(end) - before;
-        self.drawings[visible.end..].iter_mut().for_each(|d| d.at += past);
+        self.sketches[visible.end..].iter_mut().for_each(|d| d.at += past);
         self.frames = end as u32;
     }
 
     pub(crate) fn shift(&mut self, by: i64) {
-        self.drawings.iter_mut().for_each(|d| d.at += by);
+        self.sketches.iter_mut().for_each(|d| d.at += by);
     }
 
     /// Keeps what is before a frame, and returns the rest, which looks as it did.
-    pub(crate) fn cut(&mut self, at: i64) -> Sketch {
+    pub(crate) fn cut(&mut self, at: i64) -> SketchLayer {
         let mut rest = self.clone();
         rest.frames = (i64::from(self.frames) - at).max(1) as u32;
         // The one that is held across the cut is on both sides of it.
-        let first = if self.hold { self.shown(at).unwrap_or(0) } else { self.drawings.partition_point(|d| d.at < at) };
-        rest.drawings.drain(..first);
-        rest.drawings.first_mut().into_iter().for_each(|d| d.at = d.at.max(at));
+        let first = if self.hold { self.shown(at).unwrap_or(0) } else { self.sketches.partition_point(|d| d.at < at) };
+        rest.sketches.drain(..first);
+        rest.sketches.first_mut().into_iter().for_each(|d| d.at = d.at.max(at));
         rest.shift(-at);
         self.frames = at.max(1) as u32;
-        self.drawings.retain(|d| d.at < at);
+        self.sketches.retain(|d| d.at < at);
         rest
     }
 
     pub(crate) fn sanitize(&mut self) {
         self.frames = self.frames.clamp(1, MAX_FRAMES);
         self.onion = self.onion.map(|n| n.min(MAX_ONION));
-        self.drawings.retain(|d| (-FAR..=FAR).contains(&d.at));
-        self.drawings.sort_by_key(|d| d.at);
-        self.drawings.dedup_by_key(|d| d.at);
-        for drawing in &mut self.drawings {
+        self.sketches.retain(|d| (-FAR..=FAR).contains(&d.at));
+        self.sketches.sort_by_key(|d| d.at);
+        self.sketches.dedup_by_key(|d| d.at);
+        for sketch in &mut self.sketches {
             // Most are fine, and those should stay shared with the history.
-            if !drawing.strokes.iter().all(Stroke::is_sane) {
-                tidy(Arc::make_mut(&mut drawing.strokes));
+            if !sketch.strokes.iter().all(Stroke::is_sane) {
+                tidy(Arc::make_mut(&mut sketch.strokes));
             }
         }
     }
@@ -384,7 +385,7 @@ pub fn ellipse(a: Pt, b: Pt) -> Vec<Pt> {
     round.map(|turn| middle + pt(half.x * turn.cos(), half.y * turn.sin())).collect()
 }
 
-/// A drawing in pixels, with nothing around it.
+/// A sketch in pixels, with nothing around it.
 pub struct Sheet {
     pub width: usize,
     pub height: usize,
@@ -475,8 +476,8 @@ pub fn paint(strokes: &[Stroke], scale: f32, tint: Option<[u8; 3]>) -> Option<Sh
 }
 
 impl Overlay {
-    pub fn is_drawing(&self) -> bool {
-        self.kind == crate::Kind::Drawing
+    pub fn is_sketch(&self) -> bool {
+        self.kind == crate::Kind::Sketch
     }
 
     /// The strokes that are seen at a frame of the film.
@@ -484,11 +485,11 @@ impl Overlay {
         let sketch = self.sketch.as_ref()?;
         let at = time - self.start;
         let i = sketch.shown(at).filter(|_| (0..i64::from(sketch.frames)).contains(&at))?;
-        Some(&sketch.drawings[i].strokes)
+        Some(&sketch.sketches[i].strokes)
     }
 
-    /// Whether it has its own drawing on this frame of the film, not one that is held until there.
-    pub fn drawing_on(&self, time: i64) -> bool {
+    /// Whether it has its own sketch on this frame of the film, not one that is held until there.
+    pub fn sketched_on(&self, time: i64) -> bool {
         self.sketch.as_ref().is_some_and(|s| (0..i64::from(s.frames)).contains(&(time - self.start)) && s.own(time - self.start).is_some())
     }
 
@@ -499,7 +500,7 @@ impl Overlay {
 }
 
 impl Project {
-    /// Whether a drawing layer is at this frame of the film or can grow up to there.
+    /// Whether a sketch layer is at this frame of the film or can grow up to there.
     pub fn can_draw_on(&self, id: u64, time: i64) -> bool {
         let Some(layer) = self.overlay(id) else { return false };
         let end = layer.end(self.fps).unwrap_or(layer.start);
@@ -507,13 +508,13 @@ impl Project {
         (layer.start..end).contains(&time) || !self.overlays.iter().any(between)
     }
 
-    /// Changes what is on a drawing layer at a frame of the film. Outside the layer, that grows up to there.
+    /// Changes what is on a sketch layer at a frame of the film. Outside the layer, that grows up to there.
     /// Fails if another part of it is in the way.
-    pub fn sketch_on(&mut self, id: u64, time: i64, change: impl FnOnce(&mut Sketch, i64)) -> Result<(), String> {
-        let layer = self.overlay(id).filter(|o| o.is_drawing()).ok_or("There is no such drawing layer")?;
+    pub fn sketch_on(&mut self, id: u64, time: i64, change: impl FnOnce(&mut SketchLayer, i64)) -> Result<(), String> {
+        let layer = self.overlay(id).filter(|o| o.is_sketch()).ok_or("There is no such sketch layer")?;
         let end = layer.end(self.fps).unwrap_or(layer.start);
         let (start, end) = ((time < layer.start).then_some(time), (time >= end).then_some(time + 1));
-        let mut layer = self.trimmed(id, start, end).ok_or("There is no such drawing layer")?;
+        let mut layer = self.trimmed(id, start, end).ok_or("There is no such sketch layer")?;
         if !(layer.start..layer.end(self.fps).unwrap_or(layer.start)).contains(&time) {
             return Err(format!("{} cannot reach frame {}: another part of it is there", layer.name, time + 1));
         }
@@ -538,20 +539,20 @@ mod tests {
     fn line(points: &[[f32; 2]]) -> Stroke {
         Stroke { width: 0.01, points: points.iter().map(|p| (*p).into()).collect(), ..Default::default() }
     }
-    fn sketch(at: &[i64]) -> Sketch {
+    fn sketch(at: &[i64]) -> SketchLayer {
         // Each with as many strokes as its number, to tell them apart.
-        let drawing = |(i, at): (usize, &i64)| Drawing { at: *at, strokes: Arc::new(vec![line(&[[0.1, 0.1], [0.9, 0.1]]); i + 1]) };
-        Sketch { frames: 24, drawings: at.iter().enumerate().map(drawing).collect(), ..Default::default() }
+        let sketch = |(i, at): (usize, &i64)| Sketch { at: *at, strokes: Arc::new(vec![line(&[[0.1, 0.1], [0.9, 0.1]]); i + 1]) };
+        SketchLayer { frames: 24, sketches: at.iter().enumerate().map(sketch).collect(), ..Default::default() }
     }
-    fn frames(s: &Sketch) -> Vec<(i64, usize)> {
-        s.drawings.iter().map(|d| (d.at, d.strokes.len())).collect()
+    fn frames(s: &SketchLayer) -> Vec<(i64, usize)> {
+        s.sketches.iter().map(|d| (d.at, d.strokes.len())).collect()
     }
-    fn layer(id: u64, start: i64, sketch: Sketch) -> Overlay {
-        Overlay { id, start, kind: Kind::Drawing, sketch: Some(sketch), ..Default::default() }
+    fn layer(id: u64, start: i64, sketch: SketchLayer) -> Overlay {
+        Overlay { id, start, kind: Kind::Sketch, sketch: Some(sketch), ..Default::default() }
     }
 
     #[test]
-    fn a_drawing_is_held_until_the_next_or_only_on_its_frame() {
+    fn a_sketch_is_held_until_the_next_or_only_on_its_frame() {
         let mut s = sketch(&[2, 5]);
         assert_eq!([0, 2, 4, 5, 20].map(|at| s.shown(at)), [None, Some(0), Some(0), Some(1), Some(1)]);
         assert_eq!((s.end_of(0), s.end_of(1)), (5, 24));
@@ -572,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn drawings_are_moved_copied_and_put_on_twos() {
+    fn sketches_are_moved_copied_and_put_on_twos() {
         let mut s = sketch(&[0, 3, 10]);
         assert!(s.place(3, 6, false) && !s.place(3, 7, false));
         assert_eq!(frames(&s), [(0, 1), (6, 2), (10, 3)]);
@@ -717,7 +718,7 @@ mod tests {
         s.frames = 0;
         s.change(2, |strokes| strokes.extend([line(&[[f32::NAN, 0.0]]), Stroke { width: f32::INFINITY, ..line(&[[0.1, 0.2]]) }]));
         s.sanitize();
-        assert_eq!((s.frames, s.drawings.len(), s.drawings[0].at, s.drawings[1].at), (1, 2, 2, 5));
-        assert!(s.drawings[0].strokes.iter().all(Stroke::is_sane));
+        assert_eq!((s.frames, s.sketches.len(), s.sketches[0].at, s.sketches[1].at), (1, 2, 2, 5));
+        assert!(s.sketches[0].strokes.iter().all(Stroke::is_sane));
     }
 }
